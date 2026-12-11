@@ -22,6 +22,54 @@ ctr_run_cli() {
     return "$rc"
 }
 
+# Hata çıktısını yakalayarak konteyner/K8s CLI komutu çalıştırır (gerçek hatayı kaybetmez)
+ctr_run_cli_err() {
+    local secs="$1"
+    local err_file="$2"
+    shift 2
+    : > "$err_file"
+    local t_prefix=()
+    has_cmd timeout && t_prefix=( timeout "$secs" )
+
+    "${t_prefix[@]+"${t_prefix[@]}"}" "$@" </dev/null 2>"$err_file"
+    local rc=$?
+    if [[ "$rc" -ne 0 ]] && ! is_root && has_sudo && sudo -n true 2>/dev/null; then
+        local err_sudo="${err_file}.sudo"
+        run_privileged_noninteractive "${t_prefix[@]+"${t_prefix[@]}"}" "$@" </dev/null 2>"$err_sudo"
+        local rc2=$?
+        if [[ "$rc2" -eq 0 ]]; then
+            mv "$err_sudo" "$err_file" 2>/dev/null || true
+            return 0
+        fi
+        if grep -qiE 'permission denied|operation not permitted|cannot open|got permission' "$err_file" 2>/dev/null; then
+            mv "$err_sudo" "$err_file" 2>/dev/null || true
+            rc="$rc2"
+        else
+            rm -f "$err_sudo" 2>/dev/null || true
+        fi
+    fi
+    return "$rc"
+}
+
+# Hata dosyasından tek satırlık anlamlı özet hata mesajı çıkarır
+extract_ctr_error_line() {
+    local err_file="$1"
+    local fallback="${2:-Bilinmeyen hata}"
+    if [[ ! -s "$err_file" ]]; then
+        printf '%s' "$fallback"
+        return 0
+    fi
+    local line=""
+    line="$(awk 'NF { s=$0 } END { print s }' "$err_file" 2>/dev/null || true)"
+    line="$(sanitize_tsv_field "$line")"
+    line="$(trim_str "$line")"
+    if [[ -z "$line" ]]; then
+        printf '%s' "$fallback"
+    else
+        truncate_str "$line" 140
+    fi
+}
+
 # /etc/os-release içeriğinden OSV.dev ekosistem adını ve özet OS bilgisini çıkarır
 # Çıktı: ecosystem|os_label
 resolve_container_os_ecosystem() {
@@ -761,15 +809,23 @@ resolve_linux_container_update_targets() {
         case "$rt" in
             docker)
                 local insp=""
-                insp="$(ctr_run_cli 8 docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{index .Config.Labels "com.docker.compose.project.config_files"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.Image}}' "$cid" || true)"
-                local wdir="" cfiles="" csvc="" cur_img_id=""
-                IFS='|' read -r wdir cfiles csvc cur_img_id <<< "$insp"
-                if [[ -n "$wdir" && -n "$csvc" && -d "$wdir" ]]; then
+                insp="$(ctr_run_cli 8 docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{index .Config.Labels "com.docker.compose.project.config_files"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.Image}}|{{index .Config.Labels "com.docker.compose.project"}}' "$cid" || true)"
+                local wdir="" cfiles="" csvc="" cur_img_id="" cproj=""
+                IFS='|' read -r wdir cfiles csvc cur_img_id cproj <<< "$insp"
+                local wdir_ok=0
+                if [[ -n "$wdir" ]]; then
+                    if [[ -d "$wdir" ]]; then
+                        wdir_ok=1
+                    elif ! is_root && has_sudo && run_privileged_noninteractive test -d "$wdir" 2>/dev/null; then
+                        wdir_ok=1
+                    fi
+                fi
+                if [[ "$wdir_ok" -eq 1 && -n "$csvc" ]]; then
                     local wkey="compose|${wdir}|${csvc}"
                     [[ -n "${seen_workload[$wkey]+x}" ]] && continue
                     seen_workload["$wkey"]=1
                     method="docker-compose"
-                    meta="${wdir}|${cfiles}|${csvc}|${cur_img_id}"
+                    meta="${wdir}|${cfiles}|${csvc}|${cur_img_id}|${cproj}"
                     display_name="${csvc} (${cname})"
                 else
                     local wkey="docker|${cid}"
@@ -896,8 +952,8 @@ verify_linux_container_running() {
 
     case "$method" in
         docker-compose)
-            local wdir cfiles csvc old_img_id
-            IFS='|' read -r wdir cfiles csvc old_img_id <<< "$meta"
+            local wdir cfiles csvc old_img_id cproj
+            IFS='|' read -r wdir cfiles csvc old_img_id cproj <<< "$meta"
             local attempt st_line=""
             for attempt in 1 2 3; do
                 sleep 1
@@ -986,8 +1042,8 @@ update_linux_vulnerable_containers() {
 
         case "$method" in
             docker-compose)
-                local wdir cfiles csvc old_img_id
-                IFS='|' read -r wdir cfiles csvc old_img_id <<< "$meta"
+                local wdir cfiles csvc old_img_id cproj
+                IFS='|' read -r wdir cfiles csvc old_img_id cproj <<< "$meta"
                 local comp_cmd=()
                 if [[ "$has_compose_v2" -eq 1 ]]; then
                     comp_cmd=( docker compose )
@@ -995,12 +1051,21 @@ update_linux_vulnerable_containers() {
                     comp_cmd=( docker-compose )
                 fi
 
-                local f_args=()
+                local base_args=()
+                if [[ "$has_compose_v2" -eq 1 && -n "$wdir" ]]; then
+                    base_args+=( --project-directory "$wdir" )
+                fi
+                if [[ -n "${cproj:-}" ]]; then
+                    base_args+=( -p "$cproj" )
+                fi
                 if [[ -n "$cfiles" ]]; then
                     local IFS=','
                     local cf
                     for cf in $cfiles; do
-                        [[ -r "$cf" ]] && f_args+=( -f "$cf" )
+                        [[ -z "$cf" ]] && continue
+                        if [[ -r "$cf" ]] || { ! is_root && has_sudo && run_privileged_noninteractive test -r "$cf" 2>/dev/null; }; then
+                            base_args+=( -f "$cf" )
+                        fi
                     done
                     unset IFS
                 fi
@@ -1022,10 +1087,49 @@ update_linux_vulnerable_containers() {
                 fi
 
                 printf '  %b[*] Docker Compose güncelleniyor: %s (%s)...%b\n' "$C_CYAN" "$csvc" "$wdir" "$C_RESET"
-                local pull_rc=0 up_rc=0
-                ( cd "$wdir" && ctr_run_cli 120 "${comp_cmd[@]}" "${f_args[@]+"${f_args[@]}"}" pull "$csvc" >/dev/null ) || pull_rc=$?
+                local pull_err="${SK_WORKDIR}/ctr_pull.err"
+                local up_err="${SK_WORKDIR}/ctr_up.err"
+                local dpull_err="${SK_WORKDIR}/ctr_dpull.err"
+                : > "$pull_err"; : > "$up_err"; : > "$dpull_err"
+
+                local pull_rc=0 up_rc=0 pull_method="compose-pull"
+                if [[ -x "$wdir" && -r "$wdir" ]]; then
+                    ( cd "$wdir" && ctr_run_cli_err 120 "$pull_err" "${comp_cmd[@]}" "${base_args[@]+"${base_args[@]}"}" pull "$csvc" >/dev/null ) || pull_rc=$?
+                else
+                    ctr_run_cli_err 120 "$pull_err" "${comp_cmd[@]}" "${base_args[@]+"${base_args[@]}"}" pull "$csvc" >/dev/null || pull_rc=$?
+                fi
+
+                # Compose pull başarısızsa: yerel build servisi veya doğrudan docker pull yedeğini dene
+                if [[ "$pull_rc" -ne 0 ]]; then
+                    if grep -qiE 'build|does not have an image|pull access denied|manifest unknown|repository does not exist' "$pull_err" 2>/dev/null; then
+                        local b_rc=0
+                        if [[ -x "$wdir" && -r "$wdir" ]]; then
+                            ( cd "$wdir" && ctr_run_cli_err 180 "$dpull_err" "${comp_cmd[@]}" "${base_args[@]+"${base_args[@]}"}" build --pull "$csvc" >/dev/null ) || b_rc=$?
+                        else
+                            ctr_run_cli_err 180 "$dpull_err" "${comp_cmd[@]}" "${base_args[@]+"${base_args[@]}"}" build --pull "$csvc" >/dev/null || b_rc=$?
+                        fi
+                        if [[ "$b_rc" -eq 0 ]]; then
+                            pull_rc=0
+                            pull_method="compose-build"
+                        fi
+                    fi
+
+                    if [[ "$pull_rc" -ne 0 && -n "$cimg" ]]; then
+                        local dp_rc=0
+                        ctr_run_cli_err 120 "$dpull_err" docker pull "$cimg" >/dev/null || dp_rc=$?
+                        if [[ "$dp_rc" -eq 0 ]]; then
+                            pull_rc=0
+                            pull_method="docker-pull"
+                        fi
+                    fi
+                fi
+
                 if [[ "$pull_rc" -eq 0 ]]; then
-                    ( cd "$wdir" && ctr_run_cli 90 "${comp_cmd[@]}" "${f_args[@]+"${f_args[@]}"}" up -d --no-deps "$csvc" >/dev/null ) || up_rc=$?
+                    if [[ -x "$wdir" && -r "$wdir" ]]; then
+                        ( cd "$wdir" && ctr_run_cli_err 90 "$up_err" "${comp_cmd[@]}" "${base_args[@]+"${base_args[@]}"}" up -d --no-deps "$csvc" >/dev/null ) || up_rc=$?
+                    else
+                        ctr_run_cli_err 90 "$up_err" "${comp_cmd[@]}" "${base_args[@]+"${base_args[@]}"}" up -d --no-deps "$csvc" >/dev/null || up_rc=$?
+                    fi
                 fi
 
                 if [[ "$pull_rc" -eq 0 && "$up_rc" -eq 0 ]]; then
@@ -1040,7 +1144,7 @@ update_linux_vulnerable_containers() {
                     else
                         local new_img_id=""
                         new_img_id="$(ctr_run_cli 8 docker image inspect --format '{{.Id}}' "$cimg" || true)"
-                        if [[ -n "$new_img_id" && -n "$old_img_id" && "$new_img_id" != "$old_img_id" ]]; then
+                        if [[ "$pull_method" == "compose-build" ]] || [[ -n "$new_img_id" && -n "$old_img_id" && "$new_img_id" != "$old_img_id" ]]; then
                             printf '      %b[OK] %s yeni imajla güncellendi -> Doğrulama: %s.%b\n' "$C_GREEN" "$csvc" "$v_msg" "$C_RESET"
                             printf '%s\t%s\t%s\tGüncellendi\tYeni imaj çekildi ve servis yeniden oluşturuldu\t%s\n' "$rt" "$cname" "$m_lbl" "$v_msg" >> "$res_file"
                             CTR_UPD_OK_COUNT=$(( CTR_UPD_OK_COUNT + 1 ))
@@ -1051,8 +1155,24 @@ update_linux_vulnerable_containers() {
                         fi
                     fi
                 else
-                    printf '      %b[HATA] %s Compose güncellemesi başarısız oldu (pull=%d, up=%d).%b\n' "$C_RED" "$csvc" "$pull_rc" "$up_rc" "$C_RESET"
-                    printf '%s\t%s\t%s\tHata\tCompose pull/up hatası (pull=%d, up=%d)\t-\n' "$rt" "$cname" "$m_lbl" "$pull_rc" "$up_rc" >> "$res_file"
+                    local fail_reason=""
+                    if [[ "$pull_rc" -ne 0 ]]; then
+                        fail_reason="$(extract_ctr_error_line "$pull_err" "pull=${pull_rc}")"
+                        if [[ -s "$dpull_err" ]]; then
+                            local fb_err
+                            fb_err="$(extract_ctr_error_line "$dpull_err" "")"
+                            [[ -n "$fb_err" && "$fb_err" != "$fail_reason" ]] && fail_reason="${fail_reason} | yedek: ${fb_err}"
+                        fi
+                    else
+                        fail_reason="$(extract_ctr_error_line "$up_err" "up=${up_rc}")"
+                    fi
+                    fail_reason="$(truncate_str "$fail_reason" 160)"
+                    local cur_v cur_ok cur_msg
+                    cur_v="$(verify_linux_container_running "docker-compose" "$meta" "$cid" || true)"
+                    cur_ok="${cur_v%%|*}"; cur_msg="${cur_v#*|}"
+                    [[ "$cur_ok" == "1" ]] && cur_msg="Çalışıyor (Eski İmaj)"
+                    printf '      %b[HATA] %s Compose güncellemesi başarısız oldu (pull=%d, up=%d): %s%b\n' "$C_RED" "$csvc" "$pull_rc" "$up_rc" "$fail_reason" "$C_RESET"
+                    printf '%s\t%s\t%s\tHata\t%s\t%s\n' "$rt" "$cname" "$m_lbl" "$(sanitize_tsv_field "$fail_reason")" "$cur_msg" >> "$res_file"
                     CTR_UPD_FAIL_COUNT=$(( CTR_UPD_FAIL_COUNT + 1 ))
                 fi
                 ;;

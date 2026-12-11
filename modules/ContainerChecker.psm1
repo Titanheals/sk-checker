@@ -735,20 +735,21 @@ function Resolve-ContainerUpdateTargets {
         $displayName = $c.Name
 
         if ($c.Runtime -eq 'docker') {
-            $insp = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "inspect --format `"{{index .Config.Labels \`"com.docker.compose.project.working_dir\`"}}|{{index .Config.Labels \`"com.docker.compose.project.config_files\`"}}|{{index .Config.Labels \`"com.docker.compose.service\`"}}|{{.Image}}`" $($c.ContainerId)" -TimeoutSeconds 8
-            $wdir = ''; $cfiles = ''; $csvc = ''; $curImgId = ''
+            $insp = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "inspect --format `"{{index .Config.Labels \`"com.docker.compose.project.working_dir\`"}}|{{index .Config.Labels \`"com.docker.compose.project.config_files\`"}}|{{index .Config.Labels \`"com.docker.compose.service\`"}}|{{.Image}}|{{index .Config.Labels \`"com.docker.compose.project\`"}}`" $($c.ContainerId)" -TimeoutSeconds 8
+            $wdir = ''; $cfiles = ''; $csvc = ''; $curImgId = ''; $cproj = ''
             if ($insp.Success -and $insp.StdOut) {
                 $parts = $insp.StdOut.Trim() -split '\|'
                 if ($parts.Count -ge 1) { $wdir = $parts[0].Trim() }
                 if ($parts.Count -ge 2) { $cfiles = $parts[1].Trim() }
                 if ($parts.Count -ge 3) { $csvc = $parts[2].Trim() }
                 if ($parts.Count -ge 4) { $curImgId = $parts[3].Trim() }
+                if ($parts.Count -ge 5) { $cproj = $parts[4].Trim() }
             }
 
             if ($wdir -and $csvc -and (Test-Path -Path $wdir -PathType Container)) {
                 if (-not $seenWorkload.Add("compose|$wdir|$csvc")) { continue }
                 $method = 'docker-compose'
-                $meta = @{ WorkDir = $wdir; ConfigFiles = $cfiles; Service = $csvc; OldImageId = $curImgId }
+                $meta = @{ WorkDir = $wdir; ConfigFiles = $cfiles; Service = $csvc; OldImageId = $curImgId; Project = $cproj }
                 $displayName = "$csvc ($($c.Name))"
             }
             else {
@@ -1068,8 +1069,15 @@ function Update-VulnerableContainers {
             $cfiles = [string]$t.Meta.ConfigFiles
             $csvc = [string]$t.Meta.Service
             $oldImgId = [string]$t.Meta.OldImageId
+            $cproj = if ($t.Meta.ContainsKey('Project')) { [string]$t.Meta.Project } else { '' }
 
             $fArgStr = ''
+            if ($hasComposeV2 -and $wdir) {
+                $fArgStr += " --project-directory `"$wdir`""
+            }
+            if ($cproj) {
+                $fArgStr += " -p `"$cproj`""
+            }
             if ($cfiles) {
                 foreach ($cf in @($cfiles -split ',')) {
                     $cfTrim = $cf.Trim()
@@ -1100,9 +1108,30 @@ function Update-VulnerableContainers {
             $pullArgs = ("$prefix$fArgStr pull $csvc").Trim()
             $upArgs = ("$prefix$fArgStr up -d --no-deps $csvc").Trim()
             $pullRes = Invoke-CtrProcessWithTimeout -FileName $exe -Arguments $pullArgs -TimeoutSeconds 120 -WorkingDirectory $wdir
-            $upRes = if ($pullRes.Success) { Invoke-CtrProcessWithTimeout -FileName $exe -Arguments $upArgs -TimeoutSeconds 90 -WorkingDirectory $wdir } else { $null }
+            $pullOk = $pullRes.Success
+            $pullMethod = 'compose-pull'
 
-            if ($pullRes.Success -and $upRes -and $upRes.Success) {
+            if (-not $pullOk) {
+                if ($pullRes.StdErr -match '(?i)build|does not have an image|pull access denied|manifest unknown|repository does not exist') {
+                    $buildArgs = ("$prefix$fArgStr build --pull $csvc").Trim()
+                    $buildRes = Invoke-CtrProcessWithTimeout -FileName $exe -Arguments $buildArgs -TimeoutSeconds 180 -WorkingDirectory $wdir
+                    if ($buildRes.Success) {
+                        $pullOk = $true
+                        $pullMethod = 'compose-build'
+                    }
+                }
+                if (-not $pullOk -and $t.Image) {
+                    $dpRes = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "pull $($t.Image)" -TimeoutSeconds 120
+                    if ($dpRes.Success) {
+                        $pullOk = $true
+                        $pullMethod = 'docker-pull'
+                    }
+                }
+            }
+
+            $upRes = if ($pullOk) { Invoke-CtrProcessWithTimeout -FileName $exe -Arguments $upArgs -TimeoutSeconds 90 -WorkingDirectory $wdir } else { $null }
+
+            if ($pullOk -and $upRes -and $upRes.Success) {
                 $chk = Test-ContainerRunningAfterUpdate -Method 'docker-compose' -Meta $t.Meta -ContainerId $t.ContainerId -Name $t.Name
                 $newInsp = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "image inspect --format `"{{.Id}}`" $($t.Image)" -TimeoutSeconds 8
                 $newId = if ($newInsp.Success) { $newInsp.StdOut.Trim() } else { '' }
@@ -1111,7 +1140,7 @@ function Update-VulnerableContainers {
                     $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata (Çalışmıyor)'; Health = $chk.Label; Detail = 'Güncelleme sonrası konteyner çalışır durumda değil' })
                     $failCnt++
                 }
-                elseif ($newId -and $oldImgId -and $newId -ne $oldImgId) {
+                elseif (($pullMethod -eq 'compose-build') -or ($newId -and $oldImgId -and $newId -ne $oldImgId)) {
                     Write-Host ("      [OK] {0} yeni imajla güncellendi -> Doğrulama: {1}." -f $csvc, $chk.Label) -ForegroundColor Green
                     $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Güncellendi'; Health = $chk.Label; Detail = 'Yeni imaj çekildi ve servis yeniden oluşturuldu' })
                     $okCnt++
@@ -1123,9 +1152,9 @@ function Update-VulnerableContainers {
                 }
             }
             else {
-                $errTxt = if (-not $pullRes.Success) { $pullRes.StdErr } elseif ($upRes) { $upRes.StdErr } else { 'Bilinmeyen hata' }
+                $errTxt = if (-not $pullOk) { $pullRes.StdErr } elseif ($upRes) { $upRes.StdErr } else { 'Bilinmeyen hata' }
                 $errShort = (($errTxt -replace '[\r\n]+', ' ').Trim())
-                if ($errShort.Length -gt 80) { $errShort = $errShort.Substring(0, 77) + '...' }
+                if ($errShort.Length -gt 120) { $errShort = $errShort.Substring(0, 117) + '...' }
                 $chk = Test-ContainerRunningAfterUpdate -Method 'docker-compose' -Meta $t.Meta -ContainerId $t.ContainerId -Name $t.Name -MaxAttempts 1
                 $hTxt = if ($chk.Running) { 'Çalışıyor (Eski İmaj)' } else { $chk.Label }
                 Write-Host ("      [HATA] {0} Compose güncellemesi başarısız: {1} (Durum: {2})" -f $csvc, $errShort, $hTxt) -ForegroundColor Red
