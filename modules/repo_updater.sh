@@ -165,14 +165,14 @@ install_linux_repo_updates() {
     local tgt_file="${SK_WORKDIR}/cve_targets.tsv"
     local res_file="${SK_WORKDIR}/install_results.tsv"
     local fail_nr="${SK_WORKDIR}/install_failed_nonrepo.tsv"
+    local installed_file="${SK_WORKDIR}/installed_pkgs.txt"
     : > "$res_file"
     : > "$fail_nr"
+    : > "$installed_file"
 
     INSTALL_OK_COUNT=0
     INSTALL_ALREADY_COUNT=0
     INSTALL_FAILED_COUNT=0
-    INSTALL_REBOOT_REQUIRED=0
-    INSTALL_REBOOT_ITEMS=""
 
     local pm="$SYS_PKG_MANAGER"
     local dl_only="${OPT_DOWNLOAD_ONLY:-0}"
@@ -185,16 +185,12 @@ install_linux_repo_updates() {
     # Hedef CVE paket listesini ve metaverisini oku
     local pkg_names=()
     declare -A pkg_cand=()
-    declare -A pkg_rst_lbl=()
-    declare -A pkg_req_rst=()
 
     local pkg cur cand repo arch cve_cnt rst req_rst sev sample
     while IFS=$'\t' read -r pkg cur cand repo arch cve_cnt rst req_rst sev sample; do
         [[ -z "$pkg" ]] && continue
         pkg_names+=( "$pkg" )
         pkg_cand["$pkg"]="$cand"
-        pkg_rst_lbl["$pkg"]="$rst"
-        pkg_req_rst["$pkg"]="$req_rst"
     done < "$tgt_file"
 
     if (( ${#pkg_names[@]} == 0 )); then
@@ -210,15 +206,10 @@ install_linux_repo_updates() {
         printf '  %b%s%b\n' "$C_DARKGRAY" "$display_cmd" "$C_RESET"
         local p
         for p in "${pkg_names[@]}"; do
-            local r_flag="${pkg_req_rst[$p]:-0}"
-            local r_lbl="${pkg_rst_lbl[$p]:-Hayır}"
-            printf '%s\trepo (%s)\tSimüle Edildi\t0\t%s\t%s\tTest modu (%s reposundan çekilecek -> %s)\n' \
-                "$p" "$pm" "$r_flag" "$r_lbl" "$pm" "${pkg_cand[$p]}" >> "$res_file"
+            printf '%s\n' "$p" >> "$installed_file"
+            printf '%s\trepo (%s)\tSimüle Edildi\t0\t0\tHayır\tTest modu (%s reposundan çekilecek -> %s)\n' \
+                "$p" "$pm" "$pm" "${pkg_cand[$p]}" >> "$res_file"
             INSTALL_OK_COUNT=$(( INSTALL_OK_COUNT + 1 ))
-            if [[ "$r_flag" -eq 1 ]]; then
-                INSTALL_REBOOT_REQUIRED=1
-                INSTALL_REBOOT_ITEMS="${INSTALL_REBOOT_ITEMS:+${INSTALL_REBOOT_ITEMS}, }${p}"
-            fi
         done
         return 0
     fi
@@ -244,34 +235,21 @@ install_linux_repo_updates() {
     local batch_rc=0
     exec_distro_repo_command "$pm" "$dl_only" "$batch_err" "${pkg_names[@]}" || batch_rc=$?
 
-    local sys_reboot_now=0
-    if [[ "$dl_only" -eq 0 ]] && check_reboot_pending; then
-        sys_reboot_now=1
-    fi
-
     if [[ "$batch_rc" -eq 0 ]]; then
         local base_st="Kuruldu"
         [[ "$dl_only" -eq 1 ]] && base_st="İndirildi"
 
         local p
         for p in "${pkg_names[@]}"; do
-            local r_flag="${pkg_req_rst[$p]:-0}"
-            local r_lbl="${pkg_rst_lbl[$p]:-Hayır}"
-            local needs_r=0
-            if [[ "$dl_only" -eq 0 ]] && (( r_flag == 1 || (sys_reboot_now == 1 && "$r_lbl" != "Hayır") )); then
-                needs_r=1
-            fi
-            local st="$base_st"
-            [[ "$needs_r" -eq 1 ]] && st="Kuruldu (Restart Gerekli)"
             local msg="${pm} reposundan güncellendi -> ${pkg_cand[$p]}"
-            [[ "$dl_only" -eq 1 ]] && msg="${pm} reposundan indirildi (--download-only)"
-
-            printf '%s\trepo (%s)\t%s\t0\t%d\t%s\t%s\n' "$p" "$pm" "$st" "$needs_r" "$r_lbl" "$msg" >> "$res_file"
-            INSTALL_OK_COUNT=$(( INSTALL_OK_COUNT + 1 ))
-            if [[ "$needs_r" -eq 1 ]]; then
-                INSTALL_REBOOT_REQUIRED=1
-                INSTALL_REBOOT_ITEMS="${INSTALL_REBOOT_ITEMS:+${INSTALL_REBOOT_ITEMS}, }${p}"
+            if [[ "$dl_only" -eq 1 ]]; then
+                msg="${pm} reposundan indirildi (--download-only)"
+            else
+                printf '%s\n' "$p" >> "$installed_file"
             fi
+
+            printf '%s\trepo (%s)\t%s\t0\t0\tHayır\t%s\n' "$p" "$pm" "$base_st" "$msg" >> "$res_file"
+            INSTALL_OK_COUNT=$(( INSTALL_OK_COUNT + 1 ))
         done
         printf '  %b[OK] %d paket %s reposundan başarıyla işlendi.%b\n' "$C_GREEN" "${#pkg_names[@]}" "$pm" "$C_RESET"
     elif [[ "$pm" == "rpm-ostree" ]]; then
@@ -293,8 +271,6 @@ install_linux_repo_updates() {
 
         local p
         for p in "${pkg_names[@]}"; do
-            local r_flag="${pkg_req_rst[$p]:-0}"
-            local r_lbl="${pkg_rst_lbl[$p]:-Hayır}"
             local single_err="${SK_WORKDIR}/repo_single.err"
             : > "$single_err"
 
@@ -303,29 +279,23 @@ install_linux_repo_updates() {
             exec_distro_repo_command "$pm" "$dl_only" "$single_err" "$p" || s_rc=$?
 
             if [[ "$s_rc" -eq 0 ]]; then
-                local needs_r=0
-                [[ "$dl_only" -eq 0 && "$r_flag" -eq 1 ]] && needs_r=1
                 local st="Kuruldu"
+                local msg="${pm} reposundan güncellendi -> ${pkg_cand[$p]}"
                 if [[ "$dl_only" -eq 1 ]]; then
                     st="İndirildi"
-                elif [[ "$needs_r" -eq 1 ]]; then
-                    st="Kuruldu (Restart Gerekli)"
+                    msg="${pm} reposundan indirildi (--download-only)"
+                else
+                    printf '%s\n' "$p" >> "$installed_file"
                 fi
                 printf '      %b[OK] %s -> %s%b\n' "$C_GREEN" "$p" "$st" "$C_RESET"
-                printf '%s\trepo (%s)\t%s\t0\t%d\t%s\t%s reposundan güncellendi -> %s\n' \
-                    "$p" "$pm" "$st" "$needs_r" "$r_lbl" "$pm" "${pkg_cand[$p]}" >> "$res_file"
+                printf '%s\trepo (%s)\t%s\t0\t0\tHayır\t%s\n' "$p" "$pm" "$st" "$msg" >> "$res_file"
                 INSTALL_OK_COUNT=$(( INSTALL_OK_COUNT + 1 ))
-                if [[ "$needs_r" -eq 1 ]]; then
-                    INSTALL_REBOOT_REQUIRED=1
-                    INSTALL_REBOOT_ITEMS="${INSTALL_REBOOT_ITEMS:+${INSTALL_REBOOT_ITEMS}, }${p}"
-                fi
             else
                 local s_err
                 s_err="$(tail -n 1 "$single_err" 2>/dev/null || echo "Çıkış kodu: ${s_rc}")"
                 s_err="$(sanitize_tsv_field "${s_err:-Çıkış kodu: ${s_rc}}")"
                 printf '      %b[HATA] Repodan çekilemedi: %s (%s)%b\n' "$C_RED" "$p" "$s_err" "$C_RESET"
-                printf '%s\trepo (%s)\tRepodan Çekilemedi\t%s\t0\t%s\t%s\n' \
-                    "$p" "$pm" "$s_rc" "$r_lbl" "$s_err" >> "$res_file"
+                printf '%s\trepo (%s)\tRepodan Çekilemedi\t%s\t0\tHayır\t%s\n' "$p" "$pm" "$s_rc" "$s_err" >> "$res_file"
                 printf '%s\t%s\tKurulumda Repodan Çekilemeyen\t%s\t%s\tPaket kaynağını, repo bağlantısını ve bağımlılıklarını kontrol edin (%s)\n' \
                     "$p" "${pkg_cand[$p]}" "$pm" "$s_err" "$pm" >> "$fail_nr"
                 INSTALL_FAILED_COUNT=$(( INSTALL_FAILED_COUNT + 1 ))
@@ -333,9 +303,420 @@ install_linux_repo_updates() {
         done
     fi
 
-    if [[ "$dl_only" -eq 0 ]] && check_reboot_pending; then
-        INSTALL_REBOOT_REQUIRED=1
+    return 0
+}
+
+# ==============================================================================
+# Güncelleme Sonrası Etkilenen Aktif Servisleri Yeniden Başlatma (Reboot Yok)
+# ==============================================================================
+
+# Sistem kararlılığını, aktif oturumu veya ağ bağlantısını bozabilecek kritik servisleri korur
+is_protected_system_service() {
+    local svc_lower
+    svc_lower="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')"
+    svc_lower="${svc_lower%.service}"
+
+    case "$svc_lower" in
+        dbus|dbus-broker|dbus-daemon|\
+        systemd-journald|systemd-logind|systemd-udevd|systemd-machined|systemd-initctl|systemd-fsck*|systemd-remount-fs|\
+        user@*|session-*|getty@*|serial-getty@*|console-getty*|container-getty@*|\
+        gdm|gdm3|sddm|lightdm|lxdm|xdm|ly|display-manager|slim|\
+        polkit|polkitd|plymouth*|emergency|rescue|kmod-static-nodes|\
+        networking|network|networkmanager|systemd-networkd|wicked*|netplan*|wpa_supplicant*|dhcpcd*|dhclient*)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+# Init sistemine göre servis adını normalize eder
+normalize_service_name() {
+    local svc="${1:-}"
+    svc="$(trim_str "$svc")"
+    [[ -z "$svc" ]] && return 0
+
+    if [[ "$SYS_INIT_SYSTEM" == "systemd" ]]; then
+        if [[ "$svc" != *.* ]]; then
+            svc="${svc}.service"
+        fi
+    else
+        svc="${svc%.service}"
     fi
+    printf '%s' "$svc"
+}
+
+# Init sistemine göre insan-okunur servis yeniden başlatma komutunu üretir
+format_service_restart_command() {
+    local svc="$1"
+    case "$SYS_INIT_SYSTEM" in
+        systemd)  printf 'systemctl restart %s' "$svc" ;;
+        openrc)   printf 'rc-service %s restart' "$svc" ;;
+        runit)    printf 'sv restart /var/service/%s' "$svc" ;;
+        sysvinit)
+            if has_cmd service; then
+                printf 'service %s restart' "$svc"
+            else
+                printf '/etc/init.d/%s restart' "$svc"
+            fi
+            ;;
+        *)        printf 'unsupported (%s)' "$svc" ;;
+    esac
+}
+
+# Servisin şu anda gerçekten aktif/çalışıyor olup olmadığını doğrular
+is_service_currently_active() {
+    local svc="$1"
+    case "$SYS_INIT_SYSTEM" in
+        systemd)
+            has_cmd systemctl && systemctl is-active --quiet "$svc" 2>/dev/null
+            ;;
+        openrc)
+            has_cmd rc-service && rc-service "$svc" status >/dev/null 2>&1
+            ;;
+        runit)
+            has_cmd sv && [[ -d "/var/service/${svc}" ]] && sv status "/var/service/${svc}" 2>/dev/null | grep -q '^run:'
+            ;;
+        sysvinit)
+            if has_cmd service; then
+                service "$svc" status >/dev/null 2>&1
+            elif [[ -x "/etc/init.d/${svc}" ]]; then
+                "/etc/init.d/${svc}" status >/dev/null 2>&1
+            else
+                return 1
+            fi
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+# Tek bir servisi aktif init sistemi üzerinden yeniden başlatır
+restart_single_service() {
+    local svc="$1"
+    local err_log="$2"
+    local rc=0
+
+    case "$SYS_INIT_SYSTEM" in
+        systemd)
+            run_privileged systemctl restart "$svc" >/dev/null 2>"$err_log" || rc=$?
+            ;;
+        openrc)
+            run_privileged rc-service "$svc" restart >/dev/null 2>"$err_log" || rc=$?
+            ;;
+        runit)
+            run_privileged sv restart "/var/service/${svc}" >/dev/null 2>"$err_log" || rc=$?
+            ;;
+        sysvinit)
+            if has_cmd service; then
+                run_privileged service "$svc" restart >/dev/null 2>"$err_log" || rc=$?
+            elif [[ -x "/etc/init.d/${svc}" ]]; then
+                run_privileged "/etc/init.d/${svc}" restart >/dev/null 2>"$err_log" || rc=$?
+            else
+                printf 'Init betiği bulunamadı: %s\n' "$svc" > "$err_log"
+                rc=127
+            fi
+            ;;
+        *)
+            printf 'Desteklenmeyen init sistemi: %s\n' "$SYS_INIT_SYSTEM" > "$err_log"
+            rc=1
+            ;;
+    esac
+    return "$rc"
+}
+
+# Güncellenen paketin dosya listesinden aktif servis birimlerini bulur
+collect_pkg_file_services() {
+    local pkg="$1"
+    local files_out=""
+
+    case "$SYS_PKG_MANAGER" in
+        apt)
+            has_cmd dpkg-query && files_out="$(LC_ALL=C dpkg-query -L "$pkg" 2>/dev/null || true)"
+            ;;
+        dnf|yum|zypper|rpm-ostree)
+            has_cmd rpm && files_out="$(LC_ALL=C rpm -ql "$pkg" 2>/dev/null || true)"
+            ;;
+        pacman)
+            has_cmd pacman && files_out="$(LC_ALL=C pacman -Qlq "$pkg" 2>/dev/null || true)"
+            ;;
+        apk)
+            has_cmd apk && files_out="$(LC_ALL=C apk info -L "$pkg" 2>/dev/null | sed 's|^|/|' || true)"
+            ;;
+        xbps)
+            has_cmd xbps-query && files_out="$(LC_ALL=C xbps-query -f "$pkg" 2>/dev/null | awk '{print $1}' || true)"
+            ;;
+        portage)
+            has_cmd equery && files_out="$(LC_ALL=C equery -q f "$pkg" 2>/dev/null || true)"
+            ;;
+    esac
+
+    [[ -z "$files_out" ]] && return 0
+
+    local line
+    while IFS= read -r line; do
+        [[ -z "$line" ]] && continue
+        if [[ "$SYS_INIT_SYSTEM" == "systemd" ]]; then
+            case "$line" in
+                /lib/systemd/system/*.service|/usr/lib/systemd/system/*.service|/etc/systemd/system/*.service)
+                    local unit
+                    unit="$(basename "$line")"
+                    if [[ "$unit" == *@.service ]]; then
+                        # Şablon servisin (örn. postgresql@.service) aktif örneklerini bul
+                        local tmpl_prefix="${unit%@.service}"
+                        if has_cmd systemctl; then
+                            LC_ALL=C systemctl list-units --type=service --state=active --no-pager --no-legend "${tmpl_prefix}@*.service" 2>/dev/null \
+                                | awk '{ u=$1; sub(/^[^a-zA-Z0-9@_.-]+/, "", u); if (u ~ /\.service$/) print u }' || true
+                        fi
+                    elif is_service_currently_active "$unit"; then
+                        printf '%s\n' "$unit"
+                    fi
+                    ;;
+            esac
+        elif [[ "$SYS_INIT_SYSTEM" == "openrc" || "$SYS_INIT_SYSTEM" == "sysvinit" ]]; then
+            case "$line" in
+                /etc/init.d/*)
+                    local svc
+                    svc="$(basename "$line")"
+                    [[ "$svc" == "README" || "$svc" == "rc" || "$svc" == "rcS" || "$svc" == "functions" ]] && continue
+                    if is_service_currently_active "$svc"; then
+                        printf '%s\n' "$svc"
+                    fi
+                    ;;
+            esac
+        elif [[ "$SYS_INIT_SYSTEM" == "runit" ]]; then
+            case "$line" in
+                /etc/sv/*/run|/etc/runit/sv/*/run)
+                    local svc
+                    svc="$(basename "$(dirname "$line")")"
+                    if is_service_currently_active "$svc"; then
+                        printf '%s\n' "$svc"
+                    fi
+                    ;;
+            esac
+        fi
+    done <<< "$files_out"
+}
+
+# Paylaşımlı kütüphane (openssl, glibc vb.) güncellemesinden etkilenen servisleri tespit eder
+# Çıktı formatı: service_name \t reason
+collect_deleted_lib_services() {
+    local out_file="$1"
+    : > "$out_file"
+
+    if has_cmd needrestart; then
+        run_privileged env LC_ALL=C needrestart -b -r l 2>/dev/null \
+            | awk '/^NEEDRESTART-SVC:[[:space:]]*/ { sub(/^NEEDRESTART-SVC:[[:space:]]*/, ""); if ($0 != "") printf "%s\tGüncellenen kütüphane (needrestart)\n", $0 }' \
+            >> "$out_file" || true
+        return 0
+    fi
+
+    if has_cmd needs-restarting; then
+        run_privileged env LC_ALL=C needs-restarting -s 2>/dev/null \
+            | awk 'NF > 0 { printf "%s\tGüncellenen kütüphane (needs-restarting)\n", $1 }' \
+            >> "$out_file" || true
+        return 0
+    fi
+
+    if [[ "$SYS_PKG_MANAGER" == "zypper" ]] && has_cmd zypper; then
+        run_privileged env LC_ALL=C zypper --non-interactive ps -sss 2>/dev/null \
+            | awk 'NF > 0 { printf "%s\tGüncellenen kütüphane (zypper ps)\n", $1 }' \
+            >> "$out_file" || true
+        return 0
+    fi
+
+    # Evrensel yedek (systemd): çalışan servislerin /proc/<MainPID>/maps kayıtlarında silinmiş kütüphane/ikili kontrolü
+    if [[ "$SYS_INIT_SYSTEM" == "systemd" ]] && has_cmd systemctl; then
+        local run_units="${SK_WORKDIR}/running_units.txt"
+        local run_pids="${SK_WORKDIR}/running_pids.tsv"
+        : > "$run_units"
+        : > "$run_pids"
+
+        LC_ALL=C systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null \
+            | awk '{ u=$1; sub(/^[^a-zA-Z0-9@_.-]+/, "", u); if (u ~ /\.service$/) print u }' \
+            | sort -u > "$run_units" || true
+
+        if [[ -s "$run_units" ]]; then
+            xargs -n 100 systemctl show --property=Id,MainPID -- < "$run_units" 2>/dev/null \
+                | awk '
+                /^Id=/      { u = substr($0, 4); next }
+                /^MainPID=/ { p = substr($0, 9); if (u != "" && p ~ /^[0-9]+$/ && p != "0") printf "%s\t%s\n", u, p; u = ""; p = "" }' \
+                > "$run_pids" || true
+        fi
+
+        if [[ -s "$run_pids" ]]; then
+            run_privileged awk -F'\t' '
+            {
+                unit = $1; pid = $2
+                if (pid == "" || pid == "0") next
+                maps = "/proc/" pid "/maps"
+                found = 0
+                while ((getline line < maps) > 0) {
+                    if (line ~ /(\/usr\/|\/lib\/|\/lib64\/|\/bin\/|\/sbin\/).*\(deleted\)/) {
+                        found = 1
+                        break
+                    }
+                }
+                close(maps)
+                if (found) printf "%s\tGüncellenen kütüphane/ikili (proc/maps)\n", unit
+            }' "$run_pids" 2>/dev/null >> "$out_file" || true
+        fi
+    fi
+}
+
+# Güncelleme sonrası etkilenen aktif servisleri tespit edip güvenli şekilde yeniden başlatır
+restart_affected_services() {
+    local installed_file="${SK_WORKDIR}/installed_pkgs.txt"
+    local svcs_file="${SK_WORKDIR}/services.tsv"
+    local out_file="${SK_WORKDIR}/service_restarts.tsv"
+    : > "$out_file"
+
+    SVC_RESTART_OK_COUNT=0
+    SVC_RESTART_SKIP_COUNT=0
+    SVC_RESTART_FAIL_COUNT=0
+    SVC_DAEMON_REEXEC=0
+
+    local what_if="${OPT_WHAT_IF:-0}"
+
+    if [[ ! -s "$installed_file" ]]; then
+        return 0
+    fi
+
+    if [[ "$SYS_INIT_SYSTEM" == "unknown" ]]; then
+        printf '  %b[BİLGİ] Desteklenen bir init sistemi tespit edilemedi; servis yeniden başlatma atlandı.%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        return 0
+    fi
+
+    # systemd birim dosyaları güncellendiyse daemon-reload (ve systemd paketiyse daemon-reexec) uygula
+    if [[ "$what_if" -eq 0 && "$SYS_INIT_SYSTEM" == "systemd" ]] && has_cmd systemctl; then
+        run_privileged systemctl daemon-reload 2>/dev/null || true
+        if grep -Eq '^(systemd|systemd-sysv)$' "$installed_file" 2>/dev/null; then
+            if run_privileged systemctl daemon-reexec 2>/dev/null; then
+                SVC_DAEMON_REEXEC=1
+            fi
+        fi
+    fi
+
+    declare -A svc_reasons=()
+    local svc_order=()
+
+    # 1. Katman: Adım 3'te keşfedilen aktif servislerden (services.tsv) güncellenen paketlere ait olanlar
+    if [[ -s "$svcs_file" ]]; then
+        local s_unit s_pkg
+        while IFS=$'\t' read -r s_unit s_pkg; do
+            [[ -z "$s_unit" ]] && continue
+            local norm_s
+            norm_s="$(normalize_service_name "$s_unit")"
+            [[ -z "$norm_s" ]] && continue
+            if [[ -z "${svc_reasons[$norm_s]+x}" ]]; then
+                svc_reasons["$norm_s"]="Güncellenen paket: ${s_pkg}"
+                svc_order+=( "$norm_s" )
+            fi
+        done < <(awk -F'\t' -v ipf="$installed_file" '
+            BEGIN {
+                while ((getline p < ipf) > 0) {
+                    if (p != "") inst[p] = 1
+                }
+                close(ipf)
+            }
+            $6 == 1 && ($8 in inst) {
+                printf "%s\t%s\n", $1, $8
+            }' "$svcs_file")
+    fi
+
+    # 2. Katman: Güncellenen paketlerin sahip olduğu aktif unit / init.d dosyaları (--skip-services dahil çalışır)
+    local pkg f_svc
+    while IFS= read -r pkg; do
+        [[ -z "$pkg" ]] && continue
+        while IFS= read -r f_svc; do
+            [[ -z "$f_svc" ]] && continue
+            local norm_s
+            norm_s="$(normalize_service_name "$f_svc")"
+            [[ -z "$norm_s" ]] && continue
+            if [[ -z "${svc_reasons[$norm_s]+x}" ]]; then
+                svc_reasons["$norm_s"]="Güncellenen paket: ${pkg}"
+                svc_order+=( "$norm_s" )
+            fi
+        done < <(collect_pkg_file_services "$pkg")
+    done < "$installed_file"
+
+    # 3. Katman: Paylaşımlı kütüphane güncellemesinden etkilenen aktif servisler (gerçek kurulumda)
+    if [[ "$what_if" -eq 0 ]]; then
+        local del_svcs="${SK_WORKDIR}/deleted_lib_svcs.tsv"
+        collect_deleted_lib_services "$del_svcs"
+        if [[ -s "$del_svcs" ]]; then
+            local d_svc d_reason
+            while IFS=$'\t' read -r d_svc d_reason; do
+                [[ -z "$d_svc" ]] && continue
+                local norm_s
+                norm_s="$(normalize_service_name "$d_svc")"
+                [[ -z "$norm_s" ]] && continue
+                if [[ -z "${svc_reasons[$norm_s]+x}" ]]; then
+                    svc_reasons["$norm_s"]="${d_reason:-Güncellenen kütüphane}"
+                    svc_order+=( "$norm_s" )
+                fi
+            done < "$del_svcs"
+        fi
+    fi
+
+    if (( ${#svc_order[@]} == 0 )); then
+        return 0
+    fi
+
+    if [[ "$what_if" -eq 1 ]]; then
+        printf '  %b[TEST MODU] Güncelleme sonrası yeniden başlatılacak aktif servisler simüle ediliyor (%d servis, %s)...%b\n' \
+            "$C_CYAN" "${#svc_order[@]}" "$SYS_INIT_SYSTEM" "$C_RESET"
+    else
+        printf '  %b[*] Güncellemeden etkilenen aktif servisler yeniden başlatılıyor (%d servis, %s)...%b\n' \
+            "$C_CYAN" "${#svc_order[@]}" "$SYS_INIT_SYSTEM" "$C_RESET"
+    fi
+
+    local svc
+    for svc in "${svc_order[@]}"; do
+        local reason="${svc_reasons[$svc]}"
+        local cmd_str
+        cmd_str="$(format_service_restart_command "$svc")"
+
+        if ! is_service_currently_active "$svc"; then
+            continue
+        fi
+
+        if is_protected_system_service "$svc"; then
+            printf '%s\tAtlandı (Kritik)\t%s\tOturum/ağ/sistem kararlılığı için atlandı\n' \
+                "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" >> "$out_file"
+            SVC_RESTART_SKIP_COUNT=$(( SVC_RESTART_SKIP_COUNT + 1 ))
+            continue
+        fi
+
+        if [[ "$what_if" -eq 1 ]]; then
+            printf '%s\tSimüle Edildi\t%s\tTest modu: %s\n' \
+                "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" "$(sanitize_tsv_field "$cmd_str")" >> "$out_file"
+            SVC_RESTART_OK_COUNT=$(( SVC_RESTART_OK_COUNT + 1 ))
+            continue
+        fi
+
+        local svc_err="${SK_WORKDIR}/svc_restart.err"
+        : > "$svc_err"
+        local r_rc=0
+        restart_single_service "$svc" "$svc_err" || r_rc=$?
+
+        if [[ "$r_rc" -eq 0 ]]; then
+            printf '      %b[OK] %s yeniden başlatıldı.%b\n' "$C_GREEN" "$svc" "$C_RESET"
+            printf '%s\tYeniden Başlatıldı\t%s\t%s\n' \
+                "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" "$(sanitize_tsv_field "$cmd_str")" >> "$out_file"
+            SVC_RESTART_OK_COUNT=$(( SVC_RESTART_OK_COUNT + 1 ))
+        else
+            local err_msg
+            err_msg="$(tail -n 1 "$svc_err" 2>/dev/null || echo "Çıkış kodu: ${r_rc}")"
+            err_msg="$(sanitize_tsv_field "${err_msg:-Çıkış kodu: ${r_rc}}")"
+            printf '      %b[HATA] %s yeniden başlatılamadı (%s)%b\n' "$C_RED" "$svc" "$err_msg" "$C_RESET"
+            printf '%s\tHata\t%s\t%s\n' \
+                "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" "$err_msg" >> "$out_file"
+            SVC_RESTART_FAIL_COUNT=$(( SVC_RESTART_FAIL_COUNT + 1 ))
+        fi
+    done
 
     return 0
 }

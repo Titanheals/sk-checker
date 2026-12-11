@@ -739,57 +739,104 @@ collect_non_repo_items() {
     fi
 }
 
-# Tarama öncesinde distro repo indekslerini tamamen sessiz modda günceller
+# Tarama öncesinde distro repo indekslerini sessiz modda günceller ve sonucunu bildirir
 refresh_distro_repo_silent() {
     local pm="${SYS_PKG_MANAGER:-unknown}"
     [[ "$pm" == "unknown" ]] && return 0
 
     log_verbose "Distro repo metaverisi sessiz modda güncelleniyor (${pm})..."
+    local err_file="${SK_WORKDIR}/repo_refresh.err"
+    : > "$err_file"
+
     local ref_ok=0
+    local ref_rc=0
     case "$pm" in
         apt)
-            run_privileged_silent env DEBIAN_FRONTEND=noninteractive LC_ALL=C apt-get update -qq && ref_ok=1
+            run_privileged_quiet_err "$err_file" env DEBIAN_FRONTEND=noninteractive LC_ALL=C apt-get update -qq || ref_rc=$?
+            [[ "$ref_rc" -eq 0 ]] && ref_ok=1
             ;;
         dnf)
-            run_privileged_silent env LC_ALL=C dnf makecache -q && ref_ok=1
-            if [[ "$ref_ok" -eq 0 ]]; then
-                LC_ALL=C dnf makecache -q >/dev/null 2>&1 && ref_ok=1
+            run_privileged_quiet_err "$err_file" env LC_ALL=C dnf makecache -q || ref_rc=$?
+            if [[ "$ref_rc" -eq 0 ]]; then
+                ref_ok=1
+            else
+                ref_rc=0
+                LC_ALL=C dnf makecache -q >/dev/null 2>"$err_file" || ref_rc=$?
+                [[ "$ref_rc" -eq 0 ]] && ref_ok=1
             fi
             ;;
         yum)
-            run_privileged_silent env LC_ALL=C yum makecache fast -q && ref_ok=1
-            if [[ "$ref_ok" -eq 0 ]]; then
-                LC_ALL=C yum makecache fast -q >/dev/null 2>&1 && ref_ok=1
+            run_privileged_quiet_err "$err_file" env LC_ALL=C yum makecache fast -q || ref_rc=$?
+            if [[ "$ref_rc" -eq 0 ]]; then
+                ref_ok=1
+            else
+                ref_rc=0
+                LC_ALL=C yum makecache fast -q >/dev/null 2>"$err_file" || ref_rc=$?
+                [[ "$ref_rc" -eq 0 ]] && ref_ok=1
             fi
             ;;
         zypper)
-            run_privileged_silent env LC_ALL=C zypper --non-interactive -q refresh && ref_ok=1
+            run_privileged_quiet_err "$err_file" env LC_ALL=C zypper --non-interactive -q refresh || ref_rc=$?
+            [[ "$ref_rc" -eq 0 ]] && ref_ok=1
             ;;
         pacman)
-            run_privileged_silent env LC_ALL=C pacman -Sy --noconfirm && ref_ok=1
+            run_privileged_quiet_err "$err_file" env LC_ALL=C pacman -Sy --noconfirm || ref_rc=$?
+            [[ "$ref_rc" -eq 0 ]] && ref_ok=1
             ;;
         apk)
-            run_privileged_silent env LC_ALL=C apk update -q && ref_ok=1
+            run_privileged_quiet_err "$err_file" env LC_ALL=C apk update -q || ref_rc=$?
+            [[ "$ref_rc" -eq 0 ]] && ref_ok=1
             ;;
         xbps)
-            run_privileged_silent env LC_ALL=C xbps-install -S && ref_ok=1
+            run_privileged_quiet_err "$err_file" env LC_ALL=C xbps-install -S || ref_rc=$?
+            [[ "$ref_rc" -eq 0 ]] && ref_ok=1
             ;;
         portage)
-            run_privileged_silent env LC_ALL=C emerge --sync --quiet && ref_ok=1
+            run_privileged_quiet_err "$err_file" env LC_ALL=C emerge --sync --quiet || ref_rc=$?
+            [[ "$ref_rc" -eq 0 ]] && ref_ok=1
             ;;
         rpm-ostree)
-            run_privileged_silent env LC_ALL=C rpm-ostree refresh-md && ref_ok=1
-            if [[ "$ref_ok" -eq 0 ]]; then
-                LC_ALL=C rpm-ostree refresh-md >/dev/null 2>&1 && ref_ok=1
+            run_privileged_quiet_err "$err_file" env LC_ALL=C rpm-ostree refresh-md || ref_rc=$?
+            if [[ "$ref_rc" -eq 0 ]]; then
+                ref_ok=1
+            else
+                ref_rc=0
+                LC_ALL=C rpm-ostree refresh-md >/dev/null 2>"$err_file" || ref_rc=$?
+                [[ "$ref_rc" -eq 0 ]] && ref_ok=1
             fi
             ;;
     esac
 
-    if [[ "$ref_ok" -eq 0 ]]; then
-        if ! is_root; then
-            printf 'Repo önbelleği root yetkisi olmadan sessiz yenilenemedi (%s) - mevcut yerel indeks kullanılıyor.\n' "$pm" >> "${SK_WORKDIR}/warnings.txt"
-        else
-            printf 'Repo metaverisi sessiz yenilenemedi (%s) - mevcut yerel repo önbelleği kullanılıyor.\n' "$pm" >> "${SK_WORKDIR}/warnings.txt"
+    if [[ "$ref_ok" -eq 1 ]]; then
+        REPO_REFRESH_STATUS="Güncellendi"
+        REPO_REFRESH_DETAIL="${pm} repo indeksleri güncellendi"
+        if [[ "${OPT_JSON:-0}" -eq 0 ]]; then
+            printf '      %b[OK] Distro repo metaverisi güncellendi (%s).%b\n' "$C_GREEN" "$pm" "$C_RESET"
+        fi
+    else
+        local err_reason=""
+        if [[ "$ref_rc" -eq 126 ]]; then
+            err_reason="Root veya şifresiz sudo yetkisi yok"
+        elif [[ -s "$err_file" ]]; then
+            err_reason="$(awk 'NF { last=$0; if ($0 ~ /^(E:|Error:|ERROR:|HATA:)/) err=$0 } END { print (err != "" ? err : last) }' "$err_file" 2>/dev/null || true)"
+            err_reason="$(sanitize_tsv_field "$err_reason")"
+            err_reason="$(trim_str "$err_reason")"
+        fi
+        if [[ -z "$err_reason" ]]; then
+            if ! is_root; then
+                err_reason="Root yetkisi olmadan yenilenemedi"
+            else
+                err_reason="Repo sunucusuna erişilemedi (kod: ${ref_rc})"
+            fi
+        fi
+
+        REPO_REFRESH_STATUS="Başarısız"
+        REPO_REFRESH_DETAIL="${err_reason} (mevcut yerel önbellek kullanılıyor)"
+        printf 'Repo metaverisi yenilenemedi (%s): %s - mevcut yerel önbellek kullanılıyor.\n' "$pm" "$err_reason" >> "${SK_WORKDIR}/warnings.txt"
+
+        if [[ "${OPT_JSON:-0}" -eq 0 ]]; then
+            printf '      %b[UYARI] Distro repo metaverisi güncellenemedi (%s): %s%b\n' "$C_YELLOW" "$pm" "$(truncate_str "$err_reason" 90)" "$C_RESET"
+            printf '              %bMevcut yerel repo önbelleği ile taramaya devam ediliyor.%b\n' "$C_DARKGRAY" "$C_RESET"
         fi
     fi
     return 0
@@ -809,6 +856,8 @@ run_os_cve_scan() {
     OS_CRIT_COUNT=0
     OS_IMP_COUNT=0
     NON_REPO_COUNT=0
+    REPO_REFRESH_STATUS=""
+    REPO_REFRESH_DETAIL=""
 
     local up_file="${SK_WORKDIR}/upgradable.tsv"
     local cve_file="${SK_WORKDIR}/os_cves.tsv"
@@ -826,6 +875,12 @@ run_os_cve_scan() {
     # Varsayılan olarak tarama başlamadan önce sessiz modda distro reposunu güncelle (--no-refresh-repo ile kapatılabilir)
     if [[ "${OPT_REFRESH_REPO:-1}" -eq 1 ]]; then
         refresh_distro_repo_silent
+    else
+        REPO_REFRESH_STATUS="Atlandı"
+        REPO_REFRESH_DETAIL="--no-refresh-repo parametresi ile atlandı"
+        if [[ "${OPT_JSON:-0}" -eq 0 ]]; then
+            printf '      %b[BİLGİ] Distro repo yenilemesi atlandı (--no-refresh-repo); mevcut yerel önbellek kullanılıyor.%b\n' "$C_DARKGRAY" "$C_RESET"
+        fi
     fi
 
     # 1. Distro paket yöneticisinden güncellenebilir paketleri ve yerel CVE kayıtlarını topla

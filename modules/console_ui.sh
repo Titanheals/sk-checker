@@ -104,6 +104,14 @@ show_completion_summary() {
     printf '%b%s%b\n' "$C_GREEN" "$line" "$C_RESET"
     printf '  %bSistem            : %s (Kernel: %s, Repo: %s)%b\n' "$C_WHITE" "$SYS_OS_NAME" "$SYS_KERNEL_VERSION" "$SYS_PKG_MANAGER" "$C_RESET"
     printf '  %bTamamlanma Süresi : %s sn%b\n' "$C_DARKGRAY" "$elapsed_sec" "$C_RESET"
+    if [[ "${OPT_SKIP_CVE:-0}" -eq 0 && -n "${REPO_REFRESH_STATUS:-}" ]]; then
+        local ref_c="$C_DARKGRAY"
+        [[ "$REPO_REFRESH_STATUS" == "Güncellendi" ]] && ref_c="$C_GREEN"
+        [[ "$REPO_REFRESH_STATUS" == "Başarısız" ]] && ref_c="$C_YELLOW"
+        printf '  %bRepo Güncelleme   : %b%s%b%b (%s)%b\n' \
+            "$C_WHITE" "$ref_c" "$REPO_REFRESH_STATUS" "$C_RESET" \
+            "$C_DARKGRAY" "$(truncate_str "${REPO_REFRESH_DETAIL:-$SYS_PKG_MANAGER}" 68)" "$C_RESET"
+    fi
 
     # 1. Distro Repo CVE Özeti (Yalnızca CVE kodlu paketler)
     if [[ "${OPT_SKIP_CVE:-0}" -eq 1 || -n "${OS_SCAN_ERROR:-}" ]]; then
@@ -254,7 +262,13 @@ confirm_repo_install() {
         fi
     fi
 
-    printf '\n  %b[i] Sistem siz açıkça onaylamadan otomatik yeniden başlatılmaz.%b\n\n' "$C_DARKGRAY" "$C_RESET"
+    if [[ "${OPT_DOWNLOAD_ONLY:-0}" -eq 1 ]]; then
+        printf '\n  %b[i] --download-only aktif: paketler yalnızca indirilecek, kurulum ve servis yeniden başlatma yapılmayacak.%b\n\n' "$C_DARKGRAY" "$C_RESET"
+    elif [[ "${OPT_NO_RESTART:-0}" -eq 1 ]]; then
+        printf '\n  %b[i] --no-restart aktif: kurulum sonrası ilgili servisler yeniden başlatılmayacak.%b\n\n' "$C_DARKGRAY" "$C_RESET"
+    else
+        printf '\n  %b[i] Kurulum sonrası etkilenen aktif servisler otomatik yeniden başlatılır (sistem reboot edilmez).%b\n\n' "$C_DARKGRAY" "$C_RESET"
+    fi
 
     confirm_yes_no "Yalnızca yukarıdaki CVE kodlu paketleri distro reposundan (${SYS_PKG_MANAGER}) çekip kurmak istiyor musunuz?" "Otomatik CVE güncellemesi iptal edildi."
 }
@@ -270,7 +284,7 @@ show_install_summary() {
     printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
     printf '  %bKurulan/İndirilen: %d  |  Zaten Güncel: %d  |  Repodan Çekilemeyen/Hata: %d%b\n\n' \
         "$C_WHITE" "$INSTALL_OK_COUNT" "$INSTALL_ALREADY_COUNT" "$INSTALL_FAILED_COUNT" "$C_RESET"
-    printf '  %b%-20s %-24s %-10s %s%b\n' "$C_GRAY" "PAKET" "DURUM" "RESTART" "NOT" "$C_RESET"
+    printf '  %b%-22s %-20s %s%b\n' "$C_GRAY" "PAKET" "DURUM" "NOT" "$C_RESET"
     printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
 
     local pkg src st code req_r rst_l msg
@@ -280,13 +294,10 @@ show_install_summary() {
             Kuruldu*)           st_c="$C_GREEN" ;;
             "Simüle Edildi"|İndirildi|"Zaten Güncel") st_c="$C_CYAN" ;;
         esac
-        local r_txt="Hayır" r_c="$C_GREEN"
-        if [[ "$req_r" -eq 1 ]]; then r_txt="Gerekli"; r_c="$C_YELLOW"; fi
-        printf '  %b%-20s%b %b%-24s%b %b%-10s%b %b%s%b\n' \
-            "$C_WHITE" "$(truncate_str "$pkg" 19)" "$C_RESET" \
-            "$st_c" "$(truncate_str "$st" 23)" "$C_RESET" \
-            "$r_c" "$r_txt" "$C_RESET" \
-            "$C_DARKGRAY" "$(truncate_str "$msg" 28)" "$C_RESET"
+        printf '  %b%-22s%b %b%-20s%b %b%s%b\n' \
+            "$C_WHITE" "$(truncate_str "$pkg" 21)" "$C_RESET" \
+            "$st_c" "$(truncate_str "$st" 19)" "$C_RESET" \
+            "$C_DARKGRAY" "$(truncate_str "$msg" 36)" "$C_RESET"
     done < "$res_file"
 
     if [[ -s "$fail_nr" ]]; then
@@ -302,18 +313,51 @@ show_install_summary() {
     printf '%b%s%b\n\n' "$C_CYAN" "$line" "$C_RESET"
 }
 
-confirm_restart_prompt() {
-    printf '  %b====================================================================%b\n' "$C_YELLOW" "$C_RESET"
-    printf '  %b[!] YENİDEN BAŞLATMA GEREKLİ%b\n' "$C_YELLOW" "$C_RESET"
-    if [[ -n "${INSTALL_REBOOT_ITEMS:-}" ]]; then
-        printf '      %bYeniden başlatma gerektiren güncellemeler: %s%b\n' "$C_WHITE" "$INSTALL_REBOOT_ITEMS" "$C_RESET"
-    fi
-    printf '  %b====================================================================%b\n\n' "$C_YELLOW" "$C_RESET"
+show_service_restart_summary() {
+    local rst_file="${SK_WORKDIR}/service_restarts.tsv"
+    local line="========================================================================"
+    local dash="--------------------------------------------------------------------"
 
-    if confirm_yes_no "Sistemi şimdi yeniden başlatmak istiyor musunuz?" "Yeniden başlatma ertelendi. Güncellemelerin etkinleşmesi için uygun bir zamanda reboot yapın."; then
+    if [[ ! -s "$rst_file" ]]; then
+        if [[ "${SVC_DAEMON_REEXEC:-0}" -eq 1 ]]; then
+            printf '  %b[OK] systemd daemon-reexec uygulandı; ek yeniden başlatılacak aktif servis bulunmadı.%b\n\n' "$C_GREEN" "$C_RESET"
+        else
+            printf '  %b[OK] Güncellemeden etkilenen yeniden başlatılacak aktif servis bulunmadı (reboot gerekmez).%b\n\n' "$C_GREEN" "$C_RESET"
+        fi
         return 0
     fi
-    return 1
+
+    printf '\n%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+    printf '%b              SERVİS YENİDEN BAŞLATMA ÖZETİ (%s)                %b\n' "$C_WHITE" "$SYS_INIT_SYSTEM" "$C_RESET"
+    printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+    printf '  %bYeniden Başlatılan: %d  |  Atlanan (Kritik): %d  |  Hata: %d%b\n' \
+        "$C_WHITE" "${SVC_RESTART_OK_COUNT:-0}" "${SVC_RESTART_SKIP_COUNT:-0}" "${SVC_RESTART_FAIL_COUNT:-0}" "$C_RESET"
+    if [[ "${SVC_DAEMON_REEXEC:-0}" -eq 1 ]]; then
+        printf '  %b[OK] systemd PID 1 yeniden yürütüldü (systemctl daemon-reexec).%b\n' "$C_GREEN" "$C_RESET"
+    fi
+    printf '\n  %b%-24s %-22s %s%b\n' "$C_GRAY" "SERVİS" "DURUM" "NEDEN / NOT" "$C_RESET"
+    printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
+
+    local svc st reason detail
+    while IFS=$'\t' read -r svc st reason detail; do
+        [[ -z "$svc" ]] && continue
+        local st_c="$C_RED"
+        case "$st" in
+            "Yeniden Başlatıldı") st_c="$C_GREEN" ;;
+            "Simüle Edildi")      st_c="$C_CYAN" ;;
+            "Atlandı"*)           st_c="$C_YELLOW" ;;
+        esac
+        local note="$reason"
+        [[ -n "$detail" && "$st" == "Hata" ]] && note="${reason} -> ${detail}"
+        [[ -n "$detail" && "$st" == "Atlandı"* ]] && note="${detail}"
+        [[ -n "$detail" && "$st" == "Simüle Edildi" ]] && note="${detail}"
+        printf '  %b%-24s%b %b%-22s%b %b%s%b\n' \
+            "$C_WHITE" "$(truncate_str "$svc" 23)" "$C_RESET" \
+            "$st_c" "$(truncate_str "$st" 22)" "$C_RESET" \
+            "$C_DARKGRAY" "$(truncate_str "$note" 40)" "$C_RESET"
+    done < "$rst_file"
+
+    printf '%b%s%b\n\n' "$C_CYAN" "$line" "$C_RESET"
 }
 
 show_interactive_menu() {
@@ -377,6 +421,8 @@ emit_json_report() {
     printf '  },\n'
 
     printf '  "RepoReport": {\n'
+    printf '    "RepoRefreshStatus": "%s",\n' "$(json_escape "${REPO_REFRESH_STATUS:-}")"
+    printf '    "RepoRefreshDetail": "%s",\n' "$(json_escape "${REPO_REFRESH_DETAIL:-}")"
     printf '    "InstalledPackageCount": %d,\n' "$OS_INSTALLED_COUNT"
     printf '    "TotalRepoUpgradableCount": %d,\n' "$OS_UPGRADABLE_COUNT"
     printf '    "CveTargetPackageCount": %d,\n' "${OS_CVE_TARGET_COUNT:-0}"

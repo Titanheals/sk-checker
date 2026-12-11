@@ -1,0 +1,10 @@
+# Çalışma zamanı önbellekleri ve indirilen güncelleme dosyaları
+cache/
+downloads/
+
+# IDE ve işletim sistemi geçici dosyaları
+.vscode/
+.DS_Store
+Thumbs.db
+*.tmp
+*.log

@@ -71,6 +71,19 @@ run_privileged_silent() {
     fi
 }
 
+# Şifre istemeden sessiz modda yetkili komut çalıştırır; hata çıktısını dosyaya kaydeder
+run_privileged_quiet_err() {
+    local err_file="$1"
+    shift
+    if is_root; then
+        "$@" >/dev/null 2>"$err_file"
+    elif has_sudo && sudo -n true 2>/dev/null; then
+        sudo -n "$@" >/dev/null 2>"$err_file"
+    else
+        return 126
+    fi
+}
+
 # Başındaki ve sonundaki boşlukları temizler
 trim_str() {
     local s="$1"
@@ -360,6 +373,8 @@ init_workdir() {
     : > "${SK_WORKDIR}/tp_findings.tsv"
     : > "${SK_WORKDIR}/install_results.tsv"
     : > "${SK_WORKDIR}/install_failed_nonrepo.tsv"
+    : > "${SK_WORKDIR}/installed_pkgs.txt"
+    : > "${SK_WORKDIR}/service_restarts.tsv"
     : > "${SK_WORKDIR}/warnings.txt"
     : > "${SK_WORKDIR}/nvd_checked.txt"
     : > "${SK_WORKDIR}/nvd_errors.txt"

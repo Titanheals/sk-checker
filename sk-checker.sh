@@ -91,7 +91,7 @@ SEÇENEKLER:
   --auto-install              Distro repo güncellemelerini onaysız otomatik kurar.
   --download-only             Güncellemeleri kurmadan yalnızca distro reposundan indirir.
   --what-if                   Test/simülasyon modu (sistemde hiçbir değişiklik yapmaz).
-  --no-restart                Kurulum sonrası yeniden başlatma sorusunu/işlemini atlar.
+  --no-restart                Kurulum sonrası ilgili servisleri yeniden başlatma işlemini atlar.
   --json                      Çıktıyı yapılandırılmış JSON formatında döndürür.
   -v, --verbose               Ayrıntılı tanılama mesajlarını gösterir.
   -h, --help                  Bu yardım metnini gösterir.
@@ -186,15 +186,11 @@ invoke_auto_update_flow() {
     install_linux_repo_updates || true
     show_install_summary
 
-    if [[ "${INSTALL_REBOOT_REQUIRED:-0}" -eq 1 && "$OPT_DOWNLOAD_ONLY" -eq 0 && "$OPT_NO_RESTART" -eq 0 ]]; then
-        if confirm_restart_prompt; then
-            if [[ "$OPT_WHAT_IF" -eq 1 ]]; then
-                printf '  %b[TEST MODU] reboot komutu simülasyon nedeniyle çalıştırılmadı.%b\n\n' "$C_CYAN" "$C_RESET"
-            else
-                printf '  %b[BİLGİ] Sistem yeniden başlatılıyor...%b\n' "$C_RED" "$C_RESET"
-                run_privileged reboot
-            fi
-        fi
+    if [[ "$OPT_DOWNLOAD_ONLY" -eq 0 && "$OPT_NO_RESTART" -eq 0 && "${INSTALL_OK_COUNT:-0}" -gt 0 ]]; then
+        restart_affected_services || true
+        show_service_restart_summary
+    elif [[ "$OPT_DOWNLOAD_ONLY" -eq 0 && "$OPT_NO_RESTART" -eq 1 && "${INSTALL_OK_COUNT:-0}" -gt 0 ]]; then
+        printf '  %b[BİLGİ] --no-restart parametresi nedeniyle güncelleme sonrası servisler yeniden başlatılmadı.%b\n\n' "$C_DARKGRAY" "$C_RESET"
     fi
 }
 
@@ -240,6 +236,8 @@ main() {
     OS_CRIT_COUNT=0
     OS_IMP_COUNT=0
     NON_REPO_COUNT=0
+    REPO_REFRESH_STATUS=""
+    REPO_REFRESH_DETAIL=""
 
     if [[ "$OPT_SKIP_CVE" -eq 0 ]]; then
         [[ "$is_interactive" -eq 1 ]] && write_step 2 3 "OsCve"

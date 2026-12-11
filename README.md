@@ -1,15 +1,55 @@
-# Sk Checker (Linux) v2.0
+# Sk Checker (Windows & Linux)
 
-**Sk Updater** projesinin Linux dağıtımları için **saf Bash** ile yeniden yazılmış sürümüdür. Harici çalışma zamanı (PowerShell/Python) gerektirmez; standart Linux CLI araçlarıyla (`bash`, `awk`, `sed`, `grep`, `sort`, `curl`/`wget`, isteğe bağlı `jq`) çalışır.
+**Sk Checker**, hem **Linux** hem de **Windows** sistemler için güvenlik açığı (CVE), işletim sistemi güncellemesi ve servis envanteri/maruziyet denetimi yapan **tek depolu (monorepo), çapraz platform** bir CLI aracıdır.
 
-## Temel Özellikler
+## Tek Depo, İki Bağımsız Sürüm
+
+Her iki işletim sistemi sürümü tek bir Git deposu altında yer alır ancak çalışma zamanında birbirinden **tamamen bağımsız** olarak çalışır:
+
+| Platform | Çalıştırılacak Dosya | Modüller | Çalışma Zamanı |
+| :--- | :--- | :--- | :--- |
+| **Linux** | `./sk-checker.sh` | `modules/*.sh` | Saf Bash 4+ ve standart Linux CLI araçları |
+| **Windows** | `.\sk-checker.ps1` | `modules/*.psm1` | Windows PowerShell 5.1+ / PowerShell 7+ |
+
+- Linux ortamında yalnızca `sk-checker.sh` ve `modules/*.sh` dosyaları kullanılır; PowerShell gerektirmez.
+- Windows ortamında yalnızca `sk-checker.ps1` ve `modules/*.psm1` dosyaları kullanılır; Bash/WSL gerektirmez.
+- İki sürüm aynı dizinde çakışma olmadan birlikte barınır; çalışma zamanı önbellekleri (`cache/`) ve indirilen paketler (`downloads/`) `.gitignore` ile Git takibi dışında tutulur.
+
+### Proje Dizin Yapısı
+
+```text
+skchecker/
+├── sk-checker.sh               # Linux ana giriş betiği (Bash)
+├── sk-checker.ps1              # Windows ana giriş betiği (PowerShell)
+├── modules/
+│   ├── common.sh               # Linux ortak yardımcılar
+│   ├── system_info.sh          # Linux dağıtım/çekirdek/init tespiti
+│   ├── cve_checker.sh          # Linux distro repo & OSV.dev CVE taraması
+│   ├── service_checker.sh      # Linux servis envanteri ve NVD v2.0 analizi
+│   ├── repo_updater.sh         # Linux hedefli CVE güncelleyici ve servis restart
+│   ├── console_ui.sh           # Linux konsol arayüzü ve JSON çıktısı
+│   ├── SystemInfo.psm1         # Windows sürüm, Build ve UBR tespiti
+│   ├── CveChecker.psm1         # Windows MSRC CVRF v3.0 CVE/KB analizi
+│   ├── ServiceCveChecker.psm1  # Windows servis envanteri ve NVD v2.0 analizi
+│   ├── CatalogUpdater.psm1     # Windows KB / Microsoft Update Catalog & 3. parti güncelleyici
+│   └── ConsoleUI.psm1          # Windows konsol arayüzü ve etkileşimli menü
+├── .gitattributes              # .sh için LF, .ps1/.psm1 için CRLF satır sonu koruması
+├── .gitignore                  # cache/ ve downloads/ dizinlerini hariç tutar
+└── README.md
+```
+
+---
+
+## Linux Kullanımı (`sk-checker.sh`)
+
+### Temel Özellikler (Linux)
 
 1. **Otomatik Dağıtım ve Ortam Tespiti** (`modules/system_info.sh`):
-   - `/etc/os-release`, çekirdek (`uname -r`), mimari (`uname -m`), init sistemi (`systemd` / `OpenRC` / `runit` / `SysVinit`), root/sudo durumu ve bekleyen yeniden başlatma durumunu tespit eder.
+   - `/etc/os-release`, çekirdek (`uname -r`), mimari (`uname -m`), init sistemi (`systemd` / `OpenRC` / `runit` / `SysVinit`) ve yetki durumunu tespit eder.
    - Desteklenen paket yöneticileri (9 dağıtım ailesi):
      - **`apt`** (Ubuntu, Debian, Linux Mint, Kali, Pop!_OS, Raspbian, Devuan)
      - **`dnf` / `yum`** (RHEL 7/8/9, Rocky Linux, AlmaLinux, Fedora 38-41+/DNF5, CentOS, Oracle Linux, Amazon Linux)
-     - **`zypper`** (openSUSE Leap, openSUSE Tumbleweed `dup`, SLES)
+     - **`zypper`** (openSUSE Leap, openSUSE Tumbleweed, SLES)
      - **`pacman`** (Arch Linux, Manjaro, EndeavourOS, Garuda, Artix)
      - **`apk`** (Alpine Linux)
      - **`xbps`** (Void Linux)
@@ -17,50 +57,95 @@
      - **`rpm-ostree`** (Fedora Silverblue / Kinoite / CoreOS / Bazzite)
 
 2. **Yalnızca CVE Kodlu Paket & Servis Güncellemesi** (`modules/cve_checker.sh`, `modules/repo_updater.sh`):
-   - **Genel sistem güncellemesi yapmaz.** Yalnızca gerçek **`CVE-YYYY-NNNNN`** kodu tespit edilen paket ve servisleri hedefler; CVE kodu taşımayan genel paket güncellemelerini otomatik kapsam dışı bırakır.
-   - Güncellenebilir paketleri ve CVE kayıtlarını ilgili dağıtımın kendi depolarından (`apt-get`, `dnf updateinfo`/`advisory`, `yum updateinfo`, `zypper list-patches --cve`, `checkupdates`/`arch-audit`, `apk version`, `xbps-install`, `emerge`, `rpm-ostree`) ve 24 saat önbellekli **OSV.dev** toplu API'sinden çeker (`DEBIAN-CVE-*` / `UBUNTU-CVE-*` kimliklerini saf `CVE-YYYY-NNNNN` koduna normalize eder).
+   - **Genel sistem güncellemesi yapmaz.** Yalnızca gerçek **`CVE-YYYY-NNNNN`** kodu tespit edilen paket ve servisleri hedefler.
+   - Tarama öncesi distro repo metaverisini sessiz modda günceller ve güncellemenin başarılı/başarısız durumunu anlık olarak ve özet ekranda bildirir (`--no-refresh-repo` ile kapatılabilir).
+   - Paket yöneticisi güvenlik metaverisi ve 24 saat önbellekli **OSV.dev** toplu API'sini kullanır.
 
 3. **Repodan Çekilemeyen Öğelerin Ayrı Listelenmesi**:
-   - Distro deposundan otomatik güncellenemeyen tüm öğeleri kategori bazında neden ve önerisiyle birlikte listeler:
-     - Bekletilen (**Kept Back**) paketler (`apt`)
-     - Kilitli paketler (`apt-mark hold`, `dnf versionlock`, `zypper locks`, `pacman.conf IgnorePkg`, `xbps-query -H`)
-     - Repo dışı / yerel paketler (`[installed,local]` + `apt-cache policy` doğrulaması, `dnf list --extras`, `zypper --orphaned`, `pacman -Qm` AUR, `apk version -l '?'`, `rpm-ostree` yerel RPM'ler)
-     - Alternatif paket kaynakları (**Snap** / **Flatpak**)
-     - Hiçbir distro paketine ait olmayan **Repo Dışı Servisler** (`/opt/...`, `/usr/local/bin/...`, `/snap/...`)
-     - Distro reposunda henüz yaması bulunmayan CVE'ler
-     - Kurulum sırasında repodan çekilemeyen / hata veren paketler
+   - Bekletilen (`kept-back`), kilitli (`hold`/`versionlock`/`locks`/`IgnorePkg`), yerel/repo dışı paketler, Snap/Flatpak/AUR uygulamaları, repo dışı servisler ve kurulumda çekilemeyen paketleri kategori ve önerisiyle ayrı listeler.
 
-4. **Servis Envanteri, Maruziyet ve NIST NVD v2.0 Taraması** (`modules/service_checker.sh`):
-   - `systemd` / `OpenRC` / `SysVinit` servislerini tarar, çalıştırılabilir dosyaların hangi distro paketine ait olduğunu (`dpkg-query -S`, `rpm -qf`, `pacman -Qo`, `apk info --who-owns`) belirler.
-   - Aktif/pasif servis maruziyet analizi yapar ve 30+ bilinen daemon/servis için NIST NVD API v2.0 CPE 2.3 sürüm aralığı kontrolü uygular.
+4. **Servis Envanteri, Maruziyet ve NVD v2.0 Taraması** (`modules/service_checker.sh`):
+   - `systemd` / `OpenRC` / `runit` / `SysVinit` servislerini ve paket sahipliğini tespit eder; 30+ bilinen daemon/servis için NIST NVD API v2.0 CPE 2.3 analizi uygular.
 
-5. **Distro Repo Otomatik Güncelleyici** (`modules/repo_updater.sh`):
-   - Güncellemeleri dağıtımın kendi paket yöneticisi üzerinden etkileşimsiz ve güvenli şekilde çeker/kurar.
-   - Toplu kurulumda sorun çıkarsa paket bazlı ilerleyerek sağlam paketleri kurar, repodan çekilemeyenleri ayrı raporlar.
-   - `--what-if` (simülasyon) ve `--download-only` (yalnızca indirme) modlarını destekler; siz onaylamadan sistemi yeniden başlatmaz.
+5. **Reboot Olmadan Güvenli Servis Yeniden Başlatma** (`modules/repo_updater.sh`):
+   - Güncellemeleri dağıtımın kendi paket yöneticisi üzerinden etkileşimsiz kurar (`--what-if` ve `--download-only` destekli).
+   - Kurulum sonrası sistemi yeniden başlatmaz (`reboot` yapmaz); güncellenen paketlerden ve paylaşımlı kütüphanelerden (`needrestart`, `needs-restarting`, `zypper ps` veya `/proc/<pid>/maps`) etkilenen aktif servisleri güvenli biçimde yeniden başlatır (`dbus`, oturum ve ağ servisleri korunur; `--no-restart` ile atlanabilir).
 
-## Kullanım
+### Örnek Komutlar (Linux)
 
 ```bash
 chmod +x sk-checker.sh modules/*.sh
 
-# Etkileşimli tarama ve menü (işleme başlamadan önce repoyu sessiz modda otomatik günceller)
+# Etkileşimli tarama ve menü (tarama öncesi repoyu sessizce yeniler ve durumunu bildirir)
 sudo ./sk-checker.sh
 
 # Repo yenilemeden (çevrimdışı / mevcut önbellekle) çalıştırma
 ./sk-checker.sh --no-refresh-repo
 
 # Yalnızca CVE kodlu paketleri test modunda simüle etme
-sudo ./sk-checker.sh -y --auto-install --what-if --no-restart
+sudo ./sk-checker.sh -y --auto-install --what-if
+
+# Otomatik CVE kurulumu (servisleri yeniden başlatmadan)
+sudo ./sk-checker.sh -y --auto-install --no-restart
 
 # Otomasyon / CI için yapılandırılmış JSON çıktısı
 sudo ./sk-checker.sh -y --skip-menu --json
 
-# Yalnızca CVE kodlu paketleri distro reposundan indirme (kurulum yapmadan)
+# Yalnızca CVE kodlu paketleri indirme (kurulum yapmadan)
 sudo ./sk-checker.sh -y --auto-install --download-only
 ```
 
-## Gereksinimler
+### Gereksinimler (Linux)
 
 - **Zorunlu**: Bash 4+ (minimal Alpine'da `apk add bash`), standart GNU/POSIX/BusyBox araçları (`awk`, `sed`, `grep`, `sort`, `cut`, `tr`, `uname`, `id`)
-- **Önerilen (isteğe bağlı)**: `curl` veya `wget` (OSV.dev ve NVD API sorguları için), `jq` veya `python3` (repo dışı 3. parti servislerin NVD API v2.0 CPE 2.3 analizi için; OSV.dev taraması `jq`/`python3` olmadan da saf `awk` ile çalışır)
+- **Önerilen (isteğe bağlı)**: `curl` veya `wget` (OSV.dev ve NVD API sorguları için), `jq` veya `python3` (repo dışı 3. parti servislerin NVD API v2.0 CPE 2.3 analizi için)
+
+---
+
+## Windows Kullanımı (`sk-checker.ps1`)
+
+### Temel Özellikler (Windows)
+
+1. **Windows Sürüm, Build ve UBR Tespiti** (`modules/SystemInfo.psm1`):
+   - Windows işletim sistemi sürümünü, Build ve UBR (Update Build Revision) değerlerini okur; isteğe bağlı `-MinBuild` / `-MinUbr` uyumluluk kontrolü yapar.
+
+2. **Microsoft MSRC CVRF v3.0 CVE ve KB Analizi** (`modules/CveChecker.psm1`):
+   - Microsoft Security Response Center (MSRC) CVRF v3.0 API'si üzerinden mevcut Windows sürümünü etkileyen CVE kayıtlarını ve bunları kapatan KB güncellemelerini tespit eder.
+   - 24 saatlik yerel önbellek ve çevrimdışı MSRC JSON dosyası (`-OfflineFile`) desteği sunar.
+
+3. **Win32 Servis Envanteri ve NIST NVD v2.0 Analizi** (`modules/ServiceCveChecker.psm1`):
+   - Sistemdeki Microsoft ve 3. parti Windows servislerini tarar; Microsoft servislerini MSRC kayıtlarıyla, 3. parti servisleri ise NIST NVD API v2.0 sürüm aralığı karşılaştırmasıyla denetler.
+
+4. **Otomatik KB ve 3. Parti Güncelleme** (`modules/CatalogUpdater.psm1`):
+   - Eksik KB paketlerini Microsoft Update Catalog üzerinden indirip kurabilir ve desteklenen 3. parti servisleri güncelleyebilir.
+   - `-WhatIfInstall` (simülasyon), `-DownloadOnly` (yalnızca indirme) ve `-NoRestart` parametrelerini destekler.
+
+### Örnek Komutlar (Windows)
+
+```powershell
+# Etkileşimli tarama ve menü (Yönetici PowerShell önerilir)
+.\sk-checker.ps1
+
+# Onay ekranını atlayarak yalnızca eksik CVE kayıtlarını listeleme
+.\sk-checker.ps1 -Yes -OnlyMissing
+
+# Yalnızca çalışan servisleri ve eksik CVE'leri tarama
+.\sk-checker.ps1 -OnlyMissing -OnlyActiveServices
+
+# NVD sorgusunu atlayarak hızlı MSRC taraması
+.\sk-checker.ps1 -SkipNvd -OnlyMissing -Yes
+
+# Otomasyon / CI için JSON çıktısı
+.\sk-checker.ps1 -Yes -SkipMenu -Json
+
+# Test/simülasyon modunda güncelleme denemesi
+.\sk-checker.ps1 -Yes -AutoInstall -WhatIfInstall -NoRestart
+```
+
+> **Not:** Windows ortamında PowerShell betik çalıştırma ilkesi kısıtlıysa tek seferlik olarak şu şekilde başlatabilirsiniz:
+> `powershell -ExecutionPolicy Bypass -File .\sk-checker.ps1`
+
+### Gereksinimler (Windows)
+
+- **Zorunlu**: Windows PowerShell 5.1 veya PowerShell 7+
+- **Önerilen**: KB kurulumu ve servis güncellemesi için **Yönetici (Administrator)** haklarıyla çalıştırma, MSRC ve NVD API sorguları için internet erişimi (veya `-OfflineFile` / `-OfflineNvdFile` ile çevrimdışı kullanım)
