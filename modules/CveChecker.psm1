@@ -126,7 +126,7 @@ function Get-MsrcUpdatesList {
     $url = 'https://api.msrc.microsoft.com/cvrf/v3.0/updates'
     $headers = @{
         'Accept'     = 'application/json'
-        'User-Agent' = 'SkUpdater/1.0'
+        'User-Agent' = 'SkUpdater/1.2'
     }
 
     Write-Verbose "MSRC güncelleme listesi indiriliyor: $url"
@@ -202,7 +202,7 @@ function Get-MsrcCvrfDocument {
     $url = "https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/$ReleaseId"
     $headers = @{
         'Accept'     = 'application/json'
-        'User-Agent' = 'SkUpdater/1.0'
+        'User-Agent' = 'SkUpdater/1.2'
     }
 
     Write-Verbose "MSRC CVRF belgesi indiriliyor: $url"
@@ -459,10 +459,23 @@ function Get-WindowsCveReport {
         [string]$CacheDir,
 
         [Parameter()]
-        [switch]$NoCache
+        [switch]$NoCache,
+
+        [Parameter()]
+        [string[]]$InstalledKbs
     )
 
-    $installedKbs = Get-InstalledKbList
+    if ($PSBoundParameters.ContainsKey('InstalledKbs')) {
+        $installedKbs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($kbItem in @($InstalledKbs)) {
+            if (-not [string]::IsNullOrWhiteSpace($kbItem)) {
+                [void]$installedKbs.Add($kbItem.Trim().ToUpperInvariant())
+            }
+        }
+    }
+    else {
+        $installedKbs = Get-InstalledKbList
+    }
     $currentVer = ConvertTo-SafeVersion -VersionString $VersionInfo.FullVersion
 
     # İncelenecek CVRF belgelerini belirle

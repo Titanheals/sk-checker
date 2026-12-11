@@ -45,7 +45,7 @@ function Find-CatalogUpdateEntry {
     $normalizedKb = if ($KbNumber -match '^KB') { $KbNumber.ToUpperInvariant() } else { "KB$KbNumber" }
     $searchUrl = "https://www.catalog.update.microsoft.com/Search.aspx?q=$normalizedKb"
     $headers = @{
-        'User-Agent'      = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) SkUpdater/1.0'
+        'User-Agent'      = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) SkUpdater/1.2'
         'Accept-Language' = 'en-US,en;q=0.9'
     }
 
@@ -154,7 +154,7 @@ function Get-CatalogDownloadUrls {
         updateIDs = $payloadJson
     }
     $headers = @{
-        'User-Agent'      = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) SkUpdater/1.0'
+        'User-Agent'      = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) SkUpdater/1.2'
         'Accept-Language' = 'en-US,en;q=0.9'
     }
 

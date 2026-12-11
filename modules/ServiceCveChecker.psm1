@@ -621,7 +621,7 @@ function Invoke-NvdCveQuery {
 
     $headers = @{
         'Accept'     = 'application/json'
-        'User-Agent' = 'SkUpdater/1.0'
+        'User-Agent' = 'SkUpdater/1.2'
     }
     if (-not [string]::IsNullOrWhiteSpace($NvdApiKey)) {
         $headers['apiKey'] = $NvdApiKey
@@ -740,10 +740,18 @@ function Get-ServiceCveReport {
         [string]$CacheDir,
 
         [Parameter()]
-        [switch]$NoCache
+        [switch]$NoCache,
+
+        [Parameter()]
+        [PSCustomObject]$ServiceInventory
     )
 
-    $inventory = Get-LocalServiceInventory -OnlyActive:$OnlyActiveServices
+    $inventory = if ($null -ne $ServiceInventory) {
+        $ServiceInventory
+    }
+    else {
+        Get-LocalServiceInventory -OnlyActive:$OnlyActiveServices
+    }
     $allServices = @($inventory.Services)
 
     # ------------------------------------------------------------------

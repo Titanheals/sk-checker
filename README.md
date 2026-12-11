@@ -13,7 +13,7 @@ Her iki işletim sistemi sürümü tek bir Git deposu altında yer alır ancak �
 
 - Linux ortamında yalnızca `sk-checker.sh` ve `modules/*.sh` dosyaları kullanılır; PowerShell gerektirmez.
 - Windows ortamında yalnızca `sk-checker.ps1` ve `modules/*.psm1` dosyaları kullanılır; Bash/WSL gerektirmez.
-- İki sürüm aynı dizinde çakışma olmadan birlikte barınır; çalışma zamanı önbellekleri (`cache/`) ve indirilen paketler (`downloads/`) `.gitignore` ile Git takibi dışında tutulur.
+- İki sürüm aynı dizinde çakışma olmadan birlikte barınır; çalışma zamanı önbellekleri (`cache/`), indirilen paketler (`downloads/`) ve her işlem sonunda betik dizinine tarih-saatli olarak kaydedilen rapor dosyaları (`sk-checker-linux-YYYY-MM-DD_HH-MM-SS.log` / `sk-checker-windows-YYYY-MM-DD_HH-MM-SS.log`) `.gitignore` ile Git takibi dışında tutulur.
 
 ### Proje Dizin Yapısı
 
@@ -32,6 +32,7 @@ skchecker/
 │   ├── CveChecker.psm1         # Windows MSRC CVRF v3.0 CVE/KB analizi
 │   ├── ServiceCveChecker.psm1  # Windows servis envanteri ve NVD v2.0 analizi
 │   ├── CatalogUpdater.psm1     # Windows KB / Microsoft Update Catalog & 3. parti güncelleyici
+│   ├── RemoteScanner.psm1      # Windows uzak çoklu IP paralel WinRM tarama modülü
 │   └── ConsoleUI.psm1          # Windows konsol arayüzü ve etkileşimli menü
 ├── .gitattributes              # .sh için LF, .ps1/.psm1 için CRLF satır sonu koruması
 ├── .gitignore                  # cache/ ve downloads/ dizinlerini hariç tutar
@@ -120,19 +121,34 @@ sudo ./sk-checker.sh -y --auto-install --download-only
    - Eksik KB paketlerini Microsoft Update Catalog üzerinden indirip kurabilir ve desteklenen 3. parti servisleri güncelleyebilir.
    - `-WhatIfInstall` (simülasyon), `-DownloadOnly` (yalnızca indirme) ve `-NoRestart` parametrelerini destekler.
 
+5. **Uzak Bilgisayar / Çoklu IP Paralel Tarama Modu** (`modules/RemoteScanner.psm1`):
+   - Etkileşimli açılışta `[2] Uzak Bilgisayarları Tara` seçilerek veya doğrudan `-Remote` / `-Targets` ile başlatılır.
+   - Virgülle ayrılmış birden fazla IP adresine (`192.168.1.10,192.168.1.11,...`) aynı anda paralel olarak WinRM üzerinden bağlanır (`-ThrottleLimit` ile eşzamanlı bağlantı sınırı ayarlanabilir, varsayılan: 16).
+   - IP adresleri girildikten sonra kullanıcı adı ve şifreyi elle (şifre maskeli olarak) ister; uzak makinelere dosya kopyalamadan `SystemInfo`, `CveChecker` ve `ServiceCveChecker` modüllerini bellekte yükleyerek taramayı gerçekleştirir.
+   - Tarama sonunda tüm makineleri tek özet tabloda gösterir ve seçilen makinenin CVE/KB/Servis detaylarına girilebilen etkileşimli menü sunar.
+
 ### Örnek Komutlar (Windows)
 
 ```powershell
-# Etkileşimli tarama ve menü (Yönetici PowerShell önerilir)
+# Etkileşimli başlangıç (Yerel veya Uzak / Çoklu IP mod seçimi)
 .\sk-checker.ps1
 
-# Onay ekranını atlayarak yalnızca eksik CVE kayıtlarını listeleme
+# Uzak mod: IP adreslerini virgülle girme + kullanıcı adı/şifreyi elle girme
+.\sk-checker.ps1 -Remote
+
+# Uzak mod: IP adreslerini doğrudan verip kullanıcı adı/şifreyi elle girme (paralel tarama)
+.\sk-checker.ps1 -Remote -Targets '192.168.1.10,192.168.1.11,192.168.1.12'
+
+# Uzak mod: HTTPS (WinRM 5986) ve özel eşzamanlılık limiti ile tarama
+.\sk-checker.ps1 -Remote -Targets '192.168.1.10,192.168.1.11' -UseSSL -ThrottleLimit 20
+
+# Yerel makine: Onay ekranını atlayarak yalnızca eksik CVE kayıtlarını listeleme
 .\sk-checker.ps1 -Yes -OnlyMissing
 
-# Yalnızca çalışan servisleri ve eksik CVE'leri tarama
+# Yerel makine: Yalnızca çalışan servisleri ve eksik CVE'leri tarama
 .\sk-checker.ps1 -OnlyMissing -OnlyActiveServices
 
-# NVD sorgusunu atlayarak hızlı MSRC taraması
+# Yerel makine: NVD sorgusunu atlayarak hızlı MSRC taraması
 .\sk-checker.ps1 -SkipNvd -OnlyMissing -Yes
 
 # Otomasyon / CI için JSON çıktısı
@@ -141,6 +157,10 @@ sudo ./sk-checker.sh -y --auto-install --download-only
 # Test/simülasyon modunda güncelleme denemesi
 .\sk-checker.ps1 -Yes -AutoInstall -WhatIfInstall -NoRestart
 ```
+
+> **Uzak Tarama (WinRM) Ön Koşulları:**
+> - Hedef Windows makinelerde WinRM etkin olmalıdır (`Enable-PSRemoting -Force`).
+> - Domain dışı ortamlarda HTTP (5985) üzerinden IP ile bağlanırken yerel makinede `TrustedHosts` ayarı gerekir (`sk-checker.ps1` Yönetici oturumunda eksik IP'leri onayınızla otomatik ekleyebilir) veya `-UseSSL` (5986) kullanılabilir.
 
 > **Not:** Windows ortamında PowerShell betik çalıştırma ilkesi kısıtlıysa tek seferlik olarak şu şekilde başlatabilirsiniz:
 > `powershell -ExecutionPolicy Bypass -File .\sk-checker.ps1`

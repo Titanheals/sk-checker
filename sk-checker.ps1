@@ -48,12 +48,32 @@
     İsteğe bağlı minimum Windows Build numarası kontrolü (ör. 22621).
 .PARAMETER MinUbr
     MinBuild ile birlikte kontrol edilecek minimum UBR değeri (varsayılan: 0).
+.PARAMETER Remote
+    Uzak bilgisayar tarama modunu (WinRM) etkinleştirir. Virgülle ayrılmış birden fazla IP adresine eşzamanlı bağlanır.
+.PARAMETER Targets
+    Uzak tarama yapılacak IP adresleri veya makine adları (virgülle ayrılmış string veya dizi, ör. '192.168.1.10,192.168.1.11').
+.PARAMETER Credential
+    Uzak bağlantı için isteğe bağlı PSCredential nesnesi. Verilmezse kullanıcı adı ve şifre elle istenir.
+.PARAMETER ThrottleLimit
+    Aynı anda paralel bağlanılacak maksimum uzak bilgisayar sayısı (varsayılan: 16).
+.PARAMETER UseSSL
+    WinRM bağlantısını HTTPS (varsayılan port 5986) üzerinden kurar.
+.PARAMETER Port
+    İsteğe bağlı özel WinRM portu (0 = varsayılan 5985 HTTP / 5986 HTTPS).
+.PARAMETER Authentication
+    WinRM kimlik doğrulama yöntemi ('Default', 'Negotiate', 'Basic', 'Credssp', 'Kerberos').
+.PARAMETER RemoteTimeoutSeconds
+    Her uzak bilgisayar için WinRM işlem zaman aşımı (saniye, varsayılan: 90).
 .PARAMETER Json
     Çıktıyı JSON formatında döndürür (banner ve onay ekranı otomatik atlanır).
 .PARAMETER Raw
     Çıktıyı ham PowerShell nesnesi olarak döndürür (banner ve onay ekranı otomatik atlanır).
 .EXAMPLE
     .\sk-checker.ps1
+.EXAMPLE
+    .\sk-checker.ps1 -Remote
+.EXAMPLE
+    .\sk-checker.ps1 -Remote -Targets '192.168.1.10,192.168.1.11'
 .EXAMPLE
     .\sk-checker.ps1 -Yes -OnlyMissing
 .EXAMPLE
@@ -118,6 +138,27 @@ param(
 
     [switch]$NoRestart,
 
+    [switch]$Remote,
+
+    [Alias('ComputerName', 'IP', 'Hosts')]
+    [string[]]$Targets,
+
+    [PSCredential]$Credential,
+
+    [ValidateRange(1, 64)]
+    [int]$ThrottleLimit = 16,
+
+    [switch]$UseSSL,
+
+    [ValidateRange(0, 65535)]
+    [int]$Port = 0,
+
+    [ValidateSet('Default', 'Negotiate', 'Basic', 'Credssp', 'Kerberos')]
+    [string]$Authentication = 'Default',
+
+    [ValidateRange(10, 600)]
+    [int]$RemoteTimeoutSeconds = 90,
+
     [switch]$Json,
 
     [switch]$Raw
@@ -152,30 +193,190 @@ $sysModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\SystemInfo.ps
 $cveModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\CveChecker.psm1'
 $svcModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\ServiceCveChecker.psm1'
 $catModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\CatalogUpdater.psm1'
+$remModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\RemoteScanner.psm1'
 
 Import-Utf8Module -Path $uiModulePath
 Import-Utf8Module -Path $sysModulePath
 Import-Utf8Module -Path $cveModulePath
 Import-Utf8Module -Path $svcModulePath
 Import-Utf8Module -Path $catModulePath
+Import-Utf8Module -Path $remModulePath
 
 $isInteractiveOutput = (-not $Json) -and (-not $Raw)
+$isVerbose = $PSBoundParameters.ContainsKey('Verbose')
+$cacheDir = Join-Path -Path $PSScriptRoot -ChildPath 'cache'
+$modulesDir = Join-Path -Path $PSScriptRoot -ChildPath 'modules'
 
-# Giriş banner'ı ve kullanıcı onayı
+$runRemoteMode = [bool]($Remote -or ($Targets -and $Targets.Count -gt 0))
+
+# Giriş banner'ı ve mod/onay seçimi
 if ($isInteractiveOutput) {
-    Show-SkUpdaterBanner -Version '1.0'
+    Show-SkUpdaterBanner -Version '1.2'
 
-    if (-not $Yes) {
-        $confirmed = Confirm-SkUpdaterStart
-        if (-not $confirmed) {
+    if (-not $runRemoteMode -and -not $Yes) {
+        $selectedMode = Select-SkUpdaterMode
+        if ($selectedMode -eq 'Exit') {
             exit 0
+        }
+        if ($selectedMode -eq 'Remote') {
+            $runRemoteMode = $true
         }
     }
 }
 
+# ==============================================================================
+# UZAK BİLGİSAYAR TARAMA MODU (REMOTE / ÇOKLU IP - WinRM)
+# ==============================================================================
+if ($runRemoteMode) {
+    $resolvedTargets = @()
+    if ($Targets -and $Targets.Count -gt 0) {
+        $parsedTargets = ConvertTo-RemoteTargetList -RawTargets $Targets
+        if ($parsedTargets.InvalidTargets.Count -gt 0 -and $isInteractiveOutput) {
+            Write-Host ("  [UYARI] Geçersiz hedefler atlandı: {0}" -f ($parsedTargets.InvalidTargets -join ', ')) -ForegroundColor Red
+        }
+        $resolvedTargets = @($parsedTargets.ValidTargets)
+        if ($resolvedTargets.Count -gt 0 -and $isInteractiveOutput) {
+            Write-Host ("  [OK] {0} uzak hedef belirlendi: {1}" -f $resolvedTargets.Count, ($resolvedTargets -join ', ')) -ForegroundColor Green
+            Write-Host ''
+        }
+    }
+
+    if ($resolvedTargets.Count -eq 0) {
+        if (-not $isInteractiveOutput) {
+            throw 'Uzak modda en az bir hedef IP/makine adı belirtilmelidir (-Targets "192.168.1.10,192.168.1.11").'
+        }
+        $resolvedTargets = @(Read-RemoteTargetsPrompt)
+        if ($resolvedTargets.Count -eq 0) {
+            exit 0
+        }
+    }
+
+    $remoteCred = $Credential
+    if ($null -eq $remoteCred) {
+        if (-not $isInteractiveOutput) {
+            throw 'Uzak modda -Json veya -Raw ile çalışırken -Credential parametresi verilmelidir.'
+        }
+        $remoteCred = Read-RemoteCredentialPrompt
+        if ($null -eq $remoteCred) {
+            Write-Host '  [BİLGİ] Kimlik bilgisi girilmedi; işlem iptal edildi.' -ForegroundColor Yellow
+            exit 0
+        }
+    }
+
+    if ($isInteractiveOutput -and -not $Yes) {
+        $confirmedRemote = Confirm-SkUpdaterStart -Mode 'Remote' -Targets $resolvedTargets -Username $remoteCred.UserName
+        if (-not $confirmedRemote) {
+            exit 0
+        }
+    }
+
+    Confirm-WinRmTrustedHosts -Targets $resolvedTargets -UseSSL:$UseSSL -InteractiveOutput $isInteractiveOutput
+
+    $remoteScanParams = @{
+        Targets            = $resolvedTargets
+        Credential         = $remoteCred
+        ModulesDir         = $modulesDir
+        CacheDir           = $cacheDir
+        SkipCve            = $SkipCve
+        SkipServices       = $SkipServices
+        OnlyActiveServices = $OnlyActiveServices
+        SkipNvd            = $SkipNvd
+        MaxNvdServices     = $MaxNvdServices
+        Months             = $Months
+        OnlyMissing        = $OnlyMissing
+        NoCache            = $NoCache
+        MinBuild           = $MinBuild
+        MinUbr             = $MinUbr
+        CheckMinBuild      = $PSBoundParameters.ContainsKey('MinBuild')
+        ThrottleLimit      = $ThrottleLimit
+        Port               = $Port
+        UseSSL             = $UseSSL
+        Authentication     = $Authentication
+        TimeoutSeconds     = $RemoteTimeoutSeconds
+        InteractiveOutput  = $isInteractiveOutput
+        Verbose            = $isVerbose
+    }
+    if ($NvdApiKey) { $remoteScanParams['NvdApiKey'] = $NvdApiKey }
+    if ($OfflineNvdFile) { $remoteScanParams['OfflineNvdFile'] = $OfflineNvdFile }
+    if ($ReleaseId) { $remoteScanParams['ReleaseId'] = $ReleaseId }
+    if ($CveId) { $remoteScanParams['CveId'] = $CveId }
+    if ($Severity) { $remoteScanParams['Severity'] = $Severity }
+    if ($ProductFilter) { $remoteScanParams['ProductFilter'] = $ProductFilter }
+    if ($OfflineFile) { $remoteScanParams['OfflineFile'] = $OfflineFile }
+
+    $remoteBundle = Invoke-RemoteSkCheckerScan @remoteScanParams
+
+    $hasRemoteErrors = ($remoteBundle.FailedCount -gt 0) -or (@($remoteBundle.Results | Where-Object { $_.CveError -or $_.ServiceCveError }).Count -gt 0)
+
+    $remoteModeFlags = @()
+    if ($OnlyMissing) { $remoteModeFlags += 'OnlyMissing' }
+    if ($OnlyActiveServices) { $remoteModeFlags += 'OnlyActiveServices' }
+    if ($UseSSL) { $remoteModeFlags += 'UseSSL' }
+    if ($Json) { $remoteModeFlags += 'Json' }
+    if ($Raw) { $remoteModeFlags += 'Raw' }
+    $remoteFlagsText = if ($remoteModeFlags.Count -gt 0) { $remoteModeFlags -join ', ' } else { 'Normal' }
+
+    if ($Json) {
+        $null = Write-SkCheckerLogReport `
+            -OutputDir $PSScriptRoot `
+            -Mode 'Remote' `
+            -Version '1.2' `
+            -RemoteBundle $remoteBundle `
+            -RemoteUsername $remoteCred.UserName `
+            -ElapsedSeconds $remoteBundle.ElapsedSeconds `
+            -ModeFlags $remoteFlagsText `
+            -Silent $true
+        $remoteBundle | ConvertTo-Json -Depth 6
+        if ($hasRemoteErrors) { exit 2 }
+        exit 0
+    }
+
+    if ($Raw) {
+        $null = Write-SkCheckerLogReport `
+            -OutputDir $PSScriptRoot `
+            -Mode 'Remote' `
+            -Version '1.2' `
+            -RemoteBundle $remoteBundle `
+            -RemoteUsername $remoteCred.UserName `
+            -ElapsedSeconds $remoteBundle.ElapsedSeconds `
+            -ModeFlags $remoteFlagsText `
+            -Silent $true
+        $remoteBundle
+        if ($hasRemoteErrors) { exit 2 }
+        exit 0
+    }
+
+    Show-RemoteScanSummary -RemoteBundle $remoteBundle
+
+    if (-not $SkipMenu -and $remoteBundle.ConnectedCount -gt 0) {
+        Show-RemoteInteractiveMenu -RemoteBundle $remoteBundle -MaxCveRows $MaxCveRows
+    }
+
+    $null = Write-SkCheckerLogReport `
+        -OutputDir $PSScriptRoot `
+        -Mode 'Remote' `
+        -Version '1.2' `
+        -RemoteBundle $remoteBundle `
+        -RemoteUsername $remoteCred.UserName `
+        -ElapsedSeconds $remoteBundle.ElapsedSeconds `
+        -ModeFlags $remoteFlagsText `
+        -Silent $false
+
+    if ($hasRemoteErrors) {
+        exit 2
+    }
+    exit 0
+}
+
+# Lokal sunucu için işleme başlama onayı
+if ($isInteractiveOutput -and -not $Yes) {
+    $confirmedLocal = Confirm-SkUpdaterStart -Mode 'Local'
+    if (-not $confirmedLocal) {
+        exit 0
+    }
+}
+
 $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-$isVerbose = $PSBoundParameters.ContainsKey('Verbose')
-$cacheDir = Join-Path -Path $PSScriptRoot -ChildPath 'cache'
 
 # 1. OS and build detection
 if ($isInteractiveOutput) {
@@ -263,13 +464,46 @@ $resultBundle = [PSCustomObject]@{
     ElapsedSeconds   = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 2)
 }
 
+$localModeFlags = @()
+if ($WhatIfInstall) { $localModeFlags += 'WhatIfInstall' }
+if ($DownloadOnly) { $localModeFlags += 'DownloadOnly' }
+if ($AutoInstall) { $localModeFlags += 'AutoInstall' }
+if ($NoRestart) { $localModeFlags += 'NoRestart' }
+if ($OnlyMissing) { $localModeFlags += 'OnlyMissing' }
+if ($Json) { $localModeFlags += 'Json' }
+if ($Raw) { $localModeFlags += 'Raw' }
+$localFlagsText = if ($localModeFlags.Count -gt 0) { $localModeFlags -join ', ' } else { 'Normal' }
+$sessionUpdateReports = New-Object 'System.Collections.Generic.List[PSCustomObject]'
+$localLogWritten = $false
+
+function Save-LocalExecutionLog {
+    param([bool]$Silent = $false)
+    if ($script:localLogWritten) { return }
+    $script:localLogWritten = $true
+    $null = Write-SkCheckerLogReport `
+        -OutputDir $PSScriptRoot `
+        -Mode 'Local' `
+        -Version '1.2' `
+        -VersionInfo $versionInfo `
+        -CveReport $cveReport `
+        -CveError $cveError `
+        -ServiceReport $serviceReport `
+        -ServiceError $serviceError `
+        -UpdateReports @($sessionUpdateReports) `
+        -ElapsedSeconds $resultBundle.ElapsedSeconds `
+        -ModeFlags $localFlagsText `
+        -Silent $Silent
+}
+
 if ($Json) {
+    Save-LocalExecutionLog -Silent $true
     $resultBundle | ConvertTo-Json -Depth 6
     if ($cveError -or $serviceError) { exit 2 }
     exit 0
 }
 
 if ($Raw) {
+    Save-LocalExecutionLog -Silent $true
     $resultBundle
     if ($cveError -or $serviceError) { exit 2 }
     exit 0
@@ -356,6 +590,7 @@ function Invoke-SkUpdaterAutoUpdate {
         RebootRequiredKbs     = @($allRebootItems)
     }
 
+    $sessionUpdateReports.Add($mergedReport)
     Show-CatalogInstallSummary -InstallReport $mergedReport
 
     if ($mergedReport.RebootRequired -and -not $DownloadOnly -and -not $NoRestart) {
@@ -365,6 +600,7 @@ function Invoke-SkUpdaterAutoUpdate {
                 Write-Host '  [TEST MODU] Restart-Computer simulasyon nedeniyle calistirilmadi.' -ForegroundColor Cyan
             }
             else {
+                Save-LocalExecutionLog -Silent $false
                 Restart-Computer -Force
             }
         }
@@ -420,6 +656,8 @@ elseif (-not $SkipMenu) {
         if ($choice -eq '0') { break }
     }
 }
+
+Save-LocalExecutionLog -Silent $false
 
 if ($cveError -or $serviceError) {
     exit 2

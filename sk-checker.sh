@@ -183,10 +183,12 @@ invoke_auto_update_flow() {
         fi
     fi
 
+    UPDATE_FLOW_RAN=1
     install_linux_repo_updates || true
     show_install_summary
 
     if [[ "$OPT_DOWNLOAD_ONLY" -eq 0 && "$OPT_NO_RESTART" -eq 0 && "${INSTALL_OK_COUNT:-0}" -gt 0 ]]; then
+        SVC_RESTART_RAN=1
         restart_affected_services || true
         show_service_restart_summary
     elif [[ "$OPT_DOWNLOAD_ONLY" -eq 0 && "$OPT_NO_RESTART" -eq 1 && "${INSTALL_OK_COUNT:-0}" -gt 0 ]]; then
@@ -238,6 +240,9 @@ main() {
     NON_REPO_COUNT=0
     REPO_REFRESH_STATUS=""
     REPO_REFRESH_DETAIL=""
+    UPDATE_FLOW_RAN=0
+    SVC_RESTART_RAN=0
+    SK_LAST_LOG_PATH=""
 
     if [[ "$OPT_SKIP_CVE" -eq 0 ]]; then
         [[ "$is_interactive" -eq 1 ]] && write_step 2 3 "OsCve"
@@ -266,6 +271,7 @@ main() {
     # JSON modu
     if [[ "$OPT_JSON" -eq 1 ]]; then
         emit_json_report "$elapsed_sec"
+        write_linux_execution_log "$elapsed_sec" || true
         if [[ -n "$OS_SCAN_ERROR" || -n "$SVC_SCAN_ERROR" ]]; then
             exit 2
         fi
@@ -331,6 +337,8 @@ main() {
             esac
         done
     fi
+
+    write_linux_execution_log "$elapsed_sec" || true
 
     if [[ -n "$OS_SCAN_ERROR" || -n "$SVC_SCAN_ERROR" ]]; then
         exit 2
