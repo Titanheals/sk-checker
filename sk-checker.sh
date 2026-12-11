@@ -1,0 +1,343 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Sk Checker (Linux) - Dağıtım Repo CVE/Güncelleme, Servis ve Repo-Dışı Denetim
+# Sk Updater projesinin Linux dağıtımları için saf Bash ile yeniden yazımı (v2.0)
+# ==============================================================================
+
+# POSIX sh / dash / BusyBox ash ile yanlışlıkla çalıştırılırsa açık uyarı ver
+if [ -z "${BASH_VERSION:-}" ]; then
+    printf '[HATA] Sk Checker Bash 4+ gerektirir. Lütfen "bash %s" şeklinde çalıştırın.\n' "$0" >&2
+    exit 1
+fi
+if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
+    printf '[HATA] Bash 4.0 veya üstü gereklidir (mevcut: %s).\n' "${BASH_VERSION}" >&2
+    exit 1
+fi
+
+set -uo pipefail
+
+# Ondalık ayırıcı (CVSS / awk) için Türkçe vb. yerel ayar kaynaklı virgül sorununu önle
+export LC_NUMERIC=C
+# Debian/RHEL non-root oturumlarında /sbin ve /usr/sbin PATH içinde olmayabilir
+export PATH="${PATH}:/usr/local/sbin:/usr/sbin:/sbin"
+
+SK_VERSION="2.0"
+
+# Betik dizinini (symlink destekli) tespit et
+SOURCE="${BASH_SOURCE[0]}"
+while [[ -L "$SOURCE" ]]; do
+    DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+    SOURCE="$(readlink "$SOURCE")"
+    [[ "$SOURCE" != /* ]] && SOURCE="${DIR}/${SOURCE}"
+done
+SK_ROOT_DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+SK_MODULES_DIR="${SK_ROOT_DIR}/modules"
+SK_CACHE_DIR="${SK_ROOT_DIR}/cache"
+SK_DOWNLOAD_DIR="${SK_ROOT_DIR}/downloads"
+
+# Varsayılan seçenekler
+OPT_YES=0
+OPT_SKIP_CVE=0
+OPT_SKIP_SERVICES=0
+OPT_ONLY_ACTIVE_SERVICES=0
+OPT_SKIP_NVD=0
+OPT_MAX_NVD_SERVICES=5
+OPT_NVD_API_KEY=""
+OPT_OFFLINE_NVD=""
+OPT_REFRESH_REPO=1
+OPT_SECURITY_ONLY=0
+OPT_CVE_ID=""
+OPT_SEVERITY=""
+OPT_ONLY_MISSING=0
+OPT_NO_CACHE=0
+OPT_MAX_CVE_ROWS=0
+OPT_MIN_KERNEL=""
+OPT_SKIP_MENU=0
+OPT_SKIP_UPDATE_PROMPT=0
+OPT_AUTO_INSTALL=0
+OPT_DOWNLOAD_ONLY=0
+OPT_WHAT_IF=0
+OPT_NO_RESTART=0
+OPT_JSON=0
+OPT_VERBOSE=0
+
+show_usage() {
+    cat <<'EOF'
+Sk Checker (Linux) v2.0 - Distro Repo CVE/Güncelleme ve Servis Denetim Aracı
+
+KULLANIM:
+  ./sk-checker.sh [SEÇENEKLER]
+
+SEÇENEKLER:
+  -y, --yes                   Giriş ekranındaki onay sorusunu atlar.
+  --refresh-repo              Tarama öncesi distro repo metaverisini sessizce yeniler (varsayılan: açık).
+  --no-refresh-repo           Tarama öncesi otomatik sessiz repo yenilemesini atlar (çevrimdışı mod).
+  --security-only             Yalnızca güvenlik/CVE etiketli distro paketlerini hedefler.
+  --skip-cve                  İşletim sistemi distro repo / CVE taramasını atlar.
+  --skip-services             Servis envanteri ve servis CVE taramasını atlar.
+  --only-active-services      Yalnızca aktif/çalışan servisleri inceler.
+  --skip-nvd                  3. parti servisler için NIST NVD API v2.0 sorgusunu atlar.
+  --max-nvd-services <N>      NVD üzerinden sorgulanacak maks. 3. parti ürün (varsayılan: 5).
+  --nvd-api-key <ANAHTAR>     İsteğe bağlı NIST NVD API anahtarı (rate limit artırımı).
+  --offline-nvd <DOSYA>       Yerel NVD API v2.0 JSON dosyasından çevrimdışı servis taraması.
+  --cve <CVE-KODU>            Belirli bir CVE koduna göre filtreler (ör. CVE-2026-12345).
+  --severity <LİSTE>          Önem derecesi filtresi (ör. Critical,Important).
+  --only-missing              Yalnızca kesinleşmiş eksik CVE bulgularını listeler.
+  --no-cache                  24 saatlik yerel OSV/NVD önbelleğini atlar.
+  --max-cve-rows <N>          Konsol tablosunda gösterilecek maks. CVE satırı (0 = tümü).
+  --min-kernel <SÜRÜM>        İsteğe bağlı minimum çekirdek sürümü kontrolü (ör. 6.8.0).
+  --skip-menu                 Tarama sonrası etkileşimli menüyü açmadan çıkar.
+  --skip-update-prompt        Otomatik güncelleme adımını atlar.
+  --auto-install              Distro repo güncellemelerini onaysız otomatik kurar.
+  --download-only             Güncellemeleri kurmadan yalnızca distro reposundan indirir.
+  --what-if                   Test/simülasyon modu (sistemde hiçbir değişiklik yapmaz).
+  --no-restart                Kurulum sonrası yeniden başlatma sorusunu/işlemini atlar.
+  --json                      Çıktıyı yapılandırılmış JSON formatında döndürür.
+  -v, --verbose               Ayrıntılı tanılama mesajlarını gösterir.
+  -h, --help                  Bu yardım metnini gösterir.
+
+ÖRNEKLER:
+  ./sk-checker.sh
+  sudo ./sk-checker.sh --refresh-repo
+  sudo ./sk-checker.sh -y --security-only --auto-install --no-restart
+  ./sk-checker.sh -y --skip-menu --json
+  ./sk-checker.sh -y --auto-install --what-if
+EOF
+}
+
+parse_args() {
+    while (( $# > 0 )); do
+        case "$1" in
+            -y|--yes|--force|--auto-confirm) OPT_YES=1 ;;
+            --skip-cve)             OPT_SKIP_CVE=1 ;;
+            --skip-services)        OPT_SKIP_SERVICES=1 ;;
+            --only-active-services) OPT_ONLY_ACTIVE_SERVICES=1 ;;
+            --skip-nvd)             OPT_SKIP_NVD=1 ;;
+            --max-nvd-services)
+                shift; OPT_MAX_NVD_SERVICES="${1:-5}" ;;
+            --nvd-api-key)
+                shift; OPT_NVD_API_KEY="${1:-}" ;;
+            --offline-nvd)
+                shift; OPT_OFFLINE_NVD="${1:-}" ;;
+            --refresh-repo)         OPT_REFRESH_REPO=1 ;;
+            --no-refresh-repo)      OPT_REFRESH_REPO=0 ;;
+            --security-only)        OPT_SECURITY_ONLY=1 ;;
+            --cve)
+                shift; OPT_CVE_ID="${1:-}" ;;
+            --severity)
+                shift; OPT_SEVERITY="${1:-}" ;;
+            --only-missing)         OPT_ONLY_MISSING=1 ;;
+            --no-cache)             OPT_NO_CACHE=1 ;;
+            --max-cve-rows)
+                shift; OPT_MAX_CVE_ROWS="${1:-0}" ;;
+            --min-kernel)
+                shift; OPT_MIN_KERNEL="${1:-}" ;;
+            --skip-menu)            OPT_SKIP_MENU=1 ;;
+            --skip-update-prompt)   OPT_SKIP_UPDATE_PROMPT=1 ;;
+            --auto-install)         OPT_AUTO_INSTALL=1 ;;
+            --download-only)        OPT_DOWNLOAD_ONLY=1 ;;
+            --what-if|--what-if-install) OPT_WHAT_IF=1 ;;
+            --no-restart)           OPT_NO_RESTART=1 ;;
+            --json)                 OPT_JSON=1 ;;
+            -v|--verbose)           OPT_VERBOSE=1 ;;
+            -h|--help)
+                show_usage
+                exit 0
+                ;;
+            *)
+                printf 'Bilinmeyen parametre: %s\nYardım için: %s --help\n' "$1" "$0" >&2
+                exit 1
+                ;;
+        esac
+        shift
+    done
+}
+
+# Modülleri yükle
+# shellcheck source=modules/common.sh
+source "${SK_MODULES_DIR}/common.sh"
+# shellcheck source=modules/system_info.sh
+source "${SK_MODULES_DIR}/system_info.sh"
+# shellcheck source=modules/cve_checker.sh
+source "${SK_MODULES_DIR}/cve_checker.sh"
+# shellcheck source=modules/service_checker.sh
+source "${SK_MODULES_DIR}/service_checker.sh"
+# shellcheck source=modules/repo_updater.sh
+source "${SK_MODULES_DIR}/repo_updater.sh"
+# shellcheck source=modules/console_ui.sh
+source "${SK_MODULES_DIR}/console_ui.sh"
+
+invoke_auto_update_flow() {
+    local skip_confirm="${1:-0}"
+
+    if [[ "$skip_confirm" -eq 0 ]]; then
+        if ! confirm_repo_install; then
+            return 0
+        fi
+    else
+        local tgt_cnt
+        tgt_cnt="$(count_lines "${SK_WORKDIR}/cve_targets.tsv")"
+        if (( tgt_cnt == 0 )); then
+            printf '  %b[OK] Distro deposunda (%s) güncellenecek CVE kodlu paket/servis yok.%b\n\n' "$C_GREEN" "$SYS_PKG_MANAGER" "$C_RESET"
+            return 0
+        fi
+    fi
+
+    install_linux_repo_updates || true
+    show_install_summary
+
+    if [[ "${INSTALL_REBOOT_REQUIRED:-0}" -eq 1 && "$OPT_DOWNLOAD_ONLY" -eq 0 && "$OPT_NO_RESTART" -eq 0 ]]; then
+        if confirm_restart_prompt; then
+            if [[ "$OPT_WHAT_IF" -eq 1 ]]; then
+                printf '  %b[TEST MODU] reboot komutu simülasyon nedeniyle çalıştırılmadı.%b\n\n' "$C_CYAN" "$C_RESET"
+            else
+                printf '  %b[BİLGİ] Sistem yeniden başlatılıyor...%b\n' "$C_RED" "$C_RESET"
+                run_privileged reboot
+            fi
+        fi
+    fi
+}
+
+main() {
+    parse_args "$@"
+    init_colors
+    init_workdir
+    trap cleanup_workdir EXIT
+
+    local is_interactive=1
+    [[ "$OPT_JSON" -eq 1 ]] && is_interactive=0
+
+    # Giriş banner'ı ve başlangıç onayı
+    if [[ "$is_interactive" -eq 1 ]]; then
+        show_banner "$SK_VERSION"
+        if [[ "$OPT_YES" -eq 0 ]]; then
+            if ! confirm_yes_no "Taramayı başlatmak istiyor musunuz?" "İşlem kullanıcı tarafından iptal edildi."; then
+                exit 0
+            fi
+        fi
+    fi
+
+    local start_ts end_ts elapsed_sec
+    start_ts="$(date +%s)"
+
+    # 1. Linux dağıtım, kernel ve paket yöneticisi tespiti
+    [[ "$is_interactive" -eq 1 ]] && write_step 1 3 "System"
+    collect_system_info
+    if [[ "$is_interactive" -eq 1 ]]; then
+        show_system_info
+        if [[ -n "$OPT_MIN_KERNEL" ]]; then
+            check_min_kernel "$OPT_MIN_KERNEL" || true
+        fi
+    fi
+
+    # 2. Distro Repo Güncellemeleri, CVE ve Repo-Dışı Öğe Taraması
+    OS_SCAN_ERROR=""
+    OS_INSTALLED_COUNT=0
+    OS_UPGRADABLE_COUNT=0
+    OS_CVE_TARGET_COUNT=0
+    OS_SECURITY_PKG_COUNT=0
+    OS_CVE_COUNT=0
+    OS_CRIT_COUNT=0
+    OS_IMP_COUNT=0
+    NON_REPO_COUNT=0
+
+    if [[ "$OPT_SKIP_CVE" -eq 0 ]]; then
+        [[ "$is_interactive" -eq 1 ]] && write_step 2 3 "OsCve"
+        run_os_cve_scan || true
+    fi
+
+    # 3. Servis Envanteri, Maruziyet ve NVD v2.0 CVE Kontrolü
+    SVC_SCAN_ERROR=""
+    SVC_DISCOVERY_SOURCE=""
+    SVC_TOTAL_COUNT=0
+    SVC_ACTIVE_COUNT=0
+    SVC_REPO_MANAGED_COUNT=0
+    SVC_NON_REPO_COUNT=0
+    SVC_TP_PRODUCT_COUNT=0
+    SVC_MISSING_FINDINGS=0
+    SVC_EXPOSURE_COUNT=0
+
+    if [[ "$OPT_SKIP_SERVICES" -eq 0 ]]; then
+        [[ "$is_interactive" -eq 1 ]] && write_step 3 3 "Services"
+        run_service_cve_scan || true
+    fi
+
+    end_ts="$(date +%s)"
+    elapsed_sec=$(( end_ts - start_ts ))
+
+    # JSON modu
+    if [[ "$OPT_JSON" -eq 1 ]]; then
+        emit_json_report "$elapsed_sec"
+        if [[ -n "$OS_SCAN_ERROR" || -n "$SVC_SCAN_ERROR" ]]; then
+            exit 2
+        fi
+        exit 0
+    fi
+
+    # Tarama hataları varsa bildir
+    if [[ "$OPT_SKIP_CVE" -eq 0 && -n "$OS_SCAN_ERROR" ]]; then
+        write_scan_error "OsCve" "$OS_SCAN_ERROR"
+    fi
+    if [[ "$OPT_SKIP_SERVICES" -eq 0 && -n "$SVC_SCAN_ERROR" ]]; then
+        write_scan_error "Services" "$SVC_SCAN_ERROR"
+    fi
+
+    # Kompakt Tamamlanma Özeti (Distro Repo + Repodan Çekilemeyenler + Servisler)
+    show_completion_summary "$elapsed_sec"
+
+    # Otomatik güncelleme veya Etkileşimli Menü
+    if [[ "$OPT_AUTO_INSTALL" -eq 1 && "$OPT_SKIP_UPDATE_PROMPT" -eq 0 ]]; then
+        invoke_auto_update_flow 1
+    elif [[ "$OPT_SKIP_MENU" -eq 0 ]]; then
+        while true; do
+            MENU_CHOICE="0"
+            show_interactive_menu
+            case "$MENU_CHOICE" in
+                1)
+                    invoke_auto_update_flow 0
+                    ;;
+                2)
+                    if [[ "$OPT_SKIP_CVE" -eq 0 && -z "$OS_SCAN_ERROR" ]]; then
+                        show_os_cve_report "$OPT_MAX_CVE_ROWS"
+                    else
+                        write_scan_error "OsCve" "${OS_SCAN_ERROR:-OS repo/CVE taraması atlandı.}"
+                    fi
+                    ;;
+                3)
+                    show_non_repo_report 0
+                    ;;
+                4)
+                    if [[ "$OPT_SKIP_SERVICES" -eq 0 && -z "$SVC_SCAN_ERROR" ]]; then
+                        show_service_cve_report "$OPT_MAX_CVE_ROWS"
+                    else
+                        write_scan_error "Services" "${SVC_SCAN_ERROR:-Servis taraması atlandı.}"
+                    fi
+                    ;;
+                5)
+                    if [[ "$OPT_SKIP_SERVICES" -eq 0 && -z "$SVC_SCAN_ERROR" ]]; then
+                        show_third_party_inventory 0
+                    else
+                        write_scan_error "Services" "${SVC_SCAN_ERROR:-Servis taraması atlandı.}"
+                    fi
+                    ;;
+                6)
+                    if [[ "$OPT_SKIP_CVE" -eq 0 && -z "$OS_SCAN_ERROR" ]]; then
+                        show_upgradable_packages 0
+                    else
+                        write_scan_error "OsCve" "${OS_SCAN_ERROR:-OS repo/CVE taraması atlandı.}"
+                    fi
+                    ;;
+                0)
+                    break
+                    ;;
+            esac
+        done
+    fi
+
+    if [[ -n "$OS_SCAN_ERROR" || -n "$SVC_SCAN_ERROR" ]]; then
+        exit 2
+    fi
+    exit 0
+}
+
+main "$@"
