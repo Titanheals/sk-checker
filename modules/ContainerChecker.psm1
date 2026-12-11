@@ -1037,6 +1037,100 @@ function Test-ContainerRunningAfterUpdate {
     }
 }
 
+function Invoke-ComposeServiceOsPatch {
+    <#
+    .SYNOPSIS
+        Sabit tag / upstream yama almayan Docker Compose servisinin taban OS paketlerini
+        docker-compose.yml veya proje dizinine hiç dosya bırakmadan yerinde yamar; çalışmazsa geri alır.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$WorkDir,
+        [Parameter()][string]$Project = '',
+        [Parameter(Mandatory = $true)][string]$Service,
+        [Parameter(Mandatory = $true)][string]$ContainerId,
+        [Parameter(Mandatory = $true)][string]$Image,
+        [Parameter()][string]$UpstreamId = '',
+        [Parameter(Mandatory = $true)][string]$Exe,
+        [Parameter()][string]$Prefix = '',
+        [Parameter()][string]$CleanArgs = '',
+        [Parameter(Mandatory = $true)][hashtable]$Meta
+    )
+
+    if (-not $Image -or ($Image -match '^[0-9a-f]{12,64}$') -or ($Image -like 'sha256:*')) {
+        return [PSCustomObject]@{ Success = $false; RolledBack = $false; PatchedTag = ''; Health = ''; Error = 'Etiketsiz ham imaj ID için yerinde OS yaması desteklenmiyor' }
+    }
+
+    $usrRes = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "inspect --format `"{{.Config.User}}`" $ContainerId" -TimeoutSeconds 8
+    $origUser = if ($usrRes.Success) { $usrRes.StdOut.Trim() } else { '' }
+
+    $safeProj = (($Project -replace '[^a-zA-Z0-9._-]', '-').Trim('-')).ToLowerInvariant()
+    if (-not $safeProj) { $safeProj = 'local' }
+    $safeSvc = (($Service -replace '[^a-zA-Z0-9._-]', '-').Trim('-')).ToLowerInvariant()
+    if (-not $safeSvc) { $safeSvc = 'svc' }
+    $backupTag = "sk-backup/$safeProj-${safeSvc}:pre-patch"
+
+    $srcRef = if ($UpstreamId) { $UpstreamId } else { $Image }
+    $tagRes = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "tag $srcRef $backupTag" -TimeoutSeconds 15
+    if (-not $tagRes.Success) {
+        $tagRes = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "tag $Image $backupTag" -TimeoutSeconds 15
+        if (-not $tagRes.Success) {
+            return [PSCustomObject]@{ Success = $false; RolledBack = $false; PatchedTag = ''; Health = ''; Error = "Orijinal imaj yedeklenemedi ($Image)" }
+        }
+    }
+
+    $patchDir = Join-Path -Path $env:TEMP -ChildPath ("sk_patch_${safeSvc}_" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $patchDir -Force | Out-Null
+
+    try {
+        $dfLines = @(
+            "FROM $backupTag"
+            'LABEL sk.checker.patched="true"'
+            "LABEL sk.checker.upstream_id=`"$UpstreamId`""
+            'USER root'
+            'RUN set -e; if command -v apt-get >/dev/null 2>&1; then export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get -y --no-install-recommends upgrade && rm -rf /var/lib/apt/lists/*; elif command -v apk >/dev/null 2>&1; then apk update && apk upgrade --no-cache; elif command -v dnf >/dev/null 2>&1; then dnf -y upgrade --refresh && dnf clean all; elif command -v microdnf >/dev/null 2>&1; then microdnf -y update && microdnf clean all; elif command -v yum >/dev/null 2>&1; then yum -y update && yum clean all; else echo "SK_NO_PKG_MGR" >&2; exit 42; fi'
+        )
+        if ($origUser) { $dfLines += "USER $origUser" }
+        [System.IO.File]::WriteAllText((Join-Path $patchDir 'Dockerfile'), ($dfLines -join "`n") + "`n", [System.Text.Encoding]::UTF8)
+
+        Write-Host ("      [*] Sabit tag / upstream yama yok; {0} taban OS paketleri otomatik yamalanıyor ({1})..." -f $Service, $Image) -ForegroundColor Cyan
+        $bRes = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "build --no-cache -t $Image `"$patchDir`"" -TimeoutSeconds 300
+        if (-not $bRes.Success) {
+            $null = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "rmi $backupTag" -TimeoutSeconds 10
+            $errMsg = if ($bRes.StdErr -match 'SK_NO_PKG_MGR') { 'Distroless/paket yöneticisi olmayan imaj' } else { (($bRes.StdErr -replace '[\r\n]+', ' ').Trim()) }
+            if ($errMsg.Length -gt 120) { $errMsg = $errMsg.Substring(0, 117) + '...' }
+            return [PSCustomObject]@{ Success = $false; RolledBack = $false; PatchedTag = ''; Health = ''; Error = $errMsg }
+        }
+
+        $pUpArgs = ("$Prefix$CleanArgs up -d --no-deps --force-recreate $Service").Trim()
+        $pUpRes = Invoke-CtrProcessWithTimeout -FileName $Exe -Arguments $pUpArgs -TimeoutSeconds 90 -WorkingDirectory $WorkDir
+        if ($pUpRes.Success) {
+            $chk = Test-ContainerRunningAfterUpdate -Method 'docker-compose' -Meta $Meta -ContainerId $ContainerId -Name $Service
+            if ($chk.Running) {
+                $null = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "rmi $backupTag" -TimeoutSeconds 10
+                return [PSCustomObject]@{ Success = $true; RolledBack = $false; PatchedTag = $Image; Health = $chk.Label; Error = '' }
+            }
+            $failReason = "Yamalı konteyner ayakta kalamadı ($($chk.Label)); orijinal imaja geri alındı"
+        }
+        else {
+            $failReason = "Yamalı servis başlatılamadı: $(($pUpRes.StdErr -replace '[\r\n]+', ' ').Trim())"
+        }
+
+        # Otomatik geri alma (rollback)
+        Write-Host ("      [UYARI] {0} yamalı sürüm başlatılamadı; orijinal imaja geri alınıyor..." -f $Service) -ForegroundColor Yellow
+        $null = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "tag $backupTag $Image" -TimeoutSeconds 15
+        $rbArgs = ("$Prefix$CleanArgs up -d --no-deps --force-recreate $Service").Trim()
+        $null = Invoke-CtrProcessWithTimeout -FileName $Exe -Arguments $rbArgs -TimeoutSeconds 90 -WorkingDirectory $WorkDir
+        $null = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "rmi $backupTag" -TimeoutSeconds 10
+        $rbChk = Test-ContainerRunningAfterUpdate -Method 'docker-compose' -Meta $Meta -ContainerId $ContainerId -Name $Service -MaxAttempts 1
+        $rbHealth = if ($rbChk.Running) { 'Geri Alındı (Çalışıyor)' } else { $rbChk.Label }
+        return [PSCustomObject]@{ Success = $false; RolledBack = $true; PatchedTag = ''; Health = $rbHealth; Error = $failReason }
+    }
+    finally {
+        if (Test-Path -Path $patchDir) { Remove-Item -Path $patchDir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 function Update-VulnerableContainers {
     <#
     .SYNOPSIS
@@ -1156,9 +1250,39 @@ function Update-VulnerableContainers {
                     $okCnt++
                 }
                 else {
-                    Write-Host ("      [BİLGİ] {0} için aynı imaj (sabit tag veya yerel build) -> Doğrulama: {1}." -f $csvc, $chk.Label) -ForegroundColor Yellow
-                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Aynı İmaj (Sabit Tag)'; Health = $chk.Label; Detail = 'Tag için yeni yama yok; compose imaj sürümünü yükseltin' })
-                    $manualCnt++
+                    $cleanArgStr = ''
+                    if ($hasComposeV2 -and $wdir) { $cleanArgStr += " --project-directory `"$wdir`"" }
+                    if ($cproj) { $cleanArgStr += " -p `"$cproj`"" }
+                    if ($cenvfiles) {
+                        foreach ($cef2 in @($cenvfiles -split ',')) {
+                            $cef2T = $cef2.Trim()
+                            if ($cef2T -and (Test-Path -Path $cef2T -PathType Leaf)) { $cleanArgStr += " --env-file `"$cef2T`"" }
+                        }
+                    }
+                    if ($cfiles) {
+                        foreach ($cf2 in @($cfiles -split ',')) {
+                            $cf2T = $cf2.Trim()
+                            if ($cf2T -and (Test-Path -Path $cf2T -PathType Leaf) -and ([System.IO.Path]::GetFileName($cf2T) -notlike 'docker-compose.sk-patched-*.yml')) {
+                                $cleanArgStr += " -f `"$cf2T`""
+                            }
+                        }
+                    }
+                    $pRes = Invoke-ComposeServiceOsPatch -WorkDir $wdir -Project $cproj -Service $csvc -ContainerId $t.ContainerId -Image $t.Image -Exe $exe -Prefix $prefix -CleanArgs $cleanArgStr -Meta $t.Meta
+                    if ($pRes.Success) {
+                        Write-Host ("      [OK] {0} taban OS paketleri otomatik yamalandı ({1}) -> Doğrulama: {2}." -f $csvc, $pRes.PatchedTag, $pRes.Health) -ForegroundColor Green
+                        $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Güncellendi'; Health = $pRes.Health; Detail = "Taban OS paketleri otomatik yamalandı ($($pRes.PatchedTag))" })
+                        $okCnt++
+                    }
+                    elseif ($pRes.RolledBack) {
+                        Write-Host ("      [HATA] {0} otomatik yama sonrası geri alındı: {1} (Durum: {2})" -f $csvc, $pRes.Error, $pRes.Health) -ForegroundColor Red
+                        $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata (Geri Alındı)'; Health = $pRes.Health; Detail = $pRes.Error })
+                        $failCnt++
+                    }
+                    else {
+                        Write-Host ("      [BİLGİ] {0} için aynı imaj ve otomatik OS yaması uygulanamadı ({1}) -> Doğrulama: {2}." -f $csvc, $pRes.Error, $chk.Label) -ForegroundColor Yellow
+                        $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Aynı İmaj (Sabit Tag)'; Health = $chk.Label; Detail = $pRes.Error })
+                        $manualCnt++
+                    }
                 }
             }
             else {

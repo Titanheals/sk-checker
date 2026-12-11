@@ -141,6 +141,170 @@ build_compose_runtime_env_file() {
     [[ -s "$out_env" ]]
 }
 
+# Sabit tag / upstream yama almayan Compose servisinin taban OS paketlerini güvenli katmanla yamar;
+# docker-compose.yml dosyasına veya klasöre hiç ekstra dosya bırakmadan aynı imaj etiketiyle uygular
+# ve çalışmazsa yedek etiketten (sk-backup/...) orijinal imaja otomatik geri alır.
+# Çıktı: 0=başarılı (SK_PATCH_TAG ve SK_PATCH_HEALTH doldurulur), 1=hata/geri alındı (SK_PATCH_ERR doldurulur)
+patch_linux_compose_service_image() {
+    local wdir="$1"
+    local cproj="$2"
+    local cenvfiles="$3"
+    local csvc="$4"
+    local cid="$5"
+    local cimg="$6"
+    local upstream_id="$7"
+    local has_v2="$8"
+    local meta="$9"
+    shift 9
+    # Kalan argümanlar: comp_cmd + clean_base_args
+    local -a full_base=( "$@" )
+
+    SK_PATCH_TAG=""
+    SK_PATCH_HEALTH=""
+    SK_PATCH_ERR=""
+    SK_PATCH_ROLLED_BACK=0
+
+    if [[ -z "$cimg" || "$cimg" =~ ^[0-9a-f]{12,64}$ || "$cimg" == sha256:* ]]; then
+        SK_PATCH_ERR="Etiketsiz ham imaj ID'si (${cimg:-boş}) için yerinde OS yaması desteklenmiyor"
+        return 1
+    fi
+
+    # Orijinal imajın çalışma kullanıcısını ve kaynak imaj ID'sini oku
+    local orig_user=""
+    orig_user="$(ctr_run_cli 8 docker inspect --format '{{.Config.User}}' "$cid" || true)"
+
+    local safe_proj safe_svc backup_tag
+    safe_proj="$(printf '%s' "${cproj:-local}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9._-' '-' | sed 's/^-*//; s/-*$//')"
+    safe_svc="$(printf '%s' "$csvc" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9._-' '-' | sed 's/^-*//; s/-*$//')"
+    backup_tag="sk-backup/${safe_proj:-local}-${safe_svc:-svc}:pre-patch"
+    local patch_dir="${SK_WORKDIR}/sk_patch_${safe_svc:-svc}"
+    mkdir -p "$patch_dir"
+
+    # Yedek etiket oluştur (geri alma ve katman yığılmasını önlemek için FROM kaynağı)
+    local src_ref="${upstream_id:-$cimg}"
+    if ! ctr_run_cli 15 docker tag "$src_ref" "$backup_tag"; then
+        if ! ctr_run_cli 15 docker tag "$cimg" "$backup_tag"; then
+            SK_PATCH_ERR="Orijinal imaj yedeklenemedi (${cimg})"
+            return 1
+        fi
+    fi
+
+    {
+        printf 'FROM %s\n' "$backup_tag"
+        printf 'LABEL sk.checker.patched="true"\n'
+        printf 'LABEL sk.checker.upstream_id="%s"\n' "${upstream_id:-}"
+        printf 'USER root\n'
+        cat <<'DFEOF'
+RUN set -e; \
+    if command -v apt-get >/dev/null 2>&1; then \
+        export DEBIAN_FRONTEND=noninteractive; \
+        apt-get update && apt-get -y --no-install-recommends upgrade && rm -rf /var/lib/apt/lists/*; \
+    elif command -v apk >/dev/null 2>&1; then \
+        apk update && apk upgrade --no-cache; \
+    elif command -v dnf >/dev/null 2>&1; then \
+        dnf -y upgrade --refresh && dnf clean all; \
+    elif command -v microdnf >/dev/null 2>&1; then \
+        microdnf -y update && microdnf clean all; \
+    elif command -v yum >/dev/null 2>&1; then \
+        yum -y update && yum clean all; \
+    else \
+        echo "SK_NO_PKG_MGR" >&2; exit 42; \
+    fi
+DFEOF
+        if [[ -n "$orig_user" ]]; then
+            printf 'USER %s\n' "$orig_user"
+        fi
+    } > "${patch_dir}/Dockerfile"
+
+    printf '      %b[*] Sabit tag / upstream yama yok; %s taban OS paketleri otomatik yamalanıyor (%s)...%b\n' \
+        "$C_CYAN" "$csvc" "$cimg" "$C_RESET"
+
+    local b_err="${SK_WORKDIR}/ctr_patch_build.err"
+    local b_rc=0
+    ctr_run_cli_err 300 "$b_err" docker build --no-cache -t "$cimg" "$patch_dir" >/dev/null || b_rc=$?
+    if [[ "$b_rc" -ne 0 ]]; then
+        ctr_run_cli 10 docker rmi "$backup_tag" >/dev/null || true
+        if grep -q 'SK_NO_PKG_MGR' "$b_err" 2>/dev/null; then
+            SK_PATCH_ERR="Distroless/paket yöneticisi olmayan imaj; otomatik OS yaması desteklenmiyor"
+        else
+            SK_PATCH_ERR="Otomatik OS yama derlemesi başarısız: $(extract_ctr_error_line "$b_err" "build=${b_rc}")"
+        fi
+        return 1
+    fi
+
+    # Önceki sürümden kalma override dosyası varsa temizle (compose klasörü eski halinde kalsın)
+    local legacy_ovr="${wdir}/docker-compose.sk-patched-${safe_svc:-svc}.yml"
+    if [[ -e "$legacy_ovr" ]]; then
+        if [[ -w "$wdir" ]]; then rm -f "$legacy_ovr" 2>/dev/null || true
+        elif ! is_root && has_sudo; then run_privileged_noninteractive rm -f "$legacy_ovr" 2>/dev/null || true
+        fi
+    fi
+
+    # Orijinal docker-compose.yml ile konteyneri yeniden oluştur (hiçbir dosya değiştirilmez)
+    local p_up_err="${SK_WORKDIR}/ctr_patch_up.err"
+    local p_env="${SK_WORKDIR}/compose_patch_runtime.env"
+    : > "$p_up_err"
+    rm -f "$p_env" 2>/dev/null || true
+
+    local -a env_opt=()
+    local p_rc=0
+    if [[ -x "$wdir" && -r "$wdir" ]]; then
+        ( cd "$wdir" && ctr_run_cli_err 90 "$p_up_err" "${full_base[@]}" up -d --no-deps --force-recreate "$csvc" >/dev/null ) || p_rc=$?
+    else
+        ctr_run_cli_err 90 "$p_up_err" "${full_base[@]}" up -d --no-deps --force-recreate "$csvc" >/dev/null || p_rc=$?
+    fi
+
+    if [[ "$p_rc" -ne 0 ]] && grep -qiE 'error while interpolating|required variable|is missing a value|is not set' "$p_up_err" 2>/dev/null; then
+        if build_compose_runtime_env_file "$wdir" "$cproj" "$cenvfiles" "$p_env" "$has_v2"; then
+            env_opt=( --env-file "$p_env" )
+            p_rc=0
+            if [[ -x "$wdir" && -r "$wdir" ]]; then
+                ( cd "$wdir" && ctr_run_cli_err 90 "$p_up_err" "${full_base[@]}" "${env_opt[@]}" up -d --no-deps --force-recreate "$csvc" >/dev/null ) || p_rc=$?
+            else
+                ctr_run_cli_err 90 "$p_up_err" "${full_base[@]}" "${env_opt[@]}" up -d --no-deps --force-recreate "$csvc" >/dev/null || p_rc=$?
+            fi
+        fi
+    fi
+
+    if [[ "$p_rc" -eq 0 ]]; then
+        local v_res v_ok v_msg
+        v_res="$(verify_linux_container_running "docker-compose" "$meta" "$cid" || true)"
+        v_ok="${v_res%%|*}"; v_msg="${v_res#*|}"
+        if [[ "$v_ok" == "1" ]]; then
+            rm -f "$p_env" 2>/dev/null || true
+            ctr_run_cli 10 docker rmi "$backup_tag" >/dev/null || true
+            SK_PATCH_TAG="$cimg"
+            SK_PATCH_HEALTH="$v_msg"
+            return 0
+        fi
+        SK_PATCH_ERR="Yamalı konteyner ayakta kalamadı (${v_msg}); orijinal imaja geri alındı"
+    else
+        SK_PATCH_ERR="Yamalı servis başlatılamadı: $(extract_ctr_error_line "$p_up_err" "up=${p_rc}")"
+    fi
+
+    # Otomatik geri alma (rollback): orijinal imajı geri etiketle ve konteyneri orijinal imajla yeniden başlat
+    SK_PATCH_ROLLED_BACK=1
+    printf '      %b[UYARI] %s yamalı sürüm başlatılamadı; orijinal imaja otomatik geri alınıyor...%b\n' "$C_YELLOW" "$csvc" "$C_RESET"
+    ctr_run_cli 15 docker tag "$backup_tag" "$cimg" >/dev/null || true
+    local rb_err="${SK_WORKDIR}/ctr_rb.err"
+    if [[ -x "$wdir" && -r "$wdir" ]]; then
+        ( cd "$wdir" && ctr_run_cli_err 90 "$rb_err" "${full_base[@]}" "${env_opt[@]+"${env_opt[@]}"}" up -d --no-deps --force-recreate "$csvc" >/dev/null ) || true
+    else
+        ctr_run_cli_err 90 "$rb_err" "${full_base[@]}" "${env_opt[@]+"${env_opt[@]}"}" up -d --no-deps --force-recreate "$csvc" >/dev/null || true
+    fi
+    rm -f "$p_env" 2>/dev/null || true
+    ctr_run_cli 10 docker rmi "$backup_tag" >/dev/null || true
+    local rb_v rb_ok rb_msg
+    rb_v="$(verify_linux_container_running "docker-compose" "$meta" "$cid" || true)"
+    rb_ok="${rb_v%%|*}"; rb_msg="${rb_v#*|}"
+    if [[ "$rb_ok" == "1" ]]; then
+        SK_PATCH_HEALTH="Geri Alındı (Çalışıyor)"
+    else
+        SK_PATCH_HEALTH="ÇALIŞMIYOR (${rb_msg})"
+    fi
+    return 1
+}
+
 # Hata dosyasından tek satırlık anlamlı özet hata mesajı çıkarır
 extract_ctr_error_line() {
     local err_file="$1"
@@ -1160,6 +1324,7 @@ update_linux_vulnerable_containers() {
                     done
                     IFS="$old_ifs"
                 fi
+                local orig_cfiles_args=()
                 if [[ -n "$cfiles" ]]; then
                     local old_ifs="$IFS"
                     IFS=','
@@ -1168,9 +1333,34 @@ update_linux_vulnerable_containers() {
                         [[ -z "$cf" ]] && continue
                         if [[ -r "$cf" ]] || { ! is_root && has_sudo && run_privileged_noninteractive test -r "$cf" 2>/dev/null; }; then
                             base_args+=( -f "$cf" )
+                            if [[ "$(basename "$cf")" != docker-compose.sk-patched-*.yml ]]; then
+                                orig_cfiles_args+=( -f "$cf" )
+                            fi
                         fi
                     done
                     IFS="$old_ifs"
+                fi
+                local clean_base_args=()
+                if [[ "$has_compose_v2" -eq 1 && -n "$wdir" ]]; then
+                    clean_base_args+=( --project-directory "$wdir" )
+                fi
+                if [[ -n "${cproj:-}" ]]; then
+                    clean_base_args+=( -p "$cproj" )
+                fi
+                if [[ -n "${cenvfiles:-}" ]]; then
+                    local old_ifs="$IFS"
+                    IFS=','
+                    local cef2
+                    for cef2 in $cenvfiles; do
+                        [[ -z "$cef2" ]] && continue
+                        if [[ -r "$cef2" ]] || { ! is_root && has_sudo && run_privileged_noninteractive test -r "$cef2" 2>/dev/null; }; then
+                            clean_base_args+=( --env-file "$cef2" )
+                        fi
+                    done
+                    IFS="$old_ifs"
+                fi
+                if (( ${#orig_cfiles_args[@]} > 0 )); then
+                    clean_base_args+=( "${orig_cfiles_args[@]}" )
                 fi
 
                 if [[ "$what_if" -eq 1 ]]; then
@@ -1190,6 +1380,10 @@ update_linux_vulnerable_containers() {
                 fi
 
                 printf '  %b[*] Docker Compose güncelleniyor: %s (%s)...%b\n' "$C_CYAN" "$csvc" "$wdir" "$C_RESET"
+                # Daha önce yamalanmışsa upstream ID'sini kaydet (pull sonrası eski yamalı imajı geriletmeyi önler)
+                local prev_upstream_id=""
+                prev_upstream_id="$(ctr_run_cli 8 docker inspect --format '{{index .Config.Labels "sk.checker.upstream_id"}}' "$cid" || true)"
+
                 local pull_err="${SK_WORKDIR}/ctr_pull.err"
                 local pull_out="${SK_WORKDIR}/ctr_pull.out"
                 local up_err="${SK_WORKDIR}/ctr_up.err"
@@ -1201,9 +1395,9 @@ update_linux_vulnerable_containers() {
                 local env_override_args=()
                 local pull_rc=0 up_rc=0 pull_method="compose-pull"
                 if [[ -x "$wdir" && -r "$wdir" ]]; then
-                    ( cd "$wdir" && ctr_run_cli_err 120 "$pull_err" "${comp_cmd[@]}" "${base_args[@]+"${base_args[@]}"}" pull "$csvc" >"$pull_out" ) || pull_rc=$?
+                    ( cd "$wdir" && ctr_run_cli_err 120 "$pull_err" "${comp_cmd[@]}" "${clean_base_args[@]+"${clean_base_args[@]}"}" pull "$csvc" >"$pull_out" ) || pull_rc=$?
                 else
-                    ctr_run_cli_err 120 "$pull_err" "${comp_cmd[@]}" "${base_args[@]+"${base_args[@]}"}" pull "$csvc" >"$pull_out" || pull_rc=$?
+                    ctr_run_cli_err 120 "$pull_err" "${comp_cmd[@]}" "${clean_base_args[@]+"${clean_base_args[@]}"}" pull "$csvc" >"$pull_out" || pull_rc=$?
                 fi
 
                 # Zorunlu ortam değişkeni eksikse (ör. RELAY_SECRET), çalışan proje konteynerlerinden geçici env-file üretip tekrar dene
@@ -1212,9 +1406,9 @@ update_linux_vulnerable_containers() {
                         env_override_args=( --env-file "$runtime_env" )
                         pull_rc=0
                         if [[ -x "$wdir" && -r "$wdir" ]]; then
-                            ( cd "$wdir" && ctr_run_cli_err 120 "$pull_err" "${comp_cmd[@]}" "${env_override_args[@]}" "${base_args[@]+"${base_args[@]}"}" pull "$csvc" >"$pull_out" ) || pull_rc=$?
+                            ( cd "$wdir" && ctr_run_cli_err 120 "$pull_err" "${comp_cmd[@]}" "${env_override_args[@]}" "${clean_base_args[@]+"${clean_base_args[@]}"}" pull "$csvc" >"$pull_out" ) || pull_rc=$?
                         else
-                            ctr_run_cli_err 120 "$pull_err" "${comp_cmd[@]}" "${env_override_args[@]}" "${base_args[@]+"${base_args[@]}"}" pull "$csvc" >"$pull_out" || pull_rc=$?
+                            ctr_run_cli_err 120 "$pull_err" "${comp_cmd[@]}" "${env_override_args[@]}" "${clean_base_args[@]+"${clean_base_args[@]}"}" pull "$csvc" >"$pull_out" || pull_rc=$?
                         fi
                     fi
                 fi
@@ -1258,11 +1452,26 @@ update_linux_vulnerable_containers() {
                     fi
                 fi
 
-                if [[ "$pull_rc" -eq 0 ]]; then
+                # Pull sonrası çekilen imajın ID'sini kontrol et (önceki upstream ile aynıysa gereksiz downgrade yapma)
+                local pulled_img_id=""
+                if [[ "$pull_rc" -eq 0 && "$pull_method" != "compose-build" && -n "$cimg" ]]; then
+                    pulled_img_id="$(ctr_run_cli 8 docker image inspect --format '{{.Id}}' "$cimg" || true)"
+                fi
+
+                local same_upstream=0
+                if [[ -n "$pulled_img_id" ]]; then
+                    if [[ -n "$prev_upstream_id" && "$pulled_img_id" == "$prev_upstream_id" ]]; then
+                        same_upstream=1
+                    elif [[ -z "$prev_upstream_id" && -n "$old_img_id" && "$pulled_img_id" == "$old_img_id" ]]; then
+                        same_upstream=1
+                    fi
+                fi
+
+                if [[ "$pull_rc" -eq 0 && "$same_upstream" -eq 0 ]]; then
                     if [[ -x "$wdir" && -r "$wdir" ]]; then
-                        ( cd "$wdir" && ctr_run_cli_err 90 "$up_err" "${comp_cmd[@]}" "${env_override_args[@]+"${env_override_args[@]}"}" "${base_args[@]+"${base_args[@]}"}" up -d --no-deps "$csvc" >/dev/null ) || up_rc=$?
+                        ( cd "$wdir" && ctr_run_cli_err 90 "$up_err" "${comp_cmd[@]}" "${env_override_args[@]+"${env_override_args[@]}"}" "${clean_base_args[@]+"${clean_base_args[@]}"}" up -d --no-deps "$csvc" >/dev/null ) || up_rc=$?
                     else
-                        ctr_run_cli_err 90 "$up_err" "${comp_cmd[@]}" "${env_override_args[@]+"${env_override_args[@]}"}" "${base_args[@]+"${base_args[@]}"}" up -d --no-deps "$csvc" >/dev/null || up_rc=$?
+                        ctr_run_cli_err 90 "$up_err" "${comp_cmd[@]}" "${env_override_args[@]+"${env_override_args[@]}"}" "${clean_base_args[@]+"${clean_base_args[@]}"}" up -d --no-deps "$csvc" >/dev/null || up_rc=$?
                     fi
 
                     # up -d aşamasında interpolasyon hatası çıktıysa ve henüz runtime_env kullanılmadıysa onunla tekrar dene
@@ -1271,9 +1480,9 @@ update_linux_vulnerable_containers() {
                             env_override_args=( --env-file "$runtime_env" )
                             up_rc=0
                             if [[ -x "$wdir" && -r "$wdir" ]]; then
-                                ( cd "$wdir" && ctr_run_cli_err 90 "$up_err" "${comp_cmd[@]}" "${env_override_args[@]}" "${base_args[@]+"${base_args[@]}"}" up -d --no-deps "$csvc" >/dev/null ) || up_rc=$?
+                                ( cd "$wdir" && ctr_run_cli_err 90 "$up_err" "${comp_cmd[@]}" "${env_override_args[@]}" "${clean_base_args[@]+"${clean_base_args[@]}"}" up -d --no-deps "$csvc" >/dev/null ) || up_rc=$?
                             else
-                                ctr_run_cli_err 90 "$up_err" "${comp_cmd[@]}" "${env_override_args[@]}" "${base_args[@]+"${base_args[@]}"}" up -d --no-deps "$csvc" >/dev/null || up_rc=$?
+                                ctr_run_cli_err 90 "$up_err" "${comp_cmd[@]}" "${env_override_args[@]}" "${clean_base_args[@]+"${clean_base_args[@]}"}" up -d --no-deps "$csvc" >/dev/null || up_rc=$?
                             fi
                         fi
                     fi
@@ -1281,7 +1490,31 @@ update_linux_vulnerable_containers() {
 
                 rm -f "$runtime_env" 2>/dev/null || true
 
-                if [[ "$pull_rc" -eq 0 && "$up_rc" -eq 0 ]]; then
+                if [[ "$pull_rc" -eq 0 && "$same_upstream" -eq 1 ]]; then
+                    # Sabit tag / upstream yeni yama yoksa: doğrudan docker-compose.yml'e dokunmadan yerinde taban OS yaması uygula
+                    local src_up_id="${pulled_img_id:-${prev_upstream_id:-$old_img_id}}"
+                    if patch_linux_compose_service_image "$wdir" "${cproj:-}" "${cenvfiles:-}" "$csvc" "$cid" "$cimg" "$src_up_id" "$has_compose_v2" "$meta" "${comp_cmd[@]}" "${clean_base_args[@]+"${clean_base_args[@]}"}"; then
+                        if [[ -n "${SK_CACHE_DIR:-}" ]]; then
+                            local safe_img_k1
+                            safe_img_k1="$(printf '%s' "$cimg" | tr -c 'a-zA-Z0-9._-' '_')"
+                            rm -f "${SK_CACHE_DIR}/containers/trivy_${safe_img_k1}.json" "${SK_CACHE_DIR}/containers/grype_${safe_img_k1}.json" 2>/dev/null || true
+                        fi
+                        printf '      %b[OK] %s taban OS paketleri otomatik yamalandı (%s, compose dosyaları değiştirilmedi) -> Doğrulama: %s.%b\n' "$C_GREEN" "$csvc" "$SK_PATCH_TAG" "$SK_PATCH_HEALTH" "$C_RESET"
+                        printf '%s\t%s\t%s\tGüncellendi\tTaban OS paketleri yerinde yamalandı (%s)\t%s\n' "$rt" "$cname" "$m_lbl" "$(sanitize_tsv_field "$SK_PATCH_TAG")" "$SK_PATCH_HEALTH" >> "$res_file"
+                        CTR_UPD_OK_COUNT=$(( CTR_UPD_OK_COUNT + 1 ))
+                    elif [[ "${SK_PATCH_ROLLED_BACK:-0}" -eq 1 ]]; then
+                        printf '      %b[HATA] %s otomatik yama sonrası geri alındı: %s (Durum: %s)%b\n' "$C_RED" "$csvc" "$SK_PATCH_ERR" "$SK_PATCH_HEALTH" "$C_RESET"
+                        printf '%s\t%s\t%s\tHata (Geri Alındı)\t%s\t%s\n' "$rt" "$cname" "$m_lbl" "$(sanitize_tsv_field "$SK_PATCH_ERR")" "$SK_PATCH_HEALTH" >> "$res_file"
+                        CTR_UPD_FAIL_COUNT=$(( CTR_UPD_FAIL_COUNT + 1 ))
+                    else
+                        local cur_v2 cur_ok2 cur_msg2
+                        cur_v2="$(verify_linux_container_running "docker-compose" "$meta" "$cid" || true)"
+                        cur_ok2="${cur_v2%%|*}"; cur_msg2="${cur_v2#*|}"
+                        printf '      %b[BİLGİ] %s için aynı imaj ve otomatik OS yaması uygulanamadı (%s) -> Doğrulama: %s.%b\n' "$C_YELLOW" "$csvc" "$SK_PATCH_ERR" "$cur_msg2" "$C_RESET"
+                        printf '%s\t%s\t%s\tAynı İmaj (Sabit Tag)\t%s\t%s\n' "$rt" "$cname" "$m_lbl" "$(sanitize_tsv_field "$SK_PATCH_ERR")" "$cur_msg2" >> "$res_file"
+                        CTR_UPD_MANUAL_COUNT=$(( CTR_UPD_MANUAL_COUNT + 1 ))
+                    fi
+                elif [[ "$pull_rc" -eq 0 && "$up_rc" -eq 0 ]]; then
                     local v_res v_ok v_msg
                     v_res="$(verify_linux_container_running "docker-compose" "$meta" "$cid" || true)"
                     v_ok="${v_res%%|*}"; v_msg="${v_res#*|}"
@@ -1300,7 +1533,7 @@ update_linux_vulnerable_containers() {
                         if [[ -z "$new_img_id" ]]; then
                             new_img_id="$(ctr_run_cli 8 docker image inspect --format '{{.Id}}' "$cimg" || true)"
                         fi
-                        if [[ "$pull_method" == "compose-build" ]] || [[ -n "$new_img_id" && -n "$old_img_id" && "$new_img_id" != "$old_img_id" ]]; then
+                        if [[ "$same_upstream" -eq 0 ]] && { [[ "$pull_method" == "compose-build" ]] || [[ -n "$new_img_id" && -n "$old_img_id" && "$new_img_id" != "$old_img_id" ]]; }; then
                             if [[ -n "${SK_CACHE_DIR:-}" ]]; then
                                 local safe_img_k
                                 safe_img_k="$(printf '%s' "$cimg" | tr -c 'a-zA-Z0-9._-' '_')"
@@ -1310,10 +1543,26 @@ update_linux_vulnerable_containers() {
                             printf '%s\t%s\t%s\tGüncellendi\tYeni imaj çekildi ve servis yeniden oluşturuldu\t%s\n' "$rt" "$cname" "$m_lbl" "$v_msg" >> "$res_file"
                             CTR_UPD_OK_COUNT=$(( CTR_UPD_OK_COUNT + 1 ))
                         else
-                            printf '      %b[BİLGİ] %s için yeni yama yok (imaj tag sabit veya yerel build: %s) -> Doğrulama: %s.%b\n' "$C_YELLOW" "$csvc" "$cimg" "$v_msg" "$C_RESET"
-                            printf '      %b        Not: Sabit sürüm tag kullanılıyorsa CVE gidermek için compose dosyasında imaj sürümünü yükseltin.%b\n' "$C_DARKGRAY" "$C_RESET"
-                            printf '%s\t%s\t%s\tAynı İmaj (Sabit Tag)\tTag için yeni yama yok; compose imaj sürümünü yükseltin\t%s\n' "$rt" "$cname" "$m_lbl" "$v_msg" >> "$res_file"
-                            CTR_UPD_MANUAL_COUNT=$(( CTR_UPD_MANUAL_COUNT + 1 ))
+                            # Sabit tag / upstream yeni yama yoksa: docker-compose.yml'e dokunmadan yerinde taban OS yaması uygula
+                            local src_up_id="${pulled_img_id:-${prev_upstream_id:-$old_img_id}}"
+                            if patch_linux_compose_service_image "$wdir" "${cproj:-}" "${cenvfiles:-}" "$csvc" "$cid" "$cimg" "$src_up_id" "$has_compose_v2" "$meta" "${comp_cmd[@]}" "${clean_base_args[@]+"${clean_base_args[@]}"}"; then
+                                if [[ -n "${SK_CACHE_DIR:-}" ]]; then
+                                    local safe_img_k1
+                                    safe_img_k1="$(printf '%s' "$cimg" | tr -c 'a-zA-Z0-9._-' '_')"
+                                    rm -f "${SK_CACHE_DIR}/containers/trivy_${safe_img_k1}.json" "${SK_CACHE_DIR}/containers/grype_${safe_img_k1}.json" 2>/dev/null || true
+                                fi
+                                printf '      %b[OK] %s taban OS paketleri otomatik yamalandı (%s, compose dosyaları değiştirilmedi) -> Doğrulama: %s.%b\n' "$C_GREEN" "$csvc" "$SK_PATCH_TAG" "$SK_PATCH_HEALTH" "$C_RESET"
+                                printf '%s\t%s\t%s\tGüncellendi\tTaban OS paketleri yerinde yamalandı (%s)\t%s\n' "$rt" "$cname" "$m_lbl" "$(sanitize_tsv_field "$SK_PATCH_TAG")" "$SK_PATCH_HEALTH" >> "$res_file"
+                                CTR_UPD_OK_COUNT=$(( CTR_UPD_OK_COUNT + 1 ))
+                            elif [[ "${SK_PATCH_ROLLED_BACK:-0}" -eq 1 ]]; then
+                                printf '      %b[HATA] %s otomatik yama sonrası geri alındı: %s (Durum: %s)%b\n' "$C_RED" "$csvc" "$SK_PATCH_ERR" "$SK_PATCH_HEALTH" "$C_RESET"
+                                printf '%s\t%s\t%s\tHata (Geri Alındı)\t%s\t%s\n' "$rt" "$cname" "$m_lbl" "$(sanitize_tsv_field "$SK_PATCH_ERR")" "$SK_PATCH_HEALTH" >> "$res_file"
+                                CTR_UPD_FAIL_COUNT=$(( CTR_UPD_FAIL_COUNT + 1 ))
+                            else
+                                printf '      %b[BİLGİ] %s için aynı imaj ve otomatik OS yaması uygulanamadı (%s) -> Doğrulama: %s.%b\n' "$C_YELLOW" "$csvc" "$SK_PATCH_ERR" "$v_msg" "$C_RESET"
+                                printf '%s\t%s\t%s\tAynı İmaj (Sabit Tag)\t%s\t%s\n' "$rt" "$cname" "$m_lbl" "$(sanitize_tsv_field "$SK_PATCH_ERR")" "$v_msg" >> "$res_file"
+                                CTR_UPD_MANUAL_COUNT=$(( CTR_UPD_MANUAL_COUNT + 1 ))
+                            fi
                         fi
                     fi
                 else
