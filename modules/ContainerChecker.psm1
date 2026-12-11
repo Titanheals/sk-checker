@@ -735,8 +735,8 @@ function Resolve-ContainerUpdateTargets {
         $displayName = $c.Name
 
         if ($c.Runtime -eq 'docker') {
-            $insp = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "inspect --format `"{{index .Config.Labels \`"com.docker.compose.project.working_dir\`"}}|{{index .Config.Labels \`"com.docker.compose.project.config_files\`"}}|{{index .Config.Labels \`"com.docker.compose.service\`"}}|{{.Image}}|{{index .Config.Labels \`"com.docker.compose.project\`"}}`" $($c.ContainerId)" -TimeoutSeconds 8
-            $wdir = ''; $cfiles = ''; $csvc = ''; $curImgId = ''; $cproj = ''
+            $insp = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "inspect --format `"{{index .Config.Labels \`"com.docker.compose.project.working_dir\`"}}|{{index .Config.Labels \`"com.docker.compose.project.config_files\`"}}|{{index .Config.Labels \`"com.docker.compose.service\`"}}|{{.Image}}|{{index .Config.Labels \`"com.docker.compose.project\`"}}|{{index .Config.Labels \`"com.docker.compose.project.environment_file\`"}}`" $($c.ContainerId)" -TimeoutSeconds 8
+            $wdir = ''; $cfiles = ''; $csvc = ''; $curImgId = ''; $cproj = ''; $cenvfiles = ''
             if ($insp.Success -and $insp.StdOut) {
                 $parts = $insp.StdOut.Trim() -split '\|'
                 if ($parts.Count -ge 1) { $wdir = $parts[0].Trim() }
@@ -744,12 +744,13 @@ function Resolve-ContainerUpdateTargets {
                 if ($parts.Count -ge 3) { $csvc = $parts[2].Trim() }
                 if ($parts.Count -ge 4) { $curImgId = $parts[3].Trim() }
                 if ($parts.Count -ge 5) { $cproj = $parts[4].Trim() }
+                if ($parts.Count -ge 6) { $cenvfiles = $parts[5].Trim() }
             }
 
             if ($wdir -and $csvc -and (Test-Path -Path $wdir -PathType Container)) {
                 if (-not $seenWorkload.Add("compose|$wdir|$csvc")) { continue }
                 $method = 'docker-compose'
-                $meta = @{ WorkDir = $wdir; ConfigFiles = $cfiles; Service = $csvc; OldImageId = $curImgId; Project = $cproj }
+                $meta = @{ WorkDir = $wdir; ConfigFiles = $cfiles; Service = $csvc; OldImageId = $curImgId; Project = $cproj; EnvFiles = $cenvfiles }
                 $displayName = "$csvc ($($c.Name))"
             }
             else {
@@ -1070,6 +1071,7 @@ function Update-VulnerableContainers {
             $csvc = [string]$t.Meta.Service
             $oldImgId = [string]$t.Meta.OldImageId
             $cproj = if ($t.Meta.ContainsKey('Project')) { [string]$t.Meta.Project } else { '' }
+            $cenvfiles = if ($t.Meta.ContainsKey('EnvFiles')) { [string]$t.Meta.EnvFiles } else { '' }
 
             $fArgStr = ''
             if ($hasComposeV2 -and $wdir) {
@@ -1077,6 +1079,14 @@ function Update-VulnerableContainers {
             }
             if ($cproj) {
                 $fArgStr += " -p `"$cproj`""
+            }
+            if ($cenvfiles) {
+                foreach ($cef in @($cenvfiles -split ',')) {
+                    $cefTrim = $cef.Trim()
+                    if ($cefTrim -and (Test-Path -Path $cefTrim -PathType Leaf)) {
+                        $fArgStr += " --env-file `"$cefTrim`""
+                    }
+                }
             }
             if ($cfiles) {
                 foreach ($cf in @($cfiles -split ',')) {
@@ -1120,7 +1130,7 @@ function Update-VulnerableContainers {
                         $pullMethod = 'compose-build'
                     }
                 }
-                if (-not $pullOk -and $t.Image) {
+                if (-not $pullOk -and $t.Image -and ($t.Image -notmatch '^[0-9a-f]{12,64}$') -and ($t.Image -notlike 'sha256:*')) {
                     $dpRes = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "pull $($t.Image)" -TimeoutSeconds 120
                     if ($dpRes.Success) {
                         $pullOk = $true

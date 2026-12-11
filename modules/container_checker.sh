@@ -51,6 +51,96 @@ ctr_run_cli_err() {
     return "$rc"
 }
 
+# Çalışan aynı Compose projesindeki konteynerlerden ve .env dosyalarından geçici (chmod 600) env-file üretir
+# Böylece shell'den / dış betikten verilmiş zorunlu değişkenler (ör. RELAY_SECRET) interpolasyon hatası vermez
+build_compose_runtime_env_file() {
+    local wdir="$1"
+    local cproj="$2"
+    local cenvfiles="$3"
+    local out_env="$4"
+    local use_v2="${5:-1}"
+
+    umask 077
+    : > "$out_env"
+    chmod 600 "$out_env" 2>/dev/null || true
+
+    local cids=""
+    if [[ -n "$wdir" ]]; then
+        cids="$(ctr_run_cli 8 docker ps -q --filter "label=com.docker.compose.project.working_dir=${wdir}" || true)"
+    fi
+    if [[ -z "$cids" && -n "$cproj" ]]; then
+        cids="$(ctr_run_cli 8 docker ps -q --filter "label=com.docker.compose.project=${cproj}" || true)"
+    fi
+
+    declare -A env_map=()
+    local env_keys=()
+
+    # 1. Çalışan proje konteynerlerindeki canlı ortam değişkenlerini topla (sistem değişkenlerini hariç tut)
+    if [[ -n "$cids" ]]; then
+        local cid_item raw_env line k v
+        while IFS= read -r cid_item; do
+            [[ -z "$cid_item" ]] && continue
+            raw_env="$(ctr_run_cli 8 docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cid_item" || true)"
+            while IFS= read -r line; do
+                [[ -z "$line" || "$line" != *=* ]] && continue
+                k="${line%%=*}"
+                v="${line#*=}"
+                [[ ! "$k" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && continue
+                case "$k" in
+                    PATH|HOSTNAME|HOME|PWD|SHLVL|_|TERM|UID|GID|USER|LANG|LC_ALL|LC_CTYPE|TZ|DEBIAN_FRONTEND|GPG_KEY|PYTHON_VERSION|PYTHON_SHA256|PYTHON_PIP_VERSION|JAVA_HOME|CATALINA_HOME|TOMCAT_MAJOR|TOMCAT_VERSION)
+                        continue ;;
+                esac
+                if [[ -z "${env_map[$k]+x}" ]]; then
+                    env_keys+=( "$k" )
+                fi
+                env_map["$k"]="$v"
+            done <<< "$raw_env"
+        done <<< "$cids"
+    fi
+
+    # 2. Varsa proje .env / environment_file dosyalarını en sona yaz (resmi .env öncelikli olsun)
+    local k_item val_item
+    for k_item in "${env_keys[@]+"${env_keys[@]}"}"; do
+        val_item="${env_map[$k_item]}"
+        # Compose v2'de '$' içeren değerlerin tekrar interpolasyonunu önlemek için tek tırnakla koru
+        if [[ "$use_v2" -eq 1 && "$val_item" == *'$'* && "$val_item" != *"'"* ]]; then
+            printf "%s='%s'\n" "$k_item" "$val_item" >> "$out_env"
+        else
+            printf '%s=%s\n' "$k_item" "$val_item" >> "$out_env"
+        fi
+    done
+
+    local ef_list=()
+    if [[ -n "$wdir" ]] && { [[ -r "${wdir}/.env" ]] || { ! is_root && has_sudo && run_privileged_noninteractive test -r "${wdir}/.env" 2>/dev/null; }; }; then
+        ef_list+=( "${wdir}/.env" )
+    fi
+    if [[ -n "$cenvfiles" ]]; then
+        local old_ifs="$IFS"
+        IFS=','
+        local ef
+        for ef in $cenvfiles; do
+            [[ -z "$ef" || "$ef" == "${wdir}/.env" ]] && continue
+            if [[ -r "$ef" ]] || { ! is_root && has_sudo && run_privileged_noninteractive test -r "$ef" 2>/dev/null; }; then
+                ef_list+=( "$ef" )
+            fi
+        done
+        IFS="$old_ifs"
+    fi
+
+    local ef_path
+    for ef_path in "${ef_list[@]+"${ef_list[@]}"}"; do
+        if [[ -r "$ef_path" ]]; then
+            cat "$ef_path" >> "$out_env" 2>/dev/null || true
+            printf '\n' >> "$out_env"
+        elif ! is_root && has_sudo; then
+            run_privileged_noninteractive cat "$ef_path" >> "$out_env" 2>/dev/null || true
+            printf '\n' >> "$out_env"
+        fi
+    done
+
+    [[ -s "$out_env" ]]
+}
+
 # Hata dosyasından tek satırlık anlamlı özet hata mesajı çıkarır
 extract_ctr_error_line() {
     local err_file="$1"
@@ -809,9 +899,9 @@ resolve_linux_container_update_targets() {
         case "$rt" in
             docker)
                 local insp=""
-                insp="$(ctr_run_cli 8 docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{index .Config.Labels "com.docker.compose.project.config_files"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.Image}}|{{index .Config.Labels "com.docker.compose.project"}}' "$cid" || true)"
-                local wdir="" cfiles="" csvc="" cur_img_id="" cproj=""
-                IFS='|' read -r wdir cfiles csvc cur_img_id cproj <<< "$insp"
+                insp="$(ctr_run_cli 8 docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{index .Config.Labels "com.docker.compose.project.config_files"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.Image}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.project.environment_file"}}' "$cid" || true)"
+                local wdir="" cfiles="" csvc="" cur_img_id="" cproj="" cenvfiles=""
+                IFS='|' read -r wdir cfiles csvc cur_img_id cproj cenvfiles <<< "$insp"
                 local wdir_ok=0
                 if [[ -n "$wdir" ]]; then
                     if [[ -d "$wdir" ]]; then
@@ -825,7 +915,7 @@ resolve_linux_container_update_targets() {
                     [[ -n "${seen_workload[$wkey]+x}" ]] && continue
                     seen_workload["$wkey"]=1
                     method="docker-compose"
-                    meta="${wdir}|${cfiles}|${csvc}|${cur_img_id}|${cproj}"
+                    meta="${wdir}|${cfiles}|${csvc}|${cur_img_id}|${cproj}|${cenvfiles}"
                     display_name="${csvc} (${cname})"
                 else
                     local wkey="docker|${cid}"
@@ -952,8 +1042,8 @@ verify_linux_container_running() {
 
     case "$method" in
         docker-compose)
-            local wdir cfiles csvc old_img_id cproj
-            IFS='|' read -r wdir cfiles csvc old_img_id cproj <<< "$meta"
+            local wdir cfiles csvc old_img_id cproj cenvfiles
+            IFS='|' read -r wdir cfiles csvc old_img_id cproj cenvfiles <<< "$meta"
             local attempt st_line=""
             for attempt in 1 2 3; do
                 sleep 1
@@ -1042,8 +1132,8 @@ update_linux_vulnerable_containers() {
 
         case "$method" in
             docker-compose)
-                local wdir cfiles csvc old_img_id cproj
-                IFS='|' read -r wdir cfiles csvc old_img_id cproj <<< "$meta"
+                local wdir cfiles csvc old_img_id cproj cenvfiles
+                IFS='|' read -r wdir cfiles csvc old_img_id cproj cenvfiles <<< "$meta"
                 local comp_cmd=()
                 if [[ "$has_compose_v2" -eq 1 ]]; then
                     comp_cmd=( docker compose )
@@ -1058,8 +1148,21 @@ update_linux_vulnerable_containers() {
                 if [[ -n "${cproj:-}" ]]; then
                     base_args+=( -p "$cproj" )
                 fi
+                if [[ -n "${cenvfiles:-}" ]]; then
+                    local old_ifs="$IFS"
+                    IFS=','
+                    local cef
+                    for cef in $cenvfiles; do
+                        [[ -z "$cef" ]] && continue
+                        if [[ -r "$cef" ]] || { ! is_root && has_sudo && run_privileged_noninteractive test -r "$cef" 2>/dev/null; }; then
+                            base_args+=( --env-file "$cef" )
+                        fi
+                    done
+                    IFS="$old_ifs"
+                fi
                 if [[ -n "$cfiles" ]]; then
-                    local IFS=','
+                    local old_ifs="$IFS"
+                    IFS=','
                     local cf
                     for cf in $cfiles; do
                         [[ -z "$cf" ]] && continue
@@ -1067,7 +1170,7 @@ update_linux_vulnerable_containers() {
                             base_args+=( -f "$cf" )
                         fi
                     done
-                    unset IFS
+                    IFS="$old_ifs"
                 fi
 
                 if [[ "$what_if" -eq 1 ]]; then
@@ -1088,15 +1191,45 @@ update_linux_vulnerable_containers() {
 
                 printf '  %b[*] Docker Compose güncelleniyor: %s (%s)...%b\n' "$C_CYAN" "$csvc" "$wdir" "$C_RESET"
                 local pull_err="${SK_WORKDIR}/ctr_pull.err"
+                local pull_out="${SK_WORKDIR}/ctr_pull.out"
                 local up_err="${SK_WORKDIR}/ctr_up.err"
                 local dpull_err="${SK_WORKDIR}/ctr_dpull.err"
-                : > "$pull_err"; : > "$up_err"; : > "$dpull_err"
+                local runtime_env="${SK_WORKDIR}/compose_runtime.env"
+                : > "$pull_err"; : > "$pull_out"; : > "$up_err"; : > "$dpull_err"
+                rm -f "$runtime_env" 2>/dev/null || true
 
+                local env_override_args=()
                 local pull_rc=0 up_rc=0 pull_method="compose-pull"
                 if [[ -x "$wdir" && -r "$wdir" ]]; then
-                    ( cd "$wdir" && ctr_run_cli_err 120 "$pull_err" "${comp_cmd[@]}" "${base_args[@]+"${base_args[@]}"}" pull "$csvc" >/dev/null ) || pull_rc=$?
+                    ( cd "$wdir" && ctr_run_cli_err 120 "$pull_err" "${comp_cmd[@]}" "${base_args[@]+"${base_args[@]}"}" pull "$csvc" >"$pull_out" ) || pull_rc=$?
                 else
-                    ctr_run_cli_err 120 "$pull_err" "${comp_cmd[@]}" "${base_args[@]+"${base_args[@]}"}" pull "$csvc" >/dev/null || pull_rc=$?
+                    ctr_run_cli_err 120 "$pull_err" "${comp_cmd[@]}" "${base_args[@]+"${base_args[@]}"}" pull "$csvc" >"$pull_out" || pull_rc=$?
+                fi
+
+                # Zorunlu ortam değişkeni eksikse (ör. RELAY_SECRET), çalışan proje konteynerlerinden geçici env-file üretip tekrar dene
+                if [[ "$pull_rc" -ne 0 ]] && grep -qiE 'error while interpolating|required variable|is missing a value|is not set' "$pull_err" 2>/dev/null; then
+                    if build_compose_runtime_env_file "$wdir" "${cproj:-}" "${cenvfiles:-}" "$runtime_env" "$has_compose_v2"; then
+                        env_override_args=( --env-file "$runtime_env" )
+                        pull_rc=0
+                        if [[ -x "$wdir" && -r "$wdir" ]]; then
+                            ( cd "$wdir" && ctr_run_cli_err 120 "$pull_err" "${comp_cmd[@]}" "${env_override_args[@]}" "${base_args[@]+"${base_args[@]}"}" pull "$csvc" >"$pull_out" ) || pull_rc=$?
+                        else
+                            ctr_run_cli_err 120 "$pull_err" "${comp_cmd[@]}" "${env_override_args[@]}" "${base_args[@]+"${base_args[@]}"}" pull "$csvc" >"$pull_out" || pull_rc=$?
+                        fi
+                    fi
+                fi
+
+                # Compose pull "No image to be pulled / Skipped" dediyse (yerel build servisi) build --pull uygula
+                if [[ "$pull_rc" -eq 0 ]] && grep -qiE 'no image to be pulled|skipped.*build|skipped - no image' "$pull_out" "$pull_err" 2>/dev/null; then
+                    local b0_rc=0
+                    if [[ -x "$wdir" && -r "$wdir" ]]; then
+                        ( cd "$wdir" && ctr_run_cli_err 180 "$dpull_err" "${comp_cmd[@]}" "${env_override_args[@]+"${env_override_args[@]}"}" "${base_args[@]+"${base_args[@]}"}" build --pull "$csvc" >/dev/null ) || b0_rc=$?
+                    else
+                        ctr_run_cli_err 180 "$dpull_err" "${comp_cmd[@]}" "${env_override_args[@]+"${env_override_args[@]}"}" "${base_args[@]+"${base_args[@]}"}" build --pull "$csvc" >/dev/null || b0_rc=$?
+                    fi
+                    if [[ "$b0_rc" -eq 0 ]]; then
+                        pull_method="compose-build"
+                    fi
                 fi
 
                 # Compose pull başarısızsa: yerel build servisi veya doğrudan docker pull yedeğini dene
@@ -1104,9 +1237,9 @@ update_linux_vulnerable_containers() {
                     if grep -qiE 'build|does not have an image|pull access denied|manifest unknown|repository does not exist' "$pull_err" 2>/dev/null; then
                         local b_rc=0
                         if [[ -x "$wdir" && -r "$wdir" ]]; then
-                            ( cd "$wdir" && ctr_run_cli_err 180 "$dpull_err" "${comp_cmd[@]}" "${base_args[@]+"${base_args[@]}"}" build --pull "$csvc" >/dev/null ) || b_rc=$?
+                            ( cd "$wdir" && ctr_run_cli_err 180 "$dpull_err" "${comp_cmd[@]}" "${env_override_args[@]+"${env_override_args[@]}"}" "${base_args[@]+"${base_args[@]}"}" build --pull "$csvc" >/dev/null ) || b_rc=$?
                         else
-                            ctr_run_cli_err 180 "$dpull_err" "${comp_cmd[@]}" "${base_args[@]+"${base_args[@]}"}" build --pull "$csvc" >/dev/null || b_rc=$?
+                            ctr_run_cli_err 180 "$dpull_err" "${comp_cmd[@]}" "${env_override_args[@]+"${env_override_args[@]}"}" "${base_args[@]+"${base_args[@]}"}" build --pull "$csvc" >/dev/null || b_rc=$?
                         fi
                         if [[ "$b_rc" -eq 0 ]]; then
                             pull_rc=0
@@ -1114,7 +1247,8 @@ update_linux_vulnerable_containers() {
                         fi
                     fi
 
-                    if [[ "$pull_rc" -ne 0 && -n "$cimg" ]]; then
+                    # Ham hex imaj ID'si (ör. 5789aa194f75) değilse doğrudan docker pull yedeğini dene
+                    if [[ "$pull_rc" -ne 0 && -n "$cimg" && ! "$cimg" =~ ^[0-9a-f]{12,64}$ && "$cimg" != sha256:* ]]; then
                         local dp_rc=0
                         ctr_run_cli_err 120 "$dpull_err" docker pull "$cimg" >/dev/null || dp_rc=$?
                         if [[ "$dp_rc" -eq 0 ]]; then
@@ -1126,11 +1260,26 @@ update_linux_vulnerable_containers() {
 
                 if [[ "$pull_rc" -eq 0 ]]; then
                     if [[ -x "$wdir" && -r "$wdir" ]]; then
-                        ( cd "$wdir" && ctr_run_cli_err 90 "$up_err" "${comp_cmd[@]}" "${base_args[@]+"${base_args[@]}"}" up -d --no-deps "$csvc" >/dev/null ) || up_rc=$?
+                        ( cd "$wdir" && ctr_run_cli_err 90 "$up_err" "${comp_cmd[@]}" "${env_override_args[@]+"${env_override_args[@]}"}" "${base_args[@]+"${base_args[@]}"}" up -d --no-deps "$csvc" >/dev/null ) || up_rc=$?
                     else
-                        ctr_run_cli_err 90 "$up_err" "${comp_cmd[@]}" "${base_args[@]+"${base_args[@]}"}" up -d --no-deps "$csvc" >/dev/null || up_rc=$?
+                        ctr_run_cli_err 90 "$up_err" "${comp_cmd[@]}" "${env_override_args[@]+"${env_override_args[@]}"}" "${base_args[@]+"${base_args[@]}"}" up -d --no-deps "$csvc" >/dev/null || up_rc=$?
+                    fi
+
+                    # up -d aşamasında interpolasyon hatası çıktıysa ve henüz runtime_env kullanılmadıysa onunla tekrar dene
+                    if [[ "$up_rc" -ne 0 && ${#env_override_args[@]} -eq 0 ]] && grep -qiE 'error while interpolating|required variable|is missing a value|is not set' "$up_err" 2>/dev/null; then
+                        if build_compose_runtime_env_file "$wdir" "${cproj:-}" "${cenvfiles:-}" "$runtime_env" "$has_compose_v2"; then
+                            env_override_args=( --env-file "$runtime_env" )
+                            up_rc=0
+                            if [[ -x "$wdir" && -r "$wdir" ]]; then
+                                ( cd "$wdir" && ctr_run_cli_err 90 "$up_err" "${comp_cmd[@]}" "${env_override_args[@]}" "${base_args[@]+"${base_args[@]}"}" up -d --no-deps "$csvc" >/dev/null ) || up_rc=$?
+                            else
+                                ctr_run_cli_err 90 "$up_err" "${comp_cmd[@]}" "${env_override_args[@]}" "${base_args[@]+"${base_args[@]}"}" up -d --no-deps "$csvc" >/dev/null || up_rc=$?
+                            fi
+                        fi
                     fi
                 fi
+
+                rm -f "$runtime_env" 2>/dev/null || true
 
                 if [[ "$pull_rc" -eq 0 && "$up_rc" -eq 0 ]]; then
                     local v_res v_ok v_msg
@@ -1142,8 +1291,15 @@ update_linux_vulnerable_containers() {
                         printf '%s\t%s\t%s\tHata (Çalışmıyor)\tCompose up sonrası konteyner aktif değil\t%s\n' "$rt" "$cname" "$m_lbl" "$v_msg" >> "$res_file"
                         CTR_UPD_FAIL_COUNT=$(( CTR_UPD_FAIL_COUNT + 1 ))
                     else
-                        local new_img_id=""
-                        new_img_id="$(ctr_run_cli 8 docker image inspect --format '{{.Id}}' "$cimg" || true)"
+                        # Yeni çalışan konteynerin gerçek imaj ID'sini kontrol et (etiketsiz hex ID'lerde de doğru çalışır)
+                        local new_cid="" new_img_id=""
+                        new_cid="$(ctr_run_cli 8 docker ps -q --filter "label=com.docker.compose.project.working_dir=${wdir}" --filter "label=com.docker.compose.service=${csvc}" --filter "status=running" | head -n 1 || true)"
+                        if [[ -n "$new_cid" ]]; then
+                            new_img_id="$(ctr_run_cli 8 docker inspect --format '{{.Image}}' "$new_cid" || true)"
+                        fi
+                        if [[ -z "$new_img_id" ]]; then
+                            new_img_id="$(ctr_run_cli 8 docker image inspect --format '{{.Id}}' "$cimg" || true)"
+                        fi
                         if [[ "$pull_method" == "compose-build" ]] || [[ -n "$new_img_id" && -n "$old_img_id" && "$new_img_id" != "$old_img_id" ]]; then
                             if [[ -n "${SK_CACHE_DIR:-}" ]]; then
                                 local safe_img_k
