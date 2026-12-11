@@ -60,6 +60,29 @@ run_privileged() {
     fi
 }
 
+# Yönlendirilmiş komutlardan önce sudo yetki oturumunu etkileşimli olarak tazeler
+ensure_privileged_session() {
+    if is_root; then
+        return 0
+    elif has_sudo; then
+        sudo -v
+        return $?
+    else
+        return 126
+    fi
+}
+
+# Asla şifre bekleyip kilitlenmeyen yetkili komut çalıştırıcı (root veya sudo -n)
+run_privileged_noninteractive() {
+    if is_root; then
+        "$@"
+    elif has_sudo; then
+        sudo -n "$@"
+    else
+        return 126
+    fi
+}
+
 # Şifre istemeden sessiz modda yetkili komut çalıştırır (root veya şifresiz sudo)
 run_privileged_silent() {
     if is_root; then

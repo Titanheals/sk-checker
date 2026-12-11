@@ -99,57 +99,57 @@ exec_distro_repo_command() {
                 -o Dpkg::Options::=--force-confold
             )
             [[ "$dl_only" -eq 1 ]] && apt_opts+=( --download-only )
-            run_privileged "${apt_opts[@]}" "${pkgs[@]}" >/dev/null 2>"$err_log" || rc=$?
+            run_privileged_noninteractive "${apt_opts[@]}" "${pkgs[@]}" </dev/null >/dev/null 2>"$err_log" || rc=$?
             ;;
         dnf)
             local dnf_opts=( env LC_ALL=C dnf upgrade -y )
             [[ "$dl_only" -eq 1 ]] && dnf_opts+=( --downloadonly )
-            run_privileged "${dnf_opts[@]}" "${pkgs[@]}" >/dev/null 2>"$err_log" || rc=$?
+            run_privileged_noninteractive "${dnf_opts[@]}" "${pkgs[@]}" </dev/null >/dev/null 2>"$err_log" || rc=$?
             ;;
         yum)
             local yum_opts=( env LC_ALL=C yum update -y )
             [[ "$dl_only" -eq 1 ]] && yum_opts+=( --downloadonly )
-            run_privileged "${yum_opts[@]}" "${pkgs[@]}" >/dev/null 2>"$err_log" || rc=$?
+            run_privileged_noninteractive "${yum_opts[@]}" "${pkgs[@]}" </dev/null >/dev/null 2>"$err_log" || rc=$?
             ;;
         zypper)
             local zyp_opts=( env LC_ALL=C zypper --non-interactive update )
             [[ "$dl_only" -eq 1 ]] && zyp_opts+=( --download-only )
-            run_privileged "${zyp_opts[@]}" "${pkgs[@]}" >/dev/null 2>"$err_log" || rc=$?
+            run_privileged_noninteractive "${zyp_opts[@]}" "${pkgs[@]}" </dev/null >/dev/null 2>"$err_log" || rc=$?
             ;;
         pacman)
             if [[ "$dl_only" -eq 1 ]]; then
-                run_privileged env LC_ALL=C pacman -Sw --noconfirm "${pkgs[@]}" >/dev/null 2>"$err_log" || rc=$?
+                run_privileged_noninteractive env LC_ALL=C pacman -Sw --noconfirm "${pkgs[@]}" </dev/null >/dev/null 2>"$err_log" || rc=$?
             else
-                run_privileged env LC_ALL=C pacman -S --noconfirm "${pkgs[@]}" >/dev/null 2>"$err_log" || rc=$?
+                run_privileged_noninteractive env LC_ALL=C pacman -S --noconfirm "${pkgs[@]}" </dev/null >/dev/null 2>"$err_log" || rc=$?
             fi
             ;;
         apk)
             if [[ "$dl_only" -eq 1 ]]; then
                 mkdir -p "$SK_DOWNLOAD_DIR" 2>/dev/null || true
-                ( cd "$SK_DOWNLOAD_DIR" && run_privileged env LC_ALL=C apk fetch "${pkgs[@]}" >/dev/null 2>"$err_log" ) || rc=$?
+                ( cd "$SK_DOWNLOAD_DIR" && run_privileged_noninteractive env LC_ALL=C apk fetch "${pkgs[@]}" </dev/null >/dev/null 2>"$err_log" ) || rc=$?
             else
-                run_privileged env LC_ALL=C apk upgrade "${pkgs[@]}" >/dev/null 2>"$err_log" || rc=$?
+                run_privileged_noninteractive env LC_ALL=C apk upgrade "${pkgs[@]}" </dev/null >/dev/null 2>"$err_log" || rc=$?
             fi
             ;;
         xbps)
             if [[ "$dl_only" -eq 1 ]]; then
-                run_privileged env LC_ALL=C xbps-install -D -y -u "${pkgs[@]}" >/dev/null 2>"$err_log" || rc=$?
+                run_privileged_noninteractive env LC_ALL=C xbps-install -D -y -u "${pkgs[@]}" </dev/null >/dev/null 2>"$err_log" || rc=$?
             else
-                run_privileged env LC_ALL=C xbps-install -y -u "${pkgs[@]}" >/dev/null 2>"$err_log" || rc=$?
+                run_privileged_noninteractive env LC_ALL=C xbps-install -y -u "${pkgs[@]}" </dev/null >/dev/null 2>"$err_log" || rc=$?
             fi
             ;;
         portage)
             if [[ "$dl_only" -eq 1 ]]; then
-                run_privileged env LC_ALL=C emerge --fetchonly -u1 "${pkgs[@]}" >/dev/null 2>"$err_log" || rc=$?
+                run_privileged_noninteractive env LC_ALL=C emerge --fetchonly -u1 "${pkgs[@]}" </dev/null >/dev/null 2>"$err_log" || rc=$?
             else
-                run_privileged env LC_ALL=C emerge -u1 "${pkgs[@]}" >/dev/null 2>"$err_log" || rc=$?
+                run_privileged_noninteractive env LC_ALL=C emerge -u1 "${pkgs[@]}" </dev/null >/dev/null 2>"$err_log" || rc=$?
             fi
             ;;
         rpm-ostree)
             if [[ "$dl_only" -eq 1 ]]; then
-                run_privileged env LC_ALL=C rpm-ostree upgrade --check >/dev/null 2>"$err_log" || rc=$?
+                run_privileged_noninteractive env LC_ALL=C rpm-ostree upgrade --check </dev/null >/dev/null 2>"$err_log" || rc=$?
             else
-                run_privileged env LC_ALL=C rpm-ostree upgrade >/dev/null 2>"$err_log" || rc=$?
+                run_privileged_noninteractive env LC_ALL=C rpm-ostree upgrade </dev/null >/dev/null 2>"$err_log" || rc=$?
             fi
             ;;
         *)
@@ -214,7 +214,7 @@ install_linux_repo_updates() {
         return 0
     fi
 
-    # 2. Yetki kontrolü
+    # 2. Yetki kontrolü ve sudo oturum tazeleme (yönlendirilmiş çıktıda şifre bekleme kilitlenmesini önler)
     if ! is_root && ! has_sudo; then
         printf '\n  %b[HATA] Distro reposundan paket kurmak için root veya sudo yetkisi gereklidir!%b\n' "$C_RED" "$C_RESET"
         local p
@@ -226,6 +226,7 @@ install_linux_repo_updates() {
         done
         return 1
     fi
+    ensure_privileged_session || true
 
     # 3. Önce toplu (batch) distro repo güncellemesi dene
     printf '\n  %b[*] Distro reposundan güncellemeler çekiliyor (%d paket, %s)...%b\n' "$C_CYAN" "${#pkg_names[@]}" "$pm" "$C_RESET"
@@ -310,7 +311,7 @@ install_linux_repo_updates() {
 # Güncelleme Sonrası Etkilenen Aktif Servisleri Yeniden Başlatma (Reboot Yok)
 # ==============================================================================
 
-# Sistem kararlılığını, aktif oturumu veya ağ bağlantısını bozabilecek kritik servisleri korur
+# Sistem kararlılığını, aktif oturumu, depolamayı veya ağ bağlantısını bozabilecek/kilitleyebilecek kritik servisleri korur
 is_protected_system_service() {
     local svc_lower
     svc_lower="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')"
@@ -318,11 +319,13 @@ is_protected_system_service() {
 
     case "$svc_lower" in
         dbus|dbus-broker|dbus-daemon|\
-        systemd-journald|systemd-logind|systemd-udevd|systemd-machined|systemd-initctl|systemd-fsck*|systemd-remount-fs|\
+        systemd-*|\
         user@*|session-*|getty@*|serial-getty@*|console-getty*|container-getty@*|\
         gdm|gdm3|sddm|lightdm|lxdm|xdm|ly|display-manager|slim|\
         polkit|polkitd|plymouth*|emergency|rescue|kmod-static-nodes|\
-        networking|network|networkmanager|systemd-networkd|wicked*|netplan*|wpa_supplicant*|dhcpcd*|dhclient*)
+        networking|network|networkmanager|wicked*|netplan*|wpa_supplicant*|dhcpcd*|dhclient*|\
+        unattended-upgrades|apt-daily*|packagekit|dpkg*|dnf-makecache*|yum-cron*|\
+        multipathd|iscsid|open-iscsi|lvm2-*|dm-event)
             return 0
             ;;
         *)
@@ -365,24 +368,27 @@ format_service_restart_command() {
     esac
 }
 
-# Servisin şu anda gerçekten aktif/çalışıyor olup olmadığını doğrular
+# Servisin şu anda gerçekten aktif/çalışıyor olup olmadığını doğrular (asla stdin beklemez)
 is_service_currently_active() {
     local svc="$1"
+    local t_prefix=()
+    has_cmd timeout && t_prefix=( timeout 8 )
+
     case "$SYS_INIT_SYSTEM" in
         systemd)
-            has_cmd systemctl && systemctl is-active --quiet "$svc" 2>/dev/null
+            has_cmd systemctl && "${t_prefix[@]+"${t_prefix[@]}"}" systemctl is-active --quiet "$svc" </dev/null 2>/dev/null
             ;;
         openrc)
-            has_cmd rc-service && rc-service "$svc" status >/dev/null 2>&1
+            has_cmd rc-service && "${t_prefix[@]+"${t_prefix[@]}"}" rc-service "$svc" status </dev/null >/dev/null 2>&1
             ;;
         runit)
-            has_cmd sv && [[ -d "/var/service/${svc}" ]] && sv status "/var/service/${svc}" 2>/dev/null | grep -q '^run:'
+            has_cmd sv && [[ -d "/var/service/${svc}" ]] && "${t_prefix[@]+"${t_prefix[@]}"}" sv status "/var/service/${svc}" </dev/null 2>/dev/null | grep -q '^run:'
             ;;
         sysvinit)
             if has_cmd service; then
-                service "$svc" status >/dev/null 2>&1
+                "${t_prefix[@]+"${t_prefix[@]}"}" service "$svc" status </dev/null >/dev/null 2>&1
             elif [[ -x "/etc/init.d/${svc}" ]]; then
-                "/etc/init.d/${svc}" status >/dev/null 2>&1
+                "${t_prefix[@]+"${t_prefix[@]}"}" "/etc/init.d/${svc}" status </dev/null >/dev/null 2>&1
             else
                 return 1
             fi
@@ -393,27 +399,29 @@ is_service_currently_active() {
     esac
 }
 
-# Tek bir servisi aktif init sistemi üzerinden yeniden başlatır
+# Tek bir servisi aktif init sistemi üzerinden zaman aşımı korumasıyla (30 sn) yeniden başlatır
 restart_single_service() {
     local svc="$1"
     local err_log="$2"
     local rc=0
+    local t_prefix=()
+    has_cmd timeout && t_prefix=( timeout 30 )
 
     case "$SYS_INIT_SYSTEM" in
         systemd)
-            run_privileged systemctl restart "$svc" >/dev/null 2>"$err_log" || rc=$?
+            run_privileged_noninteractive "${t_prefix[@]+"${t_prefix[@]}"}" systemctl --no-ask-password restart "$svc" </dev/null >/dev/null 2>"$err_log" || rc=$?
             ;;
         openrc)
-            run_privileged rc-service "$svc" restart >/dev/null 2>"$err_log" || rc=$?
+            run_privileged_noninteractive "${t_prefix[@]+"${t_prefix[@]}"}" rc-service "$svc" restart </dev/null >/dev/null 2>"$err_log" || rc=$?
             ;;
         runit)
-            run_privileged sv restart "/var/service/${svc}" >/dev/null 2>"$err_log" || rc=$?
+            run_privileged_noninteractive "${t_prefix[@]+"${t_prefix[@]}"}" sv restart "/var/service/${svc}" </dev/null >/dev/null 2>"$err_log" || rc=$?
             ;;
         sysvinit)
             if has_cmd service; then
-                run_privileged service "$svc" restart >/dev/null 2>"$err_log" || rc=$?
+                run_privileged_noninteractive "${t_prefix[@]+"${t_prefix[@]}"}" service "$svc" restart </dev/null >/dev/null 2>"$err_log" || rc=$?
             elif [[ -x "/etc/init.d/${svc}" ]]; then
-                run_privileged "/etc/init.d/${svc}" restart >/dev/null 2>"$err_log" || rc=$?
+                run_privileged_noninteractive "${t_prefix[@]+"${t_prefix[@]}"}" "/etc/init.d/${svc}" restart </dev/null >/dev/null 2>"$err_log" || rc=$?
             else
                 printf 'Init betiği bulunamadı: %s\n' "$svc" > "$err_log"
                 rc=127
@@ -505,23 +513,25 @@ collect_pkg_file_services() {
 collect_deleted_lib_services() {
     local out_file="$1"
     : > "$out_file"
+    local t_prefix=()
+    has_cmd timeout && t_prefix=( timeout 25 )
 
     if has_cmd needrestart; then
-        run_privileged env LC_ALL=C needrestart -b -r l 2>/dev/null \
+        run_privileged_noninteractive "${t_prefix[@]+"${t_prefix[@]}"}" env LC_ALL=C DEBIAN_FRONTEND=noninteractive needrestart -b -r l </dev/null 2>/dev/null \
             | awk '/^NEEDRESTART-SVC:[[:space:]]*/ { sub(/^NEEDRESTART-SVC:[[:space:]]*/, ""); if ($0 != "") printf "%s\tGüncellenen kütüphane (needrestart)\n", $0 }' \
             >> "$out_file" || true
         return 0
     fi
 
     if has_cmd needs-restarting; then
-        run_privileged env LC_ALL=C needs-restarting -s 2>/dev/null \
+        run_privileged_noninteractive "${t_prefix[@]+"${t_prefix[@]}"}" env LC_ALL=C needs-restarting -s </dev/null 2>/dev/null \
             | awk 'NF > 0 { printf "%s\tGüncellenen kütüphane (needs-restarting)\n", $1 }' \
             >> "$out_file" || true
         return 0
     fi
 
     if [[ "$SYS_PKG_MANAGER" == "zypper" ]] && has_cmd zypper; then
-        run_privileged env LC_ALL=C zypper --non-interactive ps -sss 2>/dev/null \
+        run_privileged_noninteractive "${t_prefix[@]+"${t_prefix[@]}"}" env LC_ALL=C zypper --non-interactive ps -sss </dev/null 2>/dev/null \
             | awk 'NF > 0 { printf "%s\tGüncellenen kütüphane (zypper ps)\n", $1 }' \
             >> "$out_file" || true
         return 0
@@ -534,7 +544,7 @@ collect_deleted_lib_services() {
         : > "$run_units"
         : > "$run_pids"
 
-        LC_ALL=C systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null \
+        "${t_prefix[@]+"${t_prefix[@]}"}" env LC_ALL=C systemctl list-units --type=service --state=running --no-pager --no-legend </dev/null 2>/dev/null \
             | awk '{ u=$1; sub(/^[^a-zA-Z0-9@_.-]+/, "", u); if (u ~ /\.service$/) print u }' \
             | sort -u > "$run_units" || true
 
@@ -547,7 +557,7 @@ collect_deleted_lib_services() {
         fi
 
         if [[ -s "$run_pids" ]]; then
-            run_privileged awk -F'\t' '
+            run_privileged_noninteractive "${t_prefix[@]+"${t_prefix[@]}"}" awk -F'\t' '
             {
                 unit = $1; pid = $2
                 if (pid == "" || pid == "0") next
@@ -561,7 +571,7 @@ collect_deleted_lib_services() {
                 }
                 close(maps)
                 if (found) printf "%s\tGüncellenen kütüphane/ikili (proc/maps)\n", unit
-            }' "$run_pids" 2>/dev/null >> "$out_file" || true
+            }' "$run_pids" </dev/null 2>/dev/null >> "$out_file" || true
         fi
     fi
 }
@@ -589,11 +599,18 @@ restart_affected_services() {
         return 0
     fi
 
+    # Uzun süren paket kurulumu sonrası sudo oturumu zaman aşımına uğradıysa görünür biçimde tazele
+    if [[ "$what_if" -eq 0 ]]; then
+        ensure_privileged_session || true
+    fi
+
     # systemd birim dosyaları güncellendiyse daemon-reload (ve systemd paketiyse daemon-reexec) uygula
     if [[ "$what_if" -eq 0 && "$SYS_INIT_SYSTEM" == "systemd" ]] && has_cmd systemctl; then
-        run_privileged systemctl daemon-reload 2>/dev/null || true
+        local t_sd=()
+        has_cmd timeout && t_sd=( timeout 20 )
+        run_privileged_noninteractive "${t_sd[@]+"${t_sd[@]}"}" systemctl --no-ask-password daemon-reload </dev/null 2>/dev/null || true
         if grep -Eq '^(systemd|systemd-sysv)$' "$installed_file" 2>/dev/null; then
-            if run_privileged systemctl daemon-reexec 2>/dev/null; then
+            if run_privileged_noninteractive "${t_sd[@]+"${t_sd[@]}"}" systemctl --no-ask-password daemon-reexec </dev/null 2>/dev/null; then
                 SVC_DAEMON_REEXEC=1
             fi
         fi
@@ -697,6 +714,7 @@ restart_affected_services() {
             continue
         fi
 
+        printf '      %b[*] Yeniden başlatılıyor: %s...%b\n' "$C_GRAY" "$svc" "$C_RESET"
         local svc_err="${SK_WORKDIR}/svc_restart.err"
         : > "$svc_err"
         local r_rc=0
@@ -708,9 +726,13 @@ restart_affected_services() {
                 "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" "$(sanitize_tsv_field "$cmd_str")" >> "$out_file"
             SVC_RESTART_OK_COUNT=$(( SVC_RESTART_OK_COUNT + 1 ))
         else
-            local err_msg
-            err_msg="$(tail -n 1 "$svc_err" 2>/dev/null || echo "Çıkış kodu: ${r_rc}")"
-            err_msg="$(sanitize_tsv_field "${err_msg:-Çıkış kodu: ${r_rc}}")"
+            local err_msg=""
+            if [[ "$r_rc" -eq 124 ]]; then
+                err_msg="Zaman aşımı (30 sn)"
+            else
+                err_msg="$(tail -n 1 "$svc_err" 2>/dev/null || echo "Çıkış kodu: ${r_rc}")"
+                err_msg="$(sanitize_tsv_field "${err_msg:-Çıkış kodu: ${r_rc}}")"
+            fi
             printf '      %b[HATA] %s yeniden başlatılamadı (%s)%b\n' "$C_RED" "$svc" "$err_msg" "$C_RESET"
             printf '%s\tHata\t%s\t%s\n' \
                 "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" "$err_msg" >> "$out_file"

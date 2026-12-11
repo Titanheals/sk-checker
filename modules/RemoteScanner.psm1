@@ -79,7 +79,7 @@ function Read-RemoteTargetsPrompt {
         Write-Host '  Hedef IP adresleri: ' -NoNewline -ForegroundColor Yellow
         $rawInput = Read-Host
 
-        if ([string]::IsNullOrWhiteSpace($rawInput)) {
+        if ([string]::IsNullOrWhiteSpace($rawInput) -or ($rawInput.Trim().ToLowerInvariant() -in @('0', 'exit', 'quit', 'q', 'iptal'))) {
             Write-Host ''
             Write-Host '  [BİLGİ] Uzak tarama iptal edildi.' -ForegroundColor Yellow
             Write-Host ''
@@ -117,20 +117,27 @@ function Read-RemoteCredentialPrompt {
     while ([string]::IsNullOrWhiteSpace($username)) {
         Write-Host '  Kullanıcı Adı : ' -NoNewline -ForegroundColor Cyan
         $inUser = Read-Host
-        if ($null -eq $inUser) { return $null }
+        if ($null -eq $inUser) {
+            Write-Host ''
+            return $null
+        }
         $username = $inUser.Trim()
+        if ($username.ToLowerInvariant() -in @('0', 'exit', 'quit', 'q', 'iptal')) {
+            Write-Host ''
+            return $null
+        }
         if ([string]::IsNullOrWhiteSpace($username)) {
-            Write-Host '  [HATA] Kullanıcı adı boş bırakılamaz.' -ForegroundColor Red
+            Write-Host '  [HATA] Kullanıcı adı boş bırakılamaz (iptal için exit veya 0 yazın).' -ForegroundColor Red
         }
     }
 
     Write-Host '  Şifre         : ' -NoNewline -ForegroundColor Cyan
     $securePass = Read-Host -AsSecureString
+    Write-Host ''
     if ($null -eq $securePass) {
         return $null
     }
 
-    Write-Host ''
     return (New-Object System.Management.Automation.PSCredential($username, $securePass))
 }
 

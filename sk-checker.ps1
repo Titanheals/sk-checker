@@ -259,6 +259,7 @@ if ($runRemoteMode) {
         $remoteCred = Read-RemoteCredentialPrompt
         if ($null -eq $remoteCred) {
             Write-Host '  [BİLGİ] Kimlik bilgisi girilmedi; işlem iptal edildi.' -ForegroundColor Yellow
+            Write-Host ''
             exit 0
         }
     }
