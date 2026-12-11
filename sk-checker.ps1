@@ -228,38 +228,15 @@ if ($isInteractiveOutput) {
 # UZAK BİLGİSAYAR TARAMA MODU (REMOTE / ÇOKLU IP - WinRM)
 # ==============================================================================
 if ($runRemoteMode) {
-    $resolvedTargets = @()
-    if ($Targets -and $Targets.Count -gt 0) {
-        $parsedTargets = ConvertTo-RemoteTargetList -RawTargets $Targets
-        if ($parsedTargets.InvalidTargets.Count -gt 0 -and $isInteractiveOutput) {
-            Write-Host ("  [UYARI] Geçersiz hedefler atlandı: {0}" -f ($parsedTargets.InvalidTargets -join ', ')) -ForegroundColor Red
-        }
-        $resolvedTargets = @($parsedTargets.ValidTargets)
-        if ($resolvedTargets.Count -gt 0 -and $isInteractiveOutput) {
-            Write-Host ("  [OK] {0} uzak hedef belirlendi: {1}" -f $resolvedTargets.Count, ($resolvedTargets -join ', ')) -ForegroundColor Green
-            Write-Host ''
-        }
-    }
-
+    $resolvedTargets = @(Resolve-RemoteTargetInput -Targets $Targets -InteractiveOutput $isInteractiveOutput)
     if ($resolvedTargets.Count -eq 0) {
-        if (-not $isInteractiveOutput) {
-            throw 'Uzak modda en az bir hedef IP/makine adı belirtilmelidir (-Targets "192.168.1.10,192.168.1.11").'
-        }
-        $resolvedTargets = @(Read-RemoteTargetsPrompt)
-        if ($resolvedTargets.Count -eq 0) {
-            exit 0
-        }
+        exit 0
     }
 
     $remoteCred = $Credential
     if ($null -eq $remoteCred) {
-        if (-not $isInteractiveOutput) {
-            throw 'Uzak modda -Json veya -Raw ile çalışırken -Credential parametresi verilmelidir.'
-        }
-        $remoteCred = Read-RemoteCredentialPrompt
+        $remoteCred = Read-RemoteCredentialPrompt -InteractiveOutput $isInteractiveOutput
         if ($null -eq $remoteCred) {
-            Write-Host '  [BİLGİ] Kimlik bilgisi girilmedi; işlem iptal edildi.' -ForegroundColor Yellow
-            Write-Host ''
             exit 0
         }
     }

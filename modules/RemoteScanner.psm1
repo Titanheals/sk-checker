@@ -101,6 +101,44 @@ function Read-RemoteTargetsPrompt {
     }
 }
 
+function Resolve-RemoteTargetInput {
+    <#
+    .SYNOPSIS
+        Komut satırından veya etkileşimli istemden uzak sunucu hedef listesini çözümler.
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param(
+        [Parameter()]
+        [string[]]$Targets,
+
+        [Parameter()]
+        [bool]$InteractiveOutput = $true
+    )
+
+    $resolvedTargets = @()
+    if ($Targets -and $Targets.Count -gt 0) {
+        $parsedTargets = ConvertTo-RemoteTargetList -RawTargets $Targets
+        if ($parsedTargets.InvalidTargets.Count -gt 0 -and $InteractiveOutput) {
+            Write-Host ("  [UYARI] Geçersiz hedefler atlandı: {0}" -f ($parsedTargets.InvalidTargets -join ', ')) -ForegroundColor Red
+        }
+        $resolvedTargets = @($parsedTargets.ValidTargets)
+        if ($resolvedTargets.Count -gt 0 -and $InteractiveOutput) {
+            Write-Host ("  [OK] {0} uzak hedef belirlendi: {1}" -f $resolvedTargets.Count, ($resolvedTargets -join ', ')) -ForegroundColor Green
+            Write-Host ''
+        }
+    }
+
+    if ($resolvedTargets.Count -eq 0) {
+        if (-not $InteractiveOutput) {
+            throw 'Uzak modda en az bir hedef IP/makine adı belirtilmelidir (-Targets "192.168.1.10,192.168.1.11").'
+        }
+        $resolvedTargets = @(Read-RemoteTargetsPrompt)
+    }
+
+    return ,@($resolvedTargets)
+}
+
 function Read-RemoteCredentialPrompt {
     <#
     .SYNOPSIS
@@ -108,7 +146,14 @@ function Read-RemoteCredentialPrompt {
     #>
     [CmdletBinding()]
     [OutputType([PSCredential])]
-    param()
+    param(
+        [Parameter()]
+        [bool]$InteractiveOutput = $true
+    )
+
+    if (-not $InteractiveOutput) {
+        throw 'Uzak modda -Json veya -Raw ile çalışırken -Credential parametresi verilmelidir.'
+    }
 
     Write-Host '  Uzak sunucu(lar) için kimlik bilgilerini girin:' -ForegroundColor Yellow
     Write-Host '  (Yerel hesap için .\Administrator veya Administrator, domain için DOMAIN\Kullanici)' -ForegroundColor DarkGray
@@ -119,10 +164,14 @@ function Read-RemoteCredentialPrompt {
         $inUser = Read-Host
         if ($null -eq $inUser) {
             Write-Host ''
+            Write-Host '  [BİLGİ] Kimlik bilgisi girilmedi; işlem iptal edildi.' -ForegroundColor Yellow
+            Write-Host ''
             return $null
         }
         $username = $inUser.Trim()
         if ($username.ToLowerInvariant() -in @('0', 'exit', 'quit', 'q', 'iptal')) {
+            Write-Host ''
+            Write-Host '  [BİLGİ] Kimlik bilgisi girilmedi; işlem iptal edildi.' -ForegroundColor Yellow
             Write-Host ''
             return $null
         }
@@ -135,6 +184,8 @@ function Read-RemoteCredentialPrompt {
     $securePass = Read-Host -AsSecureString
     Write-Host ''
     if ($null -eq $securePass) {
+        Write-Host '  [BİLGİ] Kimlik bilgisi girilmedi; işlem iptal edildi.' -ForegroundColor Yellow
+        Write-Host ''
         return $null
     }
 
@@ -876,4 +927,4 @@ function Show-RemoteInteractiveMenu {
     }
 }
 
-Export-ModuleMember -Function ConvertTo-RemoteTargetList, Read-RemoteTargetsPrompt, Read-RemoteCredentialPrompt, Confirm-WinRmTrustedHosts, Invoke-RemoteSkCheckerScan, Show-RemoteScanSummary, Show-RemoteHostDetailMenu, Show-RemoteInteractiveMenu
+Export-ModuleMember -Function ConvertTo-RemoteTargetList, Resolve-RemoteTargetInput, Read-RemoteTargetsPrompt, Read-RemoteCredentialPrompt, Confirm-WinRmTrustedHosts, Invoke-RemoteSkCheckerScan, Show-RemoteScanSummary, Show-RemoteHostDetailMenu, Show-RemoteInteractiveMenu
