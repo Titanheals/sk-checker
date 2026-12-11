@@ -196,7 +196,19 @@ PYEOF
 }
 
 # Kullanıcıdan SMTP bilgilerini alır, canlı test e-postasıyla doğrular ve yalnızca doğrulandıysa kaydeder
+# $1 = skip_ask (1 ise doğrudan SMTP giriş ekranına geçer, 0 ise önce "eklemek istiyor musunuz?" sorar)
 prompt_and_verify_smtp() {
+    local skip_ask="${1:-0}"
+
+    local prev_host="" prev_port="587" prev_user="" prev_from="" prev_to=""
+    if load_smtp_config && [[ -n "${SMTP_HOST:-}" ]]; then
+        prev_host="$SMTP_HOST"
+        prev_port="${SMTP_PORT:-587}"
+        prev_user="${SMTP_USER:-}"
+        prev_from="${SMTP_FROM:-}"
+        prev_to="${SMTP_TO:-}"
+    fi
+
     SMTP_ENABLED=0
     SMTP_HOST=""
     SMTP_PORT="587"
@@ -206,27 +218,31 @@ prompt_and_verify_smtp() {
     SMTP_FROM=""
     SMTP_TO=""
 
-    if ! confirm_yes_no "Tarama raporunu e-posta (SMTP) ile göndermek istiyor musunuz?" "SMTP eklenmedi; raporlar betik dizinindeki .log dosyasına yazılmaya devam edecek."; then
-        save_smtp_config || true
-        return 0
+    if [[ "$skip_ask" -eq 0 ]]; then
+        if ! confirm_yes_no "Tarama raporunu e-posta (SMTP) ile göndermek istiyor musunuz?" "SMTP eklenmedi; raporlar betik dizinindeki .log dosyasına yazılmaya devam edecek."; then
+            save_smtp_config || true
+            return 0
+        fi
     fi
 
     while true; do
         printf '  %b--- SMTP E-Posta Ayarları ---%b\n' "$C_CYAN" "$C_RESET"
 
-        printf '  %bSMTP Sunucusu (ör. smtp.gmail.com)       : %b' "$C_YELLOW" "$C_RESET"
-        IFS= read -r SMTP_HOST || return 1
-        SMTP_HOST="$(trim_str "$SMTP_HOST")"
+        printf '  %bSMTP Sunucusu [%s] : %b' "$C_YELLOW" "${prev_host:-ör. smtp.gmail.com}" "$C_RESET"
+        local in_host=""
+        IFS= read -r in_host || return 1
+        in_host="$(trim_str "$in_host")"
+        SMTP_HOST="${in_host:-$prev_host}"
         if [[ -z "$SMTP_HOST" ]]; then
             printf '  %b[HATA] SMTP sunucusu boş bırakılamaz.%b\n' "$C_RED" "$C_RESET"
             continue
         fi
 
-        printf '  %bSMTP Portu [587]                         : %b' "$C_YELLOW" "$C_RESET"
+        printf '  %bSMTP Portu [%s] : %b' "$C_YELLOW" "$prev_port" "$C_RESET"
         local in_port=""
         IFS= read -r in_port || return 1
         in_port="$(trim_str "$in_port")"
-        SMTP_PORT="${in_port:-587}"
+        SMTP_PORT="${in_port:-$prev_port}"
         if [[ ! "$SMTP_PORT" =~ ^[0-9]+$ ]] || (( SMTP_PORT < 1 || SMTP_PORT > 65535 )); then
             printf '  %b[HATA] Geçersiz port numarası.%b\n' "$C_RED" "$C_RESET"
             continue
@@ -238,26 +254,31 @@ prompt_and_verify_smtp() {
             SMTP_TLS=0
         fi
 
-        printf '  %bSMTP Kullanıcı Adı (boş = kimliksiz)     : %b' "$C_YELLOW" "$C_RESET"
-        IFS= read -r SMTP_USER || return 1
-        SMTP_USER="$(trim_str "$SMTP_USER")"
+        printf '  %bSMTP Kullanıcı Adı [%s] : %b' "$C_YELLOW" "${prev_user:-boş = kimliksiz}" "$C_RESET"
+        local in_user=""
+        IFS= read -r in_user || return 1
+        in_user="$(trim_str "$in_user")"
+        SMTP_USER="${in_user:-$prev_user}"
 
         SMTP_PASS=""
         if [[ -n "$SMTP_USER" ]]; then
-            printf '  %bSMTP Şifresi (görünmez)                  : %b' "$C_YELLOW" "$C_RESET"
+            printf '  %bSMTP Şifresi (görünmez) : %b' "$C_YELLOW" "$C_RESET"
             IFS= read -rs SMTP_PASS || return 1
             printf '\n'
         fi
 
-        printf '  %bGönderici Adresi (From) [%s] : %b' "$C_YELLOW" "${SMTP_USER:-sk-checker}" "$C_RESET"
+        local def_from="${prev_from:-${SMTP_USER:-sk-checker}}"
+        printf '  %bGönderici Adresi (From) [%s] : %b' "$C_YELLOW" "$def_from" "$C_RESET"
         local in_from=""
         IFS= read -r in_from || return 1
         in_from="$(trim_str "$in_from")"
-        SMTP_FROM="${in_from:-$SMTP_USER}"
+        SMTP_FROM="${in_from:-$def_from}"
 
-        printf '  %bAlıcı Adresi (To, çoklu için virgül)     : %b' "$C_YELLOW" "$C_RESET"
-        IFS= read -r SMTP_TO || return 1
-        SMTP_TO="$(trim_str "$SMTP_TO")"
+        printf '  %bAlıcı Adresi (To, çoklu için virgül) [%s] : %b' "$C_YELLOW" "${prev_to:-gerekli}" "$C_RESET"
+        local in_to=""
+        IFS= read -r in_to || return 1
+        in_to="$(trim_str "$in_to")"
+        SMTP_TO="${in_to:-$prev_to}"
         if [[ -z "$SMTP_TO" ]]; then
             printf '  %b[HATA] En az bir alıcı e-posta adresi girilmelidir.%b\n' "$C_RED" "$C_RESET"
             continue
@@ -282,12 +303,80 @@ prompt_and_verify_smtp() {
             local err_msg
             err_msg="$(tail -n 1 "$test_err" 2>/dev/null || echo 'Bilinmeyen SMTP hatası')"
             printf '  %b[HATA] SMTP doğrulaması başarısız oldu: %s%b\n\n' "$C_RED" "$err_msg" "$C_RESET"
-            if ! confirm_yes_no "SMTP bilgilerini tekrar girmek ister misiniz?" "SMTP devre dışı bırakıldı; raporlar yalnızca .log dosyasına yazılacak."; then
-                SMTP_ENABLED=0
-                save_smtp_config || true
-                return 0
+            if ! confirm_yes_no "SMTP bilgilerini tekrar girmek ister misiniz?" "SMTP değişikliği kaydedilmedi; raporlar .log dosyasına yazılmaya devam edecek."; then
+                return 1
             fi
         fi
+    done
+}
+
+# Ayrı SMTP yönetim alt menüsü (Ekle / Değiştir / Test Et / Kaldır)
+run_linux_smtp_menu() {
+    local line="========================================================================"
+    while true; do
+        load_smtp_config || true
+        printf '\n%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '%b                    SMTP E-POSTA AYARLARI MENÜSÜ                        %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        if [[ "${SMTP_ENABLED:-0}" -eq 1 && -n "${SMTP_HOST:-}" ]]; then
+            printf '  %bDurum     : %bAktif (Doğrulanmış)%b\n' "$C_GRAY" "$C_GREEN" "$C_RESET"
+            printf '  %bSunucu    : %s:%s (TLS/SSL: %s)%b\n' "$C_WHITE" "$SMTP_HOST" "${SMTP_PORT:-587}" "$( [[ "${SMTP_TLS:-1}" -eq 1 ]] && echo 'Açık' || echo 'Kapalı' )" "$C_RESET"
+            printf '  %bGönderici : %s  |  Alıcı: %s%b\n' "$C_WHITE" "${SMTP_FROM:--}" "${SMTP_TO:--}" "$C_RESET"
+        else
+            printf '  %bDurum     : %bKapalı (Raporlar yalnızca .log dosyasına yazılır)%b\n' "$C_GRAY" "$C_YELLOW" "$C_RESET"
+        fi
+        printf '%b%s%b\n' "$C_DARKGRAY" "  --------------------------------------------------------------------" "$C_RESET"
+        printf '  %b[1] SMTP Bilgilerini Gir / Değiştir ve Doğrula%b\n' "$C_WHITE" "$C_RESET"
+        printf '  %b[2] Mevcut SMTP Ayarlarıyla Test E-Postası Gönder%b\n' "$C_CYAN" "$C_RESET"
+        printf '  %b[3] SMTP Ayarlarını Kaldır / Devre Dışı Bırak%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b[0] Zamanlanmış Görev Menüsüne Dön%b\n\n' "$C_DARKGRAY" "$C_RESET"
+
+        local sc=""
+        printf '  %bSeçiminiz (0-3): %b' "$C_YELLOW" "$C_RESET"
+        IFS= read -r sc || return 0
+        sc="$(trim_str "$sc")"
+        case "$sc" in
+            1)
+                printf '\n'
+                prompt_and_verify_smtp 1 || true
+                ;;
+            2)
+                printf '\n'
+                if ! load_smtp_config || [[ "${SMTP_ENABLED:-0}" -ne 1 || -z "${SMTP_HOST:-}" ]]; then
+                    printf '  %b[UYARI] Kayıtlı aktif SMTP ayarı bulunamadı. Önce [1] ile SMTP ekleyin.%b\n' "$C_YELLOW" "$C_RESET"
+                else
+                    printf '  %b[*] Test e-postası gönderiliyor (%s:%s -> %s)...%b\n' "$C_CYAN" "$SMTP_HOST" "$SMTP_PORT" "$SMTP_TO" "$C_RESET"
+                    local tb="${SK_WORKDIR}/smtp_manual_test.txt"
+                    local te="${SK_WORKDIR}/smtp_manual_test.err"
+                    {
+                        printf 'Sk-Checker (Linux) Manuel SMTP Test E-Postası\n\n'
+                        printf 'Ana Makine : %s\n' "$(hostname 2>/dev/null || echo unknown)"
+                        printf 'Tarih      : %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
+                        printf 'Durum      : Mevcut SMTP yapılandırması sorunsuz çalışıyor.\n'
+                    } > "$tb"
+                    if send_smtp_email "[Sk-Checker] Manuel SMTP Testi ($(hostname 2>/dev/null || echo Linux))" "$tb" "" "$te"; then
+                        printf '  %b[OK] Test e-postası başarıyla gönderildi: %s%b\n' "$C_GREEN" "$SMTP_TO" "$C_RESET"
+                    else
+                        local em
+                        em="$(tail -n 1 "$te" 2>/dev/null || echo 'Bilinmeyen SMTP hatası')"
+                        printf '  %b[HATA] Test e-postası gönderilemedi: %s%b\n' "$C_RED" "$em" "$C_RESET"
+                    fi
+                fi
+                ;;
+            3)
+                printf '\n'
+                SMTP_ENABLED=0; SMTP_HOST=""; SMTP_PORT="587"; SMTP_TLS=1; SMTP_USER=""; SMTP_PASS=""; SMTP_FROM=""; SMTP_TO=""
+                save_smtp_config || true
+                printf '  %b[OK] SMTP ayarları kaldırıldı. Düzenli görevler yalnızca .log dosyası yazacaktır.%b\n' "$C_GREEN" "$C_RESET"
+                ;;
+            0)
+                printf '\n'
+                return 0
+                ;;
+            *)
+                printf '  %bLütfen 0 ile 3 arasında bir değer girin.%b\n' "$C_RED" "$C_RESET"
+                ;;
+        esac
     done
 }
 
@@ -378,29 +467,38 @@ remove_linux_cron_job() {
 # Etkileşimli Linux Crontab + SMTP kurulum sihirbazı
 run_linux_schedule_wizard() {
     local line="========================================================================"
-    printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-    printf '%b            ZAMANLANMIŞ GÖREV KURULUMU (LINUX CRONTAB)                  %b\n' "$C_WHITE" "$C_RESET"
-    printf '%b%s%b\n\n' "$C_CYAN" "$line" "$C_RESET"
-
-    printf '  %bÇALIŞMA SIKLIĞI SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
-    printf '  %b[1] Günlük  (Her gün belirlenen saatte)%b\n' "$C_WHITE" "$C_RESET"
-    printf '  %b[2] Haftalık (Haftanın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
-    printf '  %b[3] Aylık   (Ayın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
-    printf '  %b[4] Mevcut Zamanlanmış Görevi Kaldır%b\n' "$C_YELLOW" "$C_RESET"
-    printf '  %b[0] İptal%b\n\n' "$C_DARKGRAY" "$C_RESET"
-
     local freq="" freq_label="" dow="1" dom="1" ch=""
+
     while true; do
-        printf '  %bSeçiminiz (0-4): %b' "$C_YELLOW" "$C_RESET"
+        load_smtp_config || true
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '%b            ZAMANLANMIŞ GÖREV KURULUMU (LINUX CRONTAB)                  %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        if [[ "${SMTP_ENABLED:-0}" -eq 1 && -n "${SMTP_HOST:-}" ]]; then
+            printf '  %bMevcut SMTP : %bAktif -> %s (%s:%s)%b\n\n' "$C_GRAY" "$C_GREEN" "$SMTP_TO" "$SMTP_HOST" "$SMTP_PORT" "$C_RESET"
+        else
+            printf '  %bMevcut SMTP : %bKapalı (yalnızca .log dosyası yazılır)%b\n\n' "$C_GRAY" "$C_YELLOW" "$C_RESET"
+        fi
+
+        printf '  %bİŞLEM SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b[1] Günlük Görev Kur    (Her gün belirlenen saatte)%b\n' "$C_WHITE" "$C_RESET"
+        printf '  %b[2] Haftalık Görev Kur  (Haftanın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
+        printf '  %b[3] Aylık Görev Kur     (Ayın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
+        printf '  %b[4] SMTP Ayarlarını Yönet (Ekle / Değiştir / Test Et / Kaldır)%b\n' "$C_CYAN" "$C_RESET"
+        printf '  %b[5] Mevcut Zamanlanmış Görevi Kaldır%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b[0] İptal / Çıkış%b\n\n' "$C_DARKGRAY" "$C_RESET"
+
+        printf '  %bSeçiminiz (0-5): %b' "$C_YELLOW" "$C_RESET"
         IFS= read -r ch || return 0
         ch="$(trim_str "$ch")"
         case "$ch" in
             1) freq="daily";   freq_label="Günlük";   break ;;
             2) freq="weekly";  freq_label="Haftalık"; break ;;
             3) freq="monthly"; freq_label="Aylık";    break ;;
-            4) remove_linux_cron_job; return 0 ;;
-            0) printf '\n  %b[BİLGİ] Görev kurulumu iptal edildi.%b\n\n' "$C_YELLOW" "$C_RESET"; return 0 ;;
-            *) printf '  %bLütfen 0 ile 4 arasında bir değer girin.%b\n' "$C_RED" "$C_RESET" ;;
+            4) run_linux_smtp_menu; continue ;;
+            5) remove_linux_cron_job; continue ;;
+            0) printf '\n  %b[BİLGİ] Görev kurulumundan çıkıldı.%b\n\n' "$C_YELLOW" "$C_RESET"; return 0 ;;
+            *) printf '  %bLütfen 0 ile 5 arasında bir değer girin.%b\n\n' "$C_RED" "$C_RESET" ;;
         esac
     done
 
@@ -448,8 +546,16 @@ run_linux_schedule_wizard() {
     done
     printf '\n'
 
-    # SMTP kurulum ve doğrulama sorusu
-    prompt_and_verify_smtp || true
+    # SMTP kurulum ve doğrulama sorusu (mevcut doğrulanmış ayar varsa doğrudan kullanım öner)
+    load_smtp_config || true
+    if [[ "${SMTP_ENABLED:-0}" -eq 1 && -n "${SMTP_HOST:-}" ]]; then
+        printf '  %b[i] Kayıtlı doğrulanmış SMTP ayarı bulundu: %s (%s:%s)%b\n' "$C_CYAN" "$SMTP_TO" "$SMTP_HOST" "$SMTP_PORT" "$C_RESET"
+        if ! confirm_yes_no "Bu mevcut SMTP ayarını görevde kullanmak istiyor musunuz?" "Yeni SMTP seçimi açılıyor..."; then
+            prompt_and_verify_smtp 0 || true
+        fi
+    else
+        prompt_and_verify_smtp 0 || true
+    fi
 
     local cron_expr
     cron_expr="$(build_cron_expression "$freq" "$hh" "$mm" "$dow" "$dom")"

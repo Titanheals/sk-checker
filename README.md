@@ -8,6 +8,7 @@ Her iki işletim sistemi sürümü tek bir Git deposu altında yer alır ancak �
 
 | Platform | Çalıştırılacak Dosya | Modüller | Çalışma Zamanı |
 | :--- | :--- | :--- | :--- |
+| **Tek Başlatıcı (Önerilen)** | `./start.cmd` (Linux) / `.\start.cmd` (Windows) | `start.cmd` -> `sk-checker.sh` / `sk-checker.ps1` | Çapraz platform (Bash/sh + PowerShell) |
 | **Linux** | `./sk-checker.sh` | `modules/*.sh` | Saf Bash 4+ ve standart Linux CLI araçları |
 | **Windows** | `.\sk-checker.ps1` | `modules/*.psm1` | Windows PowerShell 5.1+ / PowerShell 7+ |
 
@@ -19,9 +20,12 @@ Her iki işletim sistemi sürümü tek bir Git deposu altında yer alır ancak �
 
 ```text
 skchecker/
+├── start.cmd                   # Çapraz platform başlatıcı (Linux & Windows seçim menüsü)
 ├── sk-checker.sh               # Linux ana giriş betiği (Bash)
 ├── sk-checker.ps1              # Windows ana giriş betiği (PowerShell)
 ├── modules/
+│   ├── start_launcher.sh       # Linux başlatıcı yardımcısı (start.cmd tarafından çağrılır)
+│   ├── StartLauncher.ps1       # Windows başlatıcı yardımcısı (start.cmd tarafından çağrılır)
 │   ├── common.sh               # Linux ortak yardımcılar
 │   ├── system_info.sh          # Linux dağıtım/çekirdek/init tespiti
 │   ├── cve_checker.sh          # Linux distro repo & OSV.dev CVE taraması
@@ -77,10 +81,10 @@ skchecker/
    - Kurulum sonrası sistemi yeniden başlatmaz (`reboot` yapmaz); güncellenen paketlerden ve paylaşımlı kütüphanelerden (`needrestart`, `needs-restarting`, `zypper ps` veya `/proc/<pid>/maps`) etkilenen aktif servisleri güvenli biçimde yeniden başlatır (`dbus`, `systemd-*`, oturum ve ağ servisleri korunur; `--no-restart` ile atlanabilir).
    - Yeniden başlatılacak servisler arasında **SSH (`ssh`/`sshd`)** varsa her zaman **en sona** alır ve başlatmadan önce bağlantı kopma uyarısı vererek açık onay ister.
 
-6. **Konteyner ve Kubernetes CVE Denetimi** (`modules/container_checker.sh`):
+6. **Konteyner ve Kubernetes CVE Denetimi & Otomatik Güncelleme** (`modules/container_checker.sh`):
    - Çalışan **Docker**, **Podman**, **containerd (`crictl`)** ve **Kubernetes (`kubectl`)** konteyner/podlarını keşfeder.
    - Sistemde `trivy` veya `grype` varsa tam imaj taraması (distroless + uygulama kütüphaneleri dahil), yoksa saf Bash ile konteyner içinden salt-okunur paket okuyup **OSV.dev** toplu API'si ile CVE analizi yapar (24 saat önbellekli; `--skip-containers` ile atlanabilir).
-   - Konteynerlerin *immutable* yapısı gereği içlerine müdahale etmez; imaj güncelleme ve yeniden dağıtım önerilerini raporlar.
+   - **Güvenli Otomatik Güncelleme** (Menü `[8]` veya `--auto-update-containers`): **Docker Compose** servislerini (`pull` + `up -d --no-deps`), **Kubernetes** `Deployment`/`StatefulSet`/`DaemonSet` iş yüklerini (`kubectl rollout restart` + `rollout status`) ve **Podman** `auto-update` etiketli konteynerleri sıfır veri kaybıyla günceller (`--what-if` destekli); tekil `docker run` konteynerleri silmeden güvenli `pull` kontrolü yapar.
 
 7. **Zamanlanmış Görev (Crontab) ve Doğrulanmış SMTP Raporlama** (`modules/scheduler_smtp.sh`):
    - İlk açılışta **Tek Seferlik Çalıştır** veya **Zamanlanmış Görev Olarak Kur** seçeneği sunar (`--schedule` ile doğrudan açılabilir).
@@ -139,9 +143,10 @@ sudo ./sk-checker.sh -y --auto-install --download-only
    - Eksik KB paketlerini Microsoft Update Catalog üzerinden indirip kurabilir ve desteklenen 3. parti servisleri güncelleyebilir.
    - `-WhatIfInstall` (simülasyon), `-DownloadOnly` (yalnızca indirme) ve `-NoRestart` parametrelerini destekler.
 
-5. **Konteyner ve Kubernetes CVE Denetimi** (`modules/ContainerChecker.psm1`):
+5. **Konteyner ve Kubernetes CVE Denetimi & Otomatik Güncelleme** (`modules/ContainerChecker.psm1`):
    - Çalışan **Docker**, **Podman** ve **Kubernetes (`kubectl`)** konteyner/podlarını hem lokal hem uzak taramada keşfeder.
    - Sistemde `trivy` kuruluysa tam imaj taraması, yoksa konteyner içinden salt-okunur paket okuyup **OSV.dev** API'si ile 24 saat önbellekli CVE analizi yapar (`-SkipContainers` ile atlanabilir).
+   - **Güvenli Otomatik Güncelleme** (Menü `[7]` veya `-AutoUpdateContainers`): Docker Compose (`pull` + `up -d`), Kubernetes (`rollout restart` + `rollout status`) ve Podman `auto-update` iş yüklerini güvenli biçimde günceller (`-WhatIfInstall` destekli); tekil konteynerleri silmeden yeni imaj kontrolü yapar.
 
 6. **Uzak Bilgisayar / Çoklu IP Paralel Tarama Modu** (`modules/RemoteScanner.psm1`):
    - Etkileşimli açılışta `[2] Uzak Bilgisayarları Tara` seçilerek veya doğrudan `-Remote` / `-Targets` ile başlatılır.

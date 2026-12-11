@@ -1,5 +1,6 @@
-# Linux Bash betiklerini her zaman LF satır sonu ile koru
+# Linux Bash betiklerini ve çapraz platform başlatıcıyı her zaman LF satır sonu ile koru
 *.sh text eol=lf
+start.cmd text eol=lf
 
 # Windows PowerShell betiklerini CRLF ile tut
 *.ps1 text eol=crlf

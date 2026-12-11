@@ -56,6 +56,7 @@ OPT_MIN_KERNEL=""
 OPT_SKIP_MENU=0
 OPT_SKIP_UPDATE_PROMPT=0
 OPT_AUTO_INSTALL=0
+OPT_AUTO_UPDATE_CONTAINERS=0
 OPT_DOWNLOAD_ONLY=0
 OPT_WHAT_IF=0
 OPT_NO_RESTART=0
@@ -94,6 +95,7 @@ SEÇENEKLER:
   --skip-menu                 Tarama sonrası etkileşimli menüyü açmadan çıkar.
   --skip-update-prompt        Otomatik güncelleme adımını atlar.
   --auto-install              Distro repo güncellemelerini onaysız otomatik kurar.
+  --auto-update-containers    CVE bulunan Docker Compose / Kubernetes / Podman konteynerlerini günceller.
   --download-only             Güncellemeleri kurmadan yalnızca distro reposundan indirir.
   --what-if                   Test/simülasyon modu (sistemde hiçbir değişiklik yapmaz).
   --no-restart                Kurulum sonrası ilgili servisleri yeniden başlatma işlemini atlar.
@@ -142,8 +144,9 @@ parse_args() {
                 shift; OPT_MIN_KERNEL="${1:-}" ;;
             --skip-menu)            OPT_SKIP_MENU=1 ;;
             --skip-update-prompt)   OPT_SKIP_UPDATE_PROMPT=1 ;;
-            --auto-install)         OPT_AUTO_INSTALL=1 ;;
-            --download-only)        OPT_DOWNLOAD_ONLY=1 ;;
+            --auto-install)             OPT_AUTO_INSTALL=1 ;;
+            --auto-update-containers)   OPT_AUTO_UPDATE_CONTAINERS=1 ;;
+            --download-only)            OPT_DOWNLOAD_ONLY=1 ;;
             --what-if|--what-if-install) OPT_WHAT_IF=1 ;;
             --no-restart)           OPT_NO_RESTART=1 ;;
             --schedule)             OPT_SCHEDULE=1 ;;
@@ -307,6 +310,7 @@ main() {
     CTR_CVE_COUNT=0
     CTR_CRIT_COUNT=0
     CTR_IMP_COUNT=0
+    CTR_UPDATE_RAN=0
 
     if [[ "$OPT_SKIP_CONTAINERS" -eq 0 ]]; then
         [[ "$is_interactive" -eq 1 ]] && write_step 4 4 "Containers"
@@ -340,7 +344,13 @@ main() {
     # Otomatik güncelleme veya Etkileşimli Menü
     if [[ "$OPT_AUTO_INSTALL" -eq 1 && "$OPT_SKIP_UPDATE_PROMPT" -eq 0 ]]; then
         invoke_auto_update_flow 1
-    elif [[ "$OPT_SKIP_MENU" -eq 0 ]]; then
+    fi
+    if [[ "$OPT_AUTO_UPDATE_CONTAINERS" -eq 1 && "$OPT_SKIP_CONTAINERS" -eq 0 && "$CTR_CVE_COUNT" -gt 0 ]]; then
+        CTR_UPDATE_RAN=1
+        update_linux_vulnerable_containers || true
+        show_linux_container_update_summary
+    fi
+    if [[ "$OPT_AUTO_INSTALL" -eq 0 && "$OPT_AUTO_UPDATE_CONTAINERS" -eq 0 && "$OPT_SKIP_MENU" -eq 0 ]]; then
         while true; do
             MENU_CHOICE="0"
             show_interactive_menu
@@ -382,6 +392,17 @@ main() {
                 7)
                     if [[ "$OPT_SKIP_CONTAINERS" -eq 0 ]]; then
                         show_container_cve_report "$OPT_MAX_CVE_ROWS"
+                    else
+                        printf '\n  %b[BİLGİ] Konteyner/Kubernetes taraması --skip-containers ile atlandı.%b\n\n' "$C_YELLOW" "$C_RESET"
+                    fi
+                    ;;
+                8)
+                    if [[ "$OPT_SKIP_CONTAINERS" -eq 0 ]]; then
+                        if confirm_linux_container_updates; then
+                            CTR_UPDATE_RAN=1
+                            update_linux_vulnerable_containers || true
+                            show_linux_container_update_summary
+                        fi
                     else
                         printf '\n  %b[BİLGİ] Konteyner/Kubernetes taraması --skip-containers ile atlandı.%b\n\n' "$C_YELLOW" "$C_RESET"
                     fi

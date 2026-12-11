@@ -103,6 +103,74 @@ function Confirm-SkUpdaterStart {
     }
 }
 
+function Show-StartPlatformMenu {
+    <#
+    .SYNOPSIS
+        start.cmd başlatıcısı için Platform Seçim Menüsünü (Linux / Windows) gösterir.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+
+    $line = '=' * 72
+    $banner = @(
+        '   ____  _  __           ____ _   _ _____ ____ _  _______ ____  '
+        '  / ___|| |/ /          / ___| | | | ____/ ___| |/ / ____|  _ \ '
+        '  \___ \| '' /   _____  | |   | |_| |  _|| |   | '' /|  _| | |_) |'
+        '   ___) | . \  |_____| | |___|  _  | |__| |___| . \| |___|  _ < '
+        '  |____/|_|\_\          \____|_| |_|_____\____|_|\_\_____|_| \_\'
+    )
+
+    Write-Host ''
+    Write-Host $line -ForegroundColor Green
+    foreach ($bLine in $banner) {
+        Write-Host $bLine -ForegroundColor Green
+    }
+    Write-Host '  Çapraz Platform Başlatıcı (Linux & Windows)  |  start.cmd' -ForegroundColor White
+    Write-Host $line -ForegroundColor Green
+    Write-Host ''
+    Write-Host '  HEDEF PLATFORM SEÇİN:' -ForegroundColor Yellow
+    Write-Host '  [1] Linux   (sk-checker.sh)' -ForegroundColor Cyan
+    Write-Host '  [2] Windows (sk-checker.ps1)' -ForegroundColor Green
+    Write-Host '  [0] Çıkış' -ForegroundColor DarkGray
+    Write-Host ''
+
+    while ($true) {
+        Write-Host '  Seçiminiz (0-2): ' -NoNewline -ForegroundColor Yellow
+        $choice = Read-Host
+        if ($null -eq $choice) { return 'Exit' }
+        switch ($choice.Trim()) {
+            '1' { Write-Host ''; return 'Linux' }
+            '2' { Write-Host ''; return 'Windows' }
+            '0' {
+                Write-Host ''
+                Write-Host '  [BİLGİ] İşlem kullanıcı tarafından iptal edildi.' -ForegroundColor Yellow
+                Write-Host ''
+                return 'Exit'
+            }
+            default {
+                Write-Host '  Lütfen 0, 1 veya 2 girin.' -ForegroundColor Red
+            }
+        }
+    }
+}
+
+function Write-StartLauncherMessage {
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet('WslLaunch', 'NoLinuxRuntime')][string]$Kind,
+        [Parameter()][string]$Detail = ''
+    )
+
+    if ($Kind -eq 'WslLaunch') {
+        Write-Host ("  [*] WSL üzerinden Linux sürümü başlatılıyor: {0}" -f $Detail) -ForegroundColor Cyan
+    }
+    else {
+        Write-Host '  [UYARI] Windows ortamında sk-checker.sh çalıştırmak için WSL (wsl.exe) gereklidir.' -ForegroundColor Yellow
+        Write-Host '          Bu betiği doğrudan bir Linux makinesinde "./start.cmd" veya "bash start.cmd" ile çalıştırabilirsiniz.' -ForegroundColor DarkGray
+        Write-Host ''
+    }
+}
+
 function Select-SkUpdaterExecutionType {
     <#
     .SYNOPSIS
@@ -600,18 +668,19 @@ function Show-SkUpdaterMenu {
     Write-Host ("  [4] 3. Parti Servis Envanterini Listele ({0} Ürün)" -f $tpTotalCount) -ForegroundColor White
     Write-Host ("  [5] Yamalı (Güncel) Windows CVE Listesini Göster ({0} CVE)" -f $patchedCves) -ForegroundColor White
     Write-Host ("  [6] Konteyner / Kubernetes CVE Raporunu Göster ({0} CVE / {1} Konteyner)" -f $ctrCves, $ctrCount) -ForegroundColor Cyan
+    Write-Host '  [7] CVE Bulunan Konteynerleri Güncelle (Compose / K8s Rollout / Podman)' -ForegroundColor Yellow
     Write-Host '  [0] Çıkış' -ForegroundColor DarkGray
     Write-Host $line -ForegroundColor Cyan
 
     while ($true) {
-        Write-Host '  Seçiminiz (0-6): ' -NoNewline -ForegroundColor Cyan
+        Write-Host '  Seçiminiz (0-7): ' -NoNewline -ForegroundColor Cyan
         $choice = Read-Host
         if ($null -eq $choice) { return '0' }
         $trimmed = $choice.Trim()
-        if ($trimmed -in @('0', '1', '2', '3', '4', '5', '6')) {
+        if ($trimmed -in @('0', '1', '2', '3', '4', '5', '6', '7')) {
             return $trimmed
         }
-        Write-Host '  Lütfen 0 ile 6 arasında geçerli bir seçenek girin.' -ForegroundColor Red
+        Write-Host '  Lütfen 0 ile 7 arasında geçerli bir seçenek girin.' -ForegroundColor Red
     }
 }
 
@@ -653,6 +722,9 @@ function Write-SkCheckerLogReport {
 
         [Parameter()]
         [string]$ContainerError,
+
+        [Parameter()]
+        [PSCustomObject[]]$ContainerUpdateReports,
 
         [Parameter()]
         [PSCustomObject[]]$UpdateReports,
@@ -856,6 +928,17 @@ function Write-SkCheckerLogReport {
                             $cf.CVE, $cf.Severity, $cf.Runtime, $cf.Image, $cf.Package, $cf.InstalledVersion, $cf.FixedVersion, $cf.Remediation))
                 }
             }
+            $cuList = @($ContainerUpdateReports | Where-Object { $null -ne $_ })
+            if ($cuList.Count -gt 0) {
+                [void]$sb.AppendLine('')
+                [void]$sb.AppendLine('[Uygulanan Konteyner Güncellemeleri]')
+                foreach ($cur in $cuList) {
+                    [void]$sb.AppendLine(("Güncellenen: {0} | Manuel/Sabit Tag: {1} | Hata: {2}" -f $cur.UpdatedCount, $cur.ManualCount, $cur.FailedCount))
+                    foreach ($ci in @($cur.Results)) {
+                        [void]$sb.AppendLine(("* [{0}] {1} | {2} | {3} ({4})" -f $ci.Runtime, $ci.Target, $ci.Method, $ci.Status, $ci.Detail))
+                    }
+                }
+            }
         }
         else {
             [void]$sb.AppendLine('Konteyner taraması atlandı.')
@@ -913,4 +996,4 @@ function Write-SkCheckerLogReport {
     }
 }
 
-Export-ModuleMember -Function Show-SkUpdaterBanner, Confirm-SkUpdaterStart, Select-SkUpdaterExecutionType, Select-SkUpdaterMode, Show-SkUpdaterCompletionSummary, Write-SkUpdaterStep, Write-SkUpdaterMinBuildStatus, Write-SkUpdaterError, Confirm-SkUpdaterCatalogInstall, Show-CatalogInstallSummary, Confirm-SkUpdaterRestart, Show-SkUpdaterMenu, Write-SkCheckerLogReport
+Export-ModuleMember -Function Show-SkUpdaterBanner, Show-StartPlatformMenu, Write-StartLauncherMessage, Confirm-SkUpdaterStart, Select-SkUpdaterExecutionType, Select-SkUpdaterMode, Show-SkUpdaterCompletionSummary, Write-SkUpdaterStep, Write-SkUpdaterMinBuildStatus, Write-SkUpdaterError, Confirm-SkUpdaterCatalogInstall, Show-CatalogInstallSummary, Confirm-SkUpdaterRestart, Show-SkUpdaterMenu, Write-SkCheckerLogReport

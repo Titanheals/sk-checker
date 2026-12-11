@@ -431,24 +431,25 @@ show_interactive_menu() {
     printf '  %b[5] 3. Parti ve Uygulama Servis Envanterini Listele (%d Ürün)%b\n' "$C_WHITE" "$tp_cnt" "$C_RESET"
     printf '  %b[6] Güncellenecek CVE Paket Listesini Göster (%d Paket)%b\n' "$C_WHITE" "$tgt_cnt" "$C_RESET"
     printf '  %b[7] Konteyner / Kubernetes CVE Raporunu Göster (%d CVE / %d Konteyner)%b\n' "$C_CYAN" "${CTR_CVE_COUNT:-0}" "${CTR_TOTAL_COUNT:-0}" "$C_RESET"
+    printf '  %b[8] CVE Bulunan Konteynerleri Güncelle (Compose / K8s Rollout / Podman)%b\n' "$C_YELLOW" "$C_RESET"
     printf '  %b[0] Çıkış%b\n' "$C_DARKGRAY" "$C_RESET"
     printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
 
     local choice trimmed
     while true; do
-        printf '  %bSeçiminiz (0-7): %b' "$C_CYAN" "$C_RESET"
+        printf '  %bSeçiminiz (0-8): %b' "$C_CYAN" "$C_RESET"
         if ! IFS= read -r choice; then
             MENU_CHOICE="0"
             return 0
         fi
         trimmed="$(trim_str "$choice")"
         case "$trimmed" in
-            0|1|2|3|4|5|6|7)
+            0|1|2|3|4|5|6|7|8)
                 MENU_CHOICE="$trimmed"
                 return 0
                 ;;
             *)
-                printf '  %bLütfen 0 ile 7 arasında geçerli bir seçenek girin.%b\n' "$C_RED" "$C_RESET"
+                printf '  %bLütfen 0 ile 8 arasında geçerli bir seçenek girin.%b\n' "$C_RED" "$C_RESET"
                 ;;
         esac
     done
@@ -739,6 +740,17 @@ write_linux_execution_log() {
                     printf '* %s (%s) | [%s] %s | Paket: %s %s -> %s | %s\n' \
                         "$c_cve" "$c_sev" "$c_rt" "$c_im" "$c_pkg" "$c_in" "$c_fx" "$c_rm"
                 done < "$ctr_cf"
+            fi
+            local ctr_uf="${SK_WORKDIR}/container_update_results.tsv"
+            if [[ "${CTR_UPDATE_RAN:-0}" -eq 1 && -s "$ctr_uf" ]]; then
+                printf '\n[Uygulanan Konteyner Güncellemeleri]\n'
+                printf 'Güncellenen: %d | Manuel/Sabit Tag: %d | Hata: %d\n' \
+                    "${CTR_UPD_OK_COUNT:-0}" "${CTR_UPD_MANUAL_COUNT:-0}" "${CTR_UPD_FAIL_COUNT:-0}"
+                local u_rt u_cn u_ml u_st u_dt
+                while IFS=$'\t' read -r u_rt u_cn u_ml u_st u_dt; do
+                    [[ -z "$u_cn" ]] && continue
+                    printf '* [%s] %s | %s | %s (%s)\n' "$u_rt" "$u_cn" "$u_ml" "$u_st" "$u_dt"
+                done < "$ctr_uf"
             fi
         fi
 

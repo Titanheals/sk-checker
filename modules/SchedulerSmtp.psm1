@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Get-SkSmtpConfigPath {
@@ -170,23 +170,35 @@ function Invoke-SmtpSetupWizard {
     #>
     [CmdletBinding()]
     [OutputType([PSCustomObject])]
-    param([Parameter(Mandatory = $true)][string]$RootDir)
+    param(
+        [Parameter(Mandatory = $true)][string]$RootDir,
+        [Parameter()][switch]$SkipInitialPrompt
+    )
 
-    $wantsSmtp = $false
-    while ($true) {
-        Write-Host '  Tarama raporunu e-posta (SMTP) ile göndermek istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow
-        $ans = Read-Host
-        if ($null -eq $ans) { break }
-        $up = $ans.Trim().ToUpperInvariant()
-        if ($up -in @('E', 'EVET', 'Y', 'YES')) { $wantsSmtp = $true; Write-Host ''; break }
-        if ($up -in @('H', 'HAYIR', 'HAYİR', 'N', 'NO')) {
-            Write-Host ''
-            Write-Host '  [BİLGİ] SMTP eklenmedi; raporlar betik dizinindeki .log dosyasına yazılmaya devam edecek.' -ForegroundColor Yellow
-            Write-Host ''
-            Save-SkSmtpConfig -RootDir $RootDir -Enabled $false
-            return [PSCustomObject]@{ Enabled = $false; Host = ''; Port = 0; To = '' }
+    $prev = Get-SkSmtpConfig -RootDir $RootDir
+    $prevHost = if ($prev -and $prev.Host) { $prev.Host } else { '' }
+    $prevPort = if ($prev -and $prev.Port -gt 0) { $prev.Port } else { 587 }
+    $prevUser = if ($prev -and $prev.Username) { $prev.Username } else { '' }
+    $prevFrom = if ($prev -and $prev.From) { $prev.From } else { '' }
+    $prevTo = if ($prev -and $prev.To) { $prev.To } else { '' }
+
+    $wantsSmtp = [bool]$SkipInitialPrompt
+    if (-not $SkipInitialPrompt) {
+        while ($true) {
+            Write-Host '  Tarama raporunu e-posta (SMTP) ile göndermek istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow
+            $ans = Read-Host
+            if ($null -eq $ans) { break }
+            $up = $ans.Trim().ToUpperInvariant()
+            if ($up -in @('E', 'EVET', 'Y', 'YES')) { $wantsSmtp = $true; Write-Host ''; break }
+            if ($up -in @('H', 'HAYIR', 'HAYİR', 'N', 'NO')) {
+                Write-Host ''
+                Write-Host '  [BİLGİ] SMTP eklenmedi; raporlar betik dizinindeki .log dosyasına yazılmaya devam edecek.' -ForegroundColor Yellow
+                Write-Host ''
+                Save-SkSmtpConfig -RootDir $RootDir -Enabled $false
+                return [PSCustomObject]@{ Enabled = $false; Host = ''; Port = 0; To = '' }
+            }
+            Write-Host '  Lütfen yalnızca E (Evet) veya H (Hayır) girin.' -ForegroundColor Red
         }
-        Write-Host '  Lütfen yalnızca E (Evet) veya H (Hayır) girin.' -ForegroundColor Red
     }
 
     if (-not $wantsSmtp) {
@@ -196,20 +208,21 @@ function Invoke-SmtpSetupWizard {
     while ($true) {
         Write-Host '  --- SMTP E-Posta Ayarları ---' -ForegroundColor Cyan
 
-        Write-Host '  SMTP Sunucusu (ör. smtp.gmail.com)       : ' -NoNewline -ForegroundColor Yellow
-        $smtpHost = Read-Host
-        if ($null -eq $smtpHost) { break }
-        $smtpHost = $smtpHost.Trim()
+        $hostHint = if ($prevHost) { $prevHost } else { 'ör. smtp.gmail.com' }
+        Write-Host ("  SMTP Sunucusu [{0}] : " -f $hostHint) -NoNewline -ForegroundColor Yellow
+        $inHost = Read-Host
+        if ($null -eq $inHost) { break }
+        $smtpHost = if ([string]::IsNullOrWhiteSpace($inHost)) { $prevHost } else { $inHost.Trim() }
         if ([string]::IsNullOrWhiteSpace($smtpHost)) {
             Write-Host '  [HATA] SMTP sunucusu boş bırakılamaz.' -ForegroundColor Red
             continue
         }
 
-        Write-Host '  SMTP Portu [587]                         : ' -NoNewline -ForegroundColor Yellow
+        Write-Host ("  SMTP Portu [{0}] : " -f $prevPort) -NoNewline -ForegroundColor Yellow
         $inPort = Read-Host
         if ($null -eq $inPort) { break }
         $inPort = $inPort.Trim()
-        $portNum = 587
+        $portNum = $prevPort
         if (-not [string]::IsNullOrWhiteSpace($inPort)) {
             if (-not ([int]::TryParse($inPort, [ref]$portNum) -and $portNum -ge 1 -and $portNum -le 65535)) {
                 Write-Host '  [HATA] Geçersiz port numarası.' -ForegroundColor Red
@@ -228,27 +241,29 @@ function Invoke-SmtpSetupWizard {
             Write-Host '  Lütfen E veya H girin.' -ForegroundColor Red
         }
 
-        Write-Host '  SMTP Kullanıcı Adı (boş = kimliksiz)     : ' -NoNewline -ForegroundColor Yellow
-        $smtpUser = Read-Host
-        if ($null -eq $smtpUser) { break }
-        $smtpUser = $smtpUser.Trim()
+        $userHint = if ($prevUser) { $prevUser } else { 'boş = kimliksiz' }
+        Write-Host ("  SMTP Kullanıcı Adı [{0}] : " -f $userHint) -NoNewline -ForegroundColor Yellow
+        $inUser = Read-Host
+        if ($null -eq $inUser) { break }
+        $smtpUser = if ([string]::IsNullOrWhiteSpace($inUser)) { $prevUser } else { $inUser.Trim() }
 
         $secPass = $null
         if (-not [string]::IsNullOrWhiteSpace($smtpUser)) {
-            Write-Host '  SMTP Şifresi (maskeli)                   : ' -NoNewline -ForegroundColor Yellow
+            Write-Host '  SMTP Şifresi (maskeli) : ' -NoNewline -ForegroundColor Yellow
             $secPass = Read-Host -AsSecureString
         }
 
-        $defaultFrom = if ($smtpUser) { $smtpUser } else { 'sk-checker' }
+        $defaultFrom = if ($prevFrom) { $prevFrom } elseif ($smtpUser) { $smtpUser } else { 'sk-checker' }
         Write-Host ("  Gönderici Adresi (From) [{0}] : " -f $defaultFrom) -NoNewline -ForegroundColor Yellow
         $inFrom = Read-Host
         if ($null -eq $inFrom) { break }
-        $smtpFrom = if ([string]::IsNullOrWhiteSpace($inFrom)) { $smtpUser } else { $inFrom.Trim() }
+        $smtpFrom = if ([string]::IsNullOrWhiteSpace($inFrom)) { $defaultFrom } else { $inFrom.Trim() }
 
-        Write-Host '  Alıcı Adresi (To, çoklu için virgül)     : ' -NoNewline -ForegroundColor Yellow
-        $smtpTo = Read-Host
-        if ($null -eq $smtpTo) { break }
-        $smtpTo = $smtpTo.Trim()
+        $toHint = if ($prevTo) { $prevTo } else { 'gerekli' }
+        Write-Host ("  Alıcı Adresi (To, çoklu için virgül) [{0}] : " -f $toHint) -NoNewline -ForegroundColor Yellow
+        $inTo = Read-Host
+        if ($null -eq $inTo) { break }
+        $smtpTo = if ([string]::IsNullOrWhiteSpace($inTo)) { $prevTo } else { $inTo.Trim() }
         if ([string]::IsNullOrWhiteSpace($smtpTo)) {
             Write-Host '  [HATA] En az bir alıcı e-posta adresi girilmelidir.' -ForegroundColor Red
             continue
@@ -295,7 +310,7 @@ Durum      : SMTP bağlantısı ve kimlik doğrulaması başarıyla tamamlandı.
             Write-Host ''
             $retry = $false
             while ($true) {
-                Write-Host '  SMTP bilgilerini tekrar girmek ister misiniz? (E = Tekrar dene, H = Sadece .log ile devam et): ' -NoNewline -ForegroundColor Yellow
+                Write-Host '  SMTP bilgilerini tekrar girmek ister misiniz? (E = Tekrar dene, H = Vazgeç): ' -NoNewline -ForegroundColor Yellow
                 $rAns = Read-Host
                 if ($null -eq $rAns) { break }
                 $up = $rAns.Trim().ToUpperInvariant()
@@ -304,14 +319,100 @@ Durum      : SMTP bağlantısı ve kimlik doğrulaması başarıyla tamamlandı.
                 Write-Host '  Lütfen E veya H girin.' -ForegroundColor Red
             }
             if (-not $retry) {
-                Save-SkSmtpConfig -RootDir $RootDir -Enabled $false
                 return [PSCustomObject]@{ Enabled = $false; Host = ''; Port = 0; To = '' }
             }
         }
     }
 
-    Save-SkSmtpConfig -RootDir $RootDir -Enabled $false
     return [PSCustomObject]@{ Enabled = $false; Host = ''; Port = 0; To = '' }
+}
+
+function Invoke-WindowsSmtpMenu {
+    <#
+    .SYNOPSIS
+        Ayrı SMTP yönetim alt menüsü (Ekle / Değiştir / Test Et / Kaldır).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$RootDir)
+
+    $line = '=' * 72
+    while ($true) {
+        $cfg = Get-SkSmtpConfig -RootDir $RootDir
+        Write-Host ''
+        Write-Host $line -ForegroundColor Cyan
+        Write-Host '                    SMTP E-POSTA AYARLARI MENÜSÜ                        ' -ForegroundColor White
+        Write-Host $line -ForegroundColor Cyan
+        if ($cfg -and $cfg.Enabled -and $cfg.Host) {
+            Write-Host '  Durum     : ' -NoNewline -ForegroundColor Gray
+            Write-Host 'Aktif (Doğrulanmış)' -ForegroundColor Green
+            Write-Host ("  Sunucu    : {0}:{1} (TLS/SSL: {2})" -f $cfg.Host, $cfg.Port, $(if ($cfg.UseSsl) { 'Açık' } else { 'Kapalı' })) -ForegroundColor White
+            Write-Host ("  Gönderici : {0}  |  Alıcı: {1}" -f $cfg.From, $cfg.To) -ForegroundColor White
+        }
+        else {
+            Write-Host '  Durum     : ' -NoNewline -ForegroundColor Gray
+            Write-Host 'Kapalı (Raporlar yalnızca .log dosyasına yazılır)' -ForegroundColor Yellow
+        }
+        Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
+        Write-Host '  [1] SMTP Bilgilerini Gir / Değiştir ve Doğrula' -ForegroundColor White
+        Write-Host '  [2] Mevcut SMTP Ayarlarıyla Test E-Postası Gönder' -ForegroundColor Cyan
+        Write-Host '  [3] SMTP Ayarlarını Kaldır / Devre Dışı Bırak' -ForegroundColor Yellow
+        Write-Host '  [0] Zamanlanmış Görev Menüsüne Dön' -ForegroundColor DarkGray
+        Write-Host ''
+
+        Write-Host '  Seçiminiz (0-3): ' -NoNewline -ForegroundColor Yellow
+        $sc = Read-Host
+        if ($null -eq $sc) { return }
+        switch ($sc.Trim()) {
+            '1' {
+                Write-Host ''
+                $null = Invoke-SmtpSetupWizard -RootDir $RootDir -SkipInitialPrompt
+            }
+            '2' {
+                Write-Host ''
+                if (-not $cfg -or -not $cfg.Enabled -or -not $cfg.Host) {
+                    Write-Host '  [UYARI] Kayıtlı aktif SMTP ayarı bulunamadı. Önce [1] ile SMTP ekleyin.' -ForegroundColor Yellow
+                }
+                else {
+                    Write-Host ("  [*] Test e-postası gönderiliyor ({0}:{1} -> {2})..." -f $cfg.Host, $cfg.Port, $cfg.To) -ForegroundColor Cyan
+                    $testBody = @"
+Sk-Checker (Windows) Manuel SMTP Test E-Postası
+
+Ana Makine : $($env:COMPUTERNAME)
+Tarih      : $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))
+Durum      : Mevcut SMTP yapılandırması sorunsuz çalışıyor.
+"@
+                    try {
+                        $null = Send-SkSmtpMail `
+                            -SmtpHost $cfg.Host `
+                            -Port $cfg.Port `
+                            -UseSsl $cfg.UseSsl `
+                            -Username $cfg.Username `
+                            -SecurePassword $cfg.SecurePassword `
+                            -From $cfg.From `
+                            -To $cfg.To `
+                            -Subject ("[Sk-Checker] Manuel SMTP Testi ({0})" -f $env:COMPUTERNAME) `
+                            -Body $testBody
+                        Write-Host ("  [OK] Test e-postası başarıyla gönderildi: {0}" -f $cfg.To) -ForegroundColor Green
+                    }
+                    catch {
+                        Write-Host ("  [HATA] Test e-postası gönderilemedi: {0}" -f $_.Exception.Message) -ForegroundColor Red
+                    }
+                }
+            }
+            '3' {
+                Write-Host ''
+                Save-SkSmtpConfig -RootDir $RootDir -Enabled $false
+                Write-Host '  [OK] SMTP ayarları kaldırıldı. Düzenli görevler yalnızca .log dosyası yazacaktır.' -ForegroundColor Green
+            }
+            '0' {
+                Write-Host ''
+                return
+            }
+            default {
+                Write-Host '  Lütfen 0 ile 3 arasında bir değer girin.' -ForegroundColor Red
+            }
+        }
+    }
 }
 
 function Register-SkScheduledTask {
@@ -437,39 +538,50 @@ function Invoke-WindowsScheduleWizard {
     param([Parameter(Mandatory = $true)][string]$RootDir)
 
     $line = '=' * 72
-    Write-Host $line -ForegroundColor Cyan
-    Write-Host '         ZAMANLANMIŞ GÖREV KURULUMU (WINDOWS TASK SCHEDULER)           ' -ForegroundColor White
-    Write-Host $line -ForegroundColor Cyan
-    Write-Host ''
-    Write-Host '  ÇALIŞMA SIKLIĞI SEÇİN:' -ForegroundColor Yellow
-    Write-Host '  [1] Günlük   (Her gün belirlenen saatte)' -ForegroundColor White
-    Write-Host '  [2] Haftalık (Haftanın seçilen günü ve saatinde)' -ForegroundColor White
-    Write-Host '  [3] Aylık    (Ayın seçilen günü ve saatinde)' -ForegroundColor White
-    Write-Host '  [4] Mevcut Zamanlanmış Görevi Kaldır' -ForegroundColor Yellow
-    Write-Host '  [0] İptal' -ForegroundColor DarkGray
-    Write-Host ''
-
     $freq = ''
     $freqLabel = ''
     $dow = 1
     $dom = 1
 
     while ($true) {
-        Write-Host '  Seçiminiz (0-4): ' -NoNewline -ForegroundColor Yellow
+        $existingSmtp = Get-SkSmtpConfig -RootDir $RootDir
+        Write-Host $line -ForegroundColor Cyan
+        Write-Host '         ZAMANLANMIŞ GÖREV KURULUMU (WINDOWS TASK SCHEDULER)           ' -ForegroundColor White
+        Write-Host $line -ForegroundColor Cyan
+        if ($existingSmtp -and $existingSmtp.Enabled -and $existingSmtp.Host) {
+            Write-Host '  Mevcut SMTP : ' -NoNewline -ForegroundColor Gray
+            Write-Host ("Aktif -> {0} ({1}:{2})" -f $existingSmtp.To, $existingSmtp.Host, $existingSmtp.Port) -ForegroundColor Green
+        }
+        else {
+            Write-Host '  Mevcut SMTP : ' -NoNewline -ForegroundColor Gray
+            Write-Host 'Kapalı (yalnızca .log dosyası yazılır)' -ForegroundColor Yellow
+        }
+        Write-Host ''
+        Write-Host '  İŞLEM SEÇİN:' -ForegroundColor Yellow
+        Write-Host '  [1] Günlük Görev Kur    (Her gün belirlenen saatte)' -ForegroundColor White
+        Write-Host '  [2] Haftalık Görev Kur  (Haftanın seçilen günü ve saatinde)' -ForegroundColor White
+        Write-Host '  [3] Aylık Görev Kur     (Ayın seçilen günü ve saatinde)' -ForegroundColor White
+        Write-Host '  [4] SMTP Ayarlarını Yönet (Ekle / Değiştir / Test Et / Kaldır)' -ForegroundColor Cyan
+        Write-Host '  [5] Mevcut Zamanlanmış Görevi Kaldır' -ForegroundColor Yellow
+        Write-Host '  [0] İptal / Çıkış' -ForegroundColor DarkGray
+        Write-Host ''
+
+        Write-Host '  Seçiminiz (0-5): ' -NoNewline -ForegroundColor Yellow
         $ch = Read-Host
         if ($null -eq $ch) { return }
         switch ($ch.Trim()) {
             '1' { $freq = 'Daily';   $freqLabel = 'Günlük';   break }
             '2' { $freq = 'Weekly';  $freqLabel = 'Haftalık'; break }
             '3' { $freq = 'Monthly'; $freqLabel = 'Aylık';    break }
-            '4' { $null = Unregister-SkScheduledTask; return }
+            '4' { Invoke-WindowsSmtpMenu -RootDir $RootDir; continue }
+            '5' { $null = Unregister-SkScheduledTask; continue }
             '0' {
                 Write-Host ''
-                Write-Host '  [BİLGİ] Görev kurulumu iptal edildi.' -ForegroundColor Yellow
+                Write-Host '  [BİLGİ] Görev kurulumundan çıkıldı.' -ForegroundColor Yellow
                 Write-Host ''
                 return
             }
-            default { Write-Host '  Lütfen 0 ile 4 arasında bir değer girin.' -ForegroundColor Red }
+            default { Write-Host '  Lütfen 0 ile 5 arasında bir değer girin.' -ForegroundColor Red; Write-Host '' }
         }
         if ($freq) { break }
     }
@@ -525,7 +637,30 @@ function Invoke-WindowsScheduleWizard {
     }
     Write-Host ''
 
-    $smtpRes = Invoke-SmtpSetupWizard -RootDir $RootDir
+    $existingSmtp = Get-SkSmtpConfig -RootDir $RootDir
+    $smtpRes = $null
+    if ($existingSmtp -and $existingSmtp.Enabled -and $existingSmtp.Host) {
+        Write-Host ("  [i] Kayıtlı doğrulanmış SMTP ayarı bulundu: {0} ({1}:{2})" -f $existingSmtp.To, $existingSmtp.Host, $existingSmtp.Port) -ForegroundColor Cyan
+        $useExisting = $true
+        while ($true) {
+            Write-Host '  Bu mevcut SMTP ayarını görevde kullanmak istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow
+            $uAns = Read-Host
+            if ($null -eq $uAns) { break }
+            $up = $uAns.Trim().ToUpperInvariant()
+            if ($up -in @('E', 'EVET', 'Y', 'YES')) { $useExisting = $true; Write-Host ''; break }
+            if ($up -in @('H', 'HAYIR', 'HAYİR', 'N', 'NO')) { $useExisting = $false; Write-Host ''; break }
+            Write-Host '  Lütfen E veya H girin.' -ForegroundColor Red
+        }
+        if ($useExisting) {
+            $smtpRes = [PSCustomObject]@{ Enabled = $true; Host = $existingSmtp.Host; Port = $existingSmtp.Port; To = $existingSmtp.To }
+        }
+        else {
+            $smtpRes = Invoke-SmtpSetupWizard -RootDir $RootDir
+        }
+    }
+    else {
+        $smtpRes = Invoke-SmtpSetupWizard -RootDir $RootDir
+    }
     $regRes = Register-SkScheduledTask `
         -RootDir $RootDir `
         -Frequency $freq `
@@ -633,4 +768,4 @@ Ayrıntılı rapor ekte ($(Split-Path -Leaf $LogPath)) yer almaktadır.
     }
 }
 
-Export-ModuleMember -Function Get-SkSmtpConfig, Save-SkSmtpConfig, Send-SkSmtpMail, Invoke-SmtpSetupWizard, Register-SkScheduledTask, Unregister-SkScheduledTask, Invoke-WindowsScheduleWizard, Send-WindowsReportEmailIfEnabled
+Export-ModuleMember -Function Get-SkSmtpConfig, Save-SkSmtpConfig, Send-SkSmtpMail, Invoke-SmtpSetupWizard, Invoke-WindowsSmtpMenu, Register-SkScheduledTask, Unregister-SkScheduledTask, Invoke-WindowsScheduleWizard, Send-WindowsReportEmailIfEnabled

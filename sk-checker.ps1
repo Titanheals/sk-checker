@@ -140,6 +140,8 @@ param(
 
     [switch]$AutoInstall,
 
+    [switch]$AutoUpdateContainers,
+
     [switch]$DownloadOnly,
 
     [switch]$WhatIfInstall,
@@ -519,6 +521,7 @@ if ($Json) { $localModeFlags += 'Json' }
 if ($Raw) { $localModeFlags += 'Raw' }
 $localFlagsText = if ($localModeFlags.Count -gt 0) { $localModeFlags -join ', ' } else { 'Normal' }
 $sessionUpdateReports = New-Object 'System.Collections.Generic.List[PSCustomObject]'
+$sessionContainerUpdateReports = New-Object 'System.Collections.Generic.List[PSCustomObject]'
 $localLogWritten = $false
 
 function Save-LocalExecutionLog {
@@ -536,6 +539,7 @@ function Save-LocalExecutionLog {
         -ServiceError $serviceError `
         -ContainerReport $containerReport `
         -ContainerError $containerError `
+        -ContainerUpdateReports @($sessionContainerUpdateReports) `
         -UpdateReports @($sessionUpdateReports) `
         -ElapsedSeconds $resultBundle.ElapsedSeconds `
         -ModeFlags $localFlagsText `
@@ -665,10 +669,38 @@ function Invoke-SkUpdaterAutoUpdate {
     }
 }
 
+function Invoke-SkUpdaterContainerUpdate {
+    param([bool]$SkipConfirm = $false)
+
+    if (-not $containerReport) {
+        Write-SkUpdaterError -Scope 'Containers' -Message $(if ($containerError) { $containerError } else { 'Konteyner taramasi atlandi.' })
+        return
+    }
+
+    $targets = @(Resolve-ContainerUpdateTargets -ContainerReport $containerReport)
+    $shouldRun = if ($SkipConfirm) {
+        ($targets.Count -gt 0)
+    }
+    else {
+        Confirm-ContainerUpdates -Targets $targets
+    }
+
+    if (-not $shouldRun) {
+        return
+    }
+
+    $updReport = Update-VulnerableContainers -Targets $targets -WhatIfInstall:$WhatIfInstall -Verbose:$isVerbose
+    $sessionContainerUpdateReports.Add($updReport)
+    Show-ContainerUpdateSummary -UpdateReport $updReport
+}
+
 if ($AutoInstall -and -not $SkipUpdatePrompt) {
     Invoke-SkUpdaterAutoUpdate -SkipConfirm $true
 }
-elseif (-not $SkipMenu) {
+if ($AutoUpdateContainers -and -not $SkipContainers -and $containerReport -and $containerReport.TotalCves -gt 0) {
+    Invoke-SkUpdaterContainerUpdate -SkipConfirm $true
+}
+if (-not $AutoInstall -and -not $AutoUpdateContainers -and -not $SkipMenu) {
     while ($true) {
         $choice = Show-SkUpdaterMenu -CveReport $cveReport -ServiceReport $serviceReport -ContainerReport $containerReport
         switch ($choice) {
@@ -714,6 +746,9 @@ elseif (-not $SkipMenu) {
                 else {
                     Write-SkUpdaterError -Scope 'Containers' -Message $(if ($containerError) { $containerError } else { 'Konteyner taramasi atlandi.' })
                 }
+            }
+            '7' {
+                Invoke-SkUpdaterContainerUpdate -SkipConfirm $false
             }
             '0' {
                 break
