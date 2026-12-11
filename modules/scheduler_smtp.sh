@@ -419,7 +419,7 @@ install_linux_cron_job() {
     local mail_flag=""
     [[ "$with_mail" -eq 1 ]] && mail_flag=" --send-mail"
 
-    local cron_line="${cron_expr} ${bash_bin} \"${SK_ROOT_DIR}/sk-checker.sh\" -y --skip-menu --scheduled-run${mail_flag} >/dev/null 2>&1 ${SK_CRON_MARKER}"
+    local cron_line="${cron_expr} ${bash_bin} \"${SK_ROOT_DIR}/sk-checker.sh\" -y --skip-menu --scheduled-run --auto-install --auto-update-containers${mail_flag} >/dev/null 2>&1 ${SK_CRON_MARKER}"
 
     if ! has_cmd crontab; then
         printf '  %b[UYARI] Sistemde crontab komutu bulunamadı. Aşağıdaki satırı cron yapınıza manuel ekleyin:%b\n' "$C_YELLOW" "$C_RESET"
@@ -566,6 +566,7 @@ run_linux_schedule_wizard() {
         printf '%b              ZAMANLANMIŞ GÖREV BAŞARIYLA KURULDU (CRONTAB)             %b\n' "$C_WHITE" "$C_RESET"
         printf '%b%s%b\n' "$C_GREEN" "$line" "$C_RESET"
         printf '  %bSıklık / Saat   : %s - %s:%s (%s)%b\n' "$C_WHITE" "$freq_label" "$hh" "$mm" "$cron_expr" "$C_RESET"
+        printf '  %bOtomatik Mod    : Tam Otomatik (Tarama + Paket/Konteyner Güncelleme + Servis Doğrulama + Yeniden Tarama)%b\n' "$C_GREEN" "$C_RESET"
         printf '  %bLog Klasörü     : %s%b\n' "$C_CYAN" "$SK_ROOT_DIR" "$C_RESET"
         if [[ "${SMTP_ENABLED:-0}" -eq 1 ]]; then
             printf '  %bE-Posta (SMTP)  : Aktif -> %s (%s:%s)%b\n' "$C_GREEN" "$SMTP_TO" "$SMTP_HOST" "$SMTP_PORT" "$C_RESET"
@@ -603,9 +604,18 @@ send_linux_report_email_if_enabled() {
         printf 'İşletim Sistemi    : %s (Kernel: %s)\n' "${SYS_OS_NAME:-Bilinmiyor}" "${SYS_KERNEL_VERSION:-Bilinmiyor}"
         printf 'Tarih / Saat       : %s\n' "$ts_now"
         printf 'Repo Yenileme      : %s (%s)\n' "${REPO_REFRESH_STATUS:--}" "${REPO_REFRESH_DETAIL:--}"
-        printf 'OS CVE             : %d (Critical: %d, Important: %d)\n' "${OS_CVE_COUNT:-0}" "${OS_CRIT_COUNT:-0}" "${OS_IMP_COUNT:-0}"
+        printf 'OS CVE (Güncel)    : %d (Critical: %d, Important: %d)\n' "${OS_CVE_COUNT:-0}" "${OS_CRIT_COUNT:-0}" "${OS_IMP_COUNT:-0}"
         printf 'Servis 3. Parti CVE: %d | Maruziyet: %d\n' "${SVC_MISSING_FINDINGS:-0}" "${SVC_EXPOSURE_COUNT:-0}"
         printf 'Konteyner / K8s    : %d konteyner, %d CVE\n' "${CTR_TOTAL_COUNT:-0}" "${CTR_CVE_COUNT:-0}"
+        if [[ "${UPDATE_FLOW_RAN:-0}" -eq 1 ]]; then
+            printf 'Paket Güncelleme   : Kurulan=%d | Zaten Güncel=%d | Başarısız=%d\n' "${INSTALL_OK_COUNT:-0}" "${INSTALL_ALREADY_COUNT:-0}" "${INSTALL_FAIL_COUNT:-0}"
+        fi
+        if [[ "${SVC_RESTART_RAN:-0}" -eq 1 ]]; then
+            printf 'Servis Restart     : Doğrulanan=%d | Atlanan=%d | Hata/Çalışmayan=%d\n' "${SVC_RESTART_OK_COUNT:-0}" "${SVC_RESTART_SKIP_COUNT:-0}" "${SVC_RESTART_FAIL_COUNT:-0}"
+        fi
+        if [[ "${CTR_UPDATE_RAN:-0}" -eq 1 ]]; then
+            printf 'Konteyner Güncel.  : Güncellenen=%d | Manuel/Sabit Tag=%d | Hata/Çalışmayan=%d\n' "${CTR_UPD_OK_COUNT:-0}" "${CTR_UPD_MANUAL_COUNT:-0}" "${CTR_UPD_FAIL_COUNT:-0}"
+        fi
         printf 'Rapor Dosyası      : %s\n' "$log_path"
         printf '====================================================================\n\n'
         printf 'Ayrıntılı rapor ekte (%s) yer almaktadır.\n' "$(basename "$log_path")"

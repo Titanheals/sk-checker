@@ -79,7 +79,7 @@ skchecker/
 5. **Reboot Olmadan Güvenli Servis Yeniden Başlatma** (`modules/repo_updater.sh`):
    - Güncellemeleri dağıtımın kendi paket yöneticisi üzerinden etkileşimsiz kurar (`--what-if` ve `--download-only` destekli).
    - Kurulum sonrası sistemi yeniden başlatmaz (`reboot` yapmaz); güncellenen paketlerden ve paylaşımlı kütüphanelerden (`needrestart`, `needs-restarting`, `zypper ps` veya `/proc/<pid>/maps`) etkilenen aktif servisleri güvenli biçimde yeniden başlatır (`dbus`, `systemd-*`, oturum ve ağ servisleri korunur; `--no-restart` ile atlanabilir).
-   - Yeniden başlatılacak servisler arasında **SSH (`ssh`/`sshd`)** varsa her zaman **en sona** alır ve başlatmadan önce bağlantı kopma uyarısı vererek açık onay ister.
+   - Tek seferlik çalıştırmada mevcut bağlantının kopmaması için **SSH (`ssh`/`sshd`)** servisi yeniden başlatılmaz (`Atlandı (SSH)` olarak raporlanır).
 
 6. **Konteyner ve Kubernetes CVE Denetimi & Otomatik Güncelleme** (`modules/container_checker.sh`):
    - Çalışan **Docker**, **Podman**, **containerd (`crictl`)** ve **Kubernetes (`kubectl`)** konteyner/podlarını keşfeder.

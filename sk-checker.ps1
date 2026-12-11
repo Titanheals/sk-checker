@@ -225,6 +225,8 @@ Import-Utf8Module -Path $schModulePath
 if ($ScheduledRun) {
     $Yes = $true
     $SkipMenu = $true
+    if (-not $SkipUpdatePrompt) { $AutoInstall = $true }
+    if (-not $SkipContainers) { $AutoUpdateContainers = $true }
 }
 
 $isInteractiveOutput = (-not $Json) -and (-not $Raw) -and (-not $ScheduledRun)
@@ -512,9 +514,11 @@ $resultBundle = [PSCustomObject]@{
 }
 
 $localModeFlags = @()
+if ($ScheduledRun) { $localModeFlags += 'ScheduledRun' }
 if ($WhatIfInstall) { $localModeFlags += 'WhatIfInstall' }
 if ($DownloadOnly) { $localModeFlags += 'DownloadOnly' }
 if ($AutoInstall) { $localModeFlags += 'AutoInstall' }
+if ($AutoUpdateContainers) { $localModeFlags += 'AutoUpdateContainers' }
 if ($NoRestart) { $localModeFlags += 'NoRestart' }
 if ($OnlyMissing) { $localModeFlags += 'OnlyMissing' }
 if ($Json) { $localModeFlags += 'Json' }
@@ -522,6 +526,8 @@ if ($Raw) { $localModeFlags += 'Raw' }
 $localFlagsText = if ($localModeFlags.Count -gt 0) { $localModeFlags -join ', ' } else { 'Normal' }
 $sessionUpdateReports = New-Object 'System.Collections.Generic.List[PSCustomObject]'
 $sessionContainerUpdateReports = New-Object 'System.Collections.Generic.List[PSCustomObject]'
+$pendingRebootRequired = $false
+$pendingRebootKbs = New-Object 'System.Collections.Generic.List[string]'
 $localLogWritten = $false
 
 function Save-LocalExecutionLog {
@@ -553,6 +559,8 @@ function Save-LocalExecutionLog {
             -CveReport $cveReport `
             -ServiceReport $serviceReport `
             -ContainerReport $containerReport `
+            -UpdateReports @($sessionUpdateReports) `
+            -ContainerUpdateReports @($sessionContainerUpdateReports) `
             -Silent $Silent
     }
 }
@@ -583,7 +591,10 @@ if (-not $SkipServices -and $serviceError) {
 Show-SkUpdaterCompletionSummary -VersionInfo $versionInfo -CveReport $cveReport -ServiceReport $serviceReport -ContainerReport $containerReport -Elapsed $stopwatch.Elapsed
 
 function Invoke-SkUpdaterAutoUpdate {
-    param([bool]$SkipConfirm = $false)
+    param(
+        [bool]$SkipConfirm = $false,
+        [bool]$DeferReboot = $false
+    )
 
     $requiredKbs = @(if ($cveReport -and $cveReport.RequiredKbs) { $cveReport.RequiredKbs })
     $serviceTargets = @(if ($serviceReport -and $serviceReport.PSObject.Properties['UpdatableThirdParty'] -and $serviceReport.UpdatableThirdParty) { $serviceReport.UpdatableThirdParty })
@@ -655,15 +666,75 @@ function Invoke-SkUpdaterAutoUpdate {
     $sessionUpdateReports.Add($mergedReport)
     Show-CatalogInstallSummary -InstallReport $mergedReport
 
-    if ($mergedReport.RebootRequired -and -not $DownloadOnly -and -not $NoRestart) {
-        $doRestart = Confirm-SkUpdaterRestart -RebootKbs $mergedReport.RebootRequiredKbs
-        if ($doRestart) {
-            if ($WhatIfInstall) {
-                Write-Host '  [TEST MODU] Restart-Computer simulasyon nedeniyle calistirilmadi.' -ForegroundColor Cyan
+    # Tum guncellemeler bittikten sonra yeniden tarama yap (yeniden baslatma bundan sonra sorulur)
+    if (-not $DownloadOnly -and -not $WhatIfInstall -and $mergedReport.InstalledCount -gt 0) {
+        $rescanSw = [System.Diagnostics.Stopwatch]::StartNew()
+        if ($isInteractiveOutput) {
+            Write-PostUpdateRescanHeader
+        }
+        $script:versionInfo = Get-WindowsVersionInfo -Verbose:$isVerbose
+        if (-not $SkipCve) {
+            $rCveParams = @{
+                VersionInfo = $script:versionInfo
+                Months      = $Months
+                CacheDir    = $cacheDir
+                Verbose     = $isVerbose
             }
-            else {
-                Save-LocalExecutionLog -Silent $false
-                Restart-Computer -Force
+            if ($ReleaseId) { $rCveParams['ReleaseId'] = $ReleaseId }
+            if ($CveId) { $rCveParams['CveId'] = $CveId }
+            if ($Severity) { $rCveParams['Severity'] = $Severity }
+            if ($OnlyMissing) { $rCveParams['OnlyMissing'] = $true }
+            if ($ProductFilter) { $rCveParams['ProductFilter'] = $ProductFilter }
+            if ($OfflineFile) { $rCveParams['OfflineFile'] = $OfflineFile }
+            if ($NoCache) { $rCveParams['NoCache'] = $true }
+            try { $script:cveReport = Get-WindowsCveReport @rCveParams; $script:cveError = $null } catch { $script:cveError = $_.Exception.Message }
+        }
+        if (-not $SkipServices) {
+            $rSvcParams = @{
+                MaxNvdServices = $MaxNvdServices
+                CacheDir       = $cacheDir
+                Verbose        = $isVerbose
+            }
+            if ($script:cveReport) { $rSvcParams['OsCveReport'] = $script:cveReport }
+            if ($OnlyActiveServices) { $rSvcParams['OnlyActiveServices'] = $true }
+            if ($OnlyMissing) { $rSvcParams['OnlyMissing'] = $true }
+            if ($SkipNvd) { $rSvcParams['SkipNvd'] = $true }
+            if ($NvdApiKey) { $rSvcParams['NvdApiKey'] = $NvdApiKey }
+            if ($OfflineNvdFile) { $rSvcParams['OfflineNvdFile'] = $OfflineNvdFile }
+            if ($NoCache) { $rSvcParams['NoCache'] = $true }
+            try { $script:serviceReport = Get-ServiceCveReport @rSvcParams; $script:serviceError = $null } catch { $script:serviceError = $_.Exception.Message }
+        }
+        if (-not $SkipContainers) {
+            $rCtrParams = @{ CacheDir = $cacheDir; Verbose = $isVerbose }
+            if ($CveId) { $rCtrParams['CveId'] = $CveId }
+            if ($NoCache) { $rCtrParams['NoCache'] = $true }
+            try { $script:containerReport = Get-ContainerCveReport @rCtrParams; $script:containerError = $null } catch { $script:containerError = $_.Exception.Message }
+        }
+        $rescanSw.Stop()
+        if ($isInteractiveOutput) {
+            Show-SkUpdaterCompletionSummary -VersionInfo $script:versionInfo -CveReport $script:cveReport -ServiceReport $script:serviceReport -ContainerReport $script:containerReport -Elapsed $rescanSw.Elapsed
+        }
+    }
+
+    if ($mergedReport.RebootRequired -and -not $DownloadOnly -and -not $NoRestart) {
+        if ($DeferReboot) {
+            $script:pendingRebootRequired = $true
+            foreach ($rk in @($mergedReport.RebootRequiredKbs)) {
+                if ($rk -and -not $script:pendingRebootKbs.Contains($rk)) {
+                    $script:pendingRebootKbs.Add($rk)
+                }
+            }
+        }
+        else {
+            $doRestart = Confirm-SkUpdaterRestart -RebootKbs $mergedReport.RebootRequiredKbs
+            if ($doRestart) {
+                if ($WhatIfInstall) {
+                    Write-Host '  [TEST MODU] Restart-Computer simulasyon nedeniyle calistirilmadi.' -ForegroundColor Cyan
+                }
+                else {
+                    Save-LocalExecutionLog -Silent $false
+                    Restart-Computer -Force
+                }
             }
         }
     }
@@ -692,10 +763,17 @@ function Invoke-SkUpdaterContainerUpdate {
     $updReport = Update-VulnerableContainers -Targets $targets -WhatIfInstall:$WhatIfInstall -Verbose:$isVerbose
     $sessionContainerUpdateReports.Add($updReport)
     Show-ContainerUpdateSummary -UpdateReport $updReport
+
+    if (-not $WhatIfInstall -and $updReport.UpdatedCount -gt 0 -and -not $SkipContainers) {
+        $rCtrParams = @{ CacheDir = $cacheDir; Verbose = $isVerbose }
+        if ($CveId) { $rCtrParams['CveId'] = $CveId }
+        if ($NoCache) { $rCtrParams['NoCache'] = $true }
+        try { $script:containerReport = Get-ContainerCveReport @rCtrParams; $script:containerError = $null } catch { $script:containerError = $_.Exception.Message }
+    }
 }
 
 if ($AutoInstall -and -not $SkipUpdatePrompt) {
-    Invoke-SkUpdaterAutoUpdate -SkipConfirm $true
+    Invoke-SkUpdaterAutoUpdate -SkipConfirm $true -DeferReboot $true
 }
 if ($AutoUpdateContainers -and -not $SkipContainers -and $containerReport -and $containerReport.TotalCves -gt 0) {
     Invoke-SkUpdaterContainerUpdate -SkipConfirm $true
@@ -759,6 +837,25 @@ if (-not $AutoInstall -and -not $AutoUpdateContainers -and -not $SkipMenu) {
 }
 
 Save-LocalExecutionLog -Silent ($ScheduledRun -or $Json -or $Raw)
+
+if ($script:pendingRebootRequired -and -not $DownloadOnly -and -not $NoRestart) {
+    if ($ScheduledRun) {
+        if (-not $WhatIfInstall) {
+            Restart-Computer -Force
+        }
+    }
+    else {
+        $doRestart = Confirm-SkUpdaterRestart -RebootKbs @($script:pendingRebootKbs)
+        if ($doRestart) {
+            if ($WhatIfInstall) {
+                Write-Host '  [TEST MODU] Restart-Computer simulasyon nedeniyle calistirilmadi.' -ForegroundColor Cyan
+            }
+            else {
+                Restart-Computer -Force
+            }
+        }
+    }
+}
 
 if ($cveError -or $serviceError) {
     exit 2

@@ -375,6 +375,12 @@ function Show-SkUpdaterCompletionSummary {
     Write-Host ''
 }
 
+function Write-PostUpdateRescanHeader {
+    Write-Host '  ====================================================================' -ForegroundColor Cyan
+    Write-Host '  [*] Güncelleme sonrası doğrulama taraması başlatılıyor...' -ForegroundColor White
+    Write-Host '  ====================================================================' -ForegroundColor Cyan
+}
+
 function Write-SkUpdaterStep {
     param(
         [Parameter(Mandatory = $true)][int]$StepNumber,
@@ -935,7 +941,8 @@ function Write-SkCheckerLogReport {
                 foreach ($cur in $cuList) {
                     [void]$sb.AppendLine(("Güncellenen: {0} | Manuel/Sabit Tag: {1} | Hata: {2}" -f $cur.UpdatedCount, $cur.ManualCount, $cur.FailedCount))
                     foreach ($ci in @($cur.Results)) {
-                        [void]$sb.AppendLine(("* [{0}] {1} | {2} | {3} ({4})" -f $ci.Runtime, $ci.Target, $ci.Method, $ci.Status, $ci.Detail))
+                        $hTxt = if ($ci.PSObject.Properties['Health'] -and $ci.Health) { [string]$ci.Health } else { '-' }
+                        [void]$sb.AppendLine(("* [{0}] {1} | {2} | {3} | Doğrulama: {4} ({5})" -f $ci.Runtime, $ci.Target, $ci.Method, $ci.Status, $hTxt, $ci.Detail))
                     }
                 }
             }
@@ -996,4 +1003,4 @@ function Write-SkCheckerLogReport {
     }
 }
 
-Export-ModuleMember -Function Show-SkUpdaterBanner, Show-StartPlatformMenu, Write-StartLauncherMessage, Confirm-SkUpdaterStart, Select-SkUpdaterExecutionType, Select-SkUpdaterMode, Show-SkUpdaterCompletionSummary, Write-SkUpdaterStep, Write-SkUpdaterMinBuildStatus, Write-SkUpdaterError, Confirm-SkUpdaterCatalogInstall, Show-CatalogInstallSummary, Confirm-SkUpdaterRestart, Show-SkUpdaterMenu, Write-SkCheckerLogReport
+Export-ModuleMember -Function Show-SkUpdaterBanner, Show-StartPlatformMenu, Write-StartLauncherMessage, Write-PostUpdateRescanHeader, Confirm-SkUpdaterStart, Select-SkUpdaterExecutionType, Select-SkUpdaterMode, Show-SkUpdaterCompletionSummary, Write-SkUpdaterStep, Write-SkUpdaterMinBuildStatus, Write-SkUpdaterError, Confirm-SkUpdaterCatalogInstall, Show-CatalogInstallSummary, Confirm-SkUpdaterRestart, Show-SkUpdaterMenu, Write-SkCheckerLogReport

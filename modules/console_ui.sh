@@ -371,7 +371,9 @@ show_service_restart_summary() {
     local dash="--------------------------------------------------------------------"
 
     if [[ ! -s "$rst_file" ]]; then
-        if [[ "${SVC_DAEMON_REEXEC:-0}" -eq 1 ]]; then
+        if [[ -s "${SK_WORKDIR}/pending_ssh_restarts.tsv" ]]; then
+            printf '  %b[i] SSH servisi doğrulama taraması tamamlandıktan sonra yeniden başlatılmak üzere sıraya alındı.%b\n\n' "$C_YELLOW" "$C_RESET"
+        elif [[ "${SVC_DAEMON_REEXEC:-0}" -eq 1 ]]; then
             printf '  %b[OK] systemd daemon-reexec uygulandı; ek yeniden başlatılacak aktif servis bulunmadı.%b\n\n' "$C_GREEN" "$C_RESET"
         else
             printf '  %b[OK] Güncellemeden etkilenen yeniden başlatılacak aktif servis bulunmadı (reboot gerekmez).%b\n\n' "$C_GREEN" "$C_RESET"
@@ -387,11 +389,11 @@ show_service_restart_summary() {
     if [[ "${SVC_DAEMON_REEXEC:-0}" -eq 1 ]]; then
         printf '  %b[OK] systemd PID 1 yeniden yürütüldü (systemctl daemon-reexec).%b\n' "$C_GREEN" "$C_RESET"
     fi
-    printf '\n  %b%-24s %-22s %s%b\n' "$C_GRAY" "SERVİS" "DURUM" "NEDEN / NOT" "$C_RESET"
+    printf '\n  %b%-22s %-23s %-25s %s%b\n' "$C_GRAY" "SERVİS" "DURUM" "DOĞRULAMA" "NEDEN / NOT" "$C_RESET"
     printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
 
-    local svc st reason detail
-    while IFS=$'\t' read -r svc st reason detail; do
+    local svc st reason detail health
+    while IFS=$'\t' read -r svc st reason detail health; do
         [[ -z "$svc" ]] && continue
         local st_c="$C_RED"
         case "$st" in
@@ -399,14 +401,21 @@ show_service_restart_summary() {
             "Simüle Edildi")      st_c="$C_CYAN" ;;
             "Atlandı"*)           st_c="$C_YELLOW" ;;
         esac
+        local h_c="$C_DARKGRAY"
+        case "${health:-}" in
+            Çalışıyor*)  h_c="$C_GREEN" ;;
+            ÇALIŞMIYOR*) h_c="$C_RED" ;;
+            Dokunulmadı*) h_c="$C_YELLOW" ;;
+        esac
         local note="$reason"
-        [[ -n "$detail" && "$st" == "Hata" ]] && note="${reason} -> ${detail}"
+        [[ -n "$detail" && "$st" == Hata* ]] && note="${reason} -> ${detail}"
         [[ -n "$detail" && "$st" == "Atlandı"* ]] && note="${detail}"
         [[ -n "$detail" && "$st" == "Simüle Edildi" ]] && note="${detail}"
-        printf '  %b%-24s%b %b%-22s%b %b%s%b\n' \
-            "$C_WHITE" "$(truncate_str "$svc" 23)" "$C_RESET" \
+        printf '  %b%-22s%b %b%-23s%b %b%-25s%b %b%s%b\n' \
+            "$C_WHITE" "$(truncate_str "$svc" 21)" "$C_RESET" \
             "$st_c" "$(truncate_str "$st" 22)" "$C_RESET" \
-            "$C_DARKGRAY" "$(truncate_str "$note" 40)" "$C_RESET"
+            "$h_c" "$(truncate_str "${health:--}" 24)" "$C_RESET" \
+            "$C_DARKGRAY" "$(truncate_str "$note" 28)" "$C_RESET"
     done < "$rst_file"
 
     printf '%b%s%b\n\n' "$C_CYAN" "$line" "$C_RESET"
@@ -570,9 +579,11 @@ write_linux_execution_log() {
     log_path="${log_dir}/sk-checker-linux-${ts_file}.log"
 
     local mode_flags=()
+    [[ "${OPT_SCHEDULED_RUN:-0}" -eq 1 ]] && mode_flags+=( "Zamanlanmış Görev (--scheduled-run)" )
     [[ "${OPT_WHAT_IF:-0}" -eq 1 ]] && mode_flags+=( "Test Modu (--what-if)" )
     [[ "${OPT_DOWNLOAD_ONLY:-0}" -eq 1 ]] && mode_flags+=( "Sadece İndirme (--download-only)" )
     [[ "${OPT_AUTO_INSTALL:-0}" -eq 1 ]] && mode_flags+=( "Otomatik Kurulum (--auto-install)" )
+    [[ "${OPT_AUTO_UPDATE_CONTAINERS:-0}" -eq 1 ]] && mode_flags+=( "Otomatik Konteyner Güncelleme (--auto-update-containers)" )
     [[ "${OPT_NO_RESTART:-0}" -eq 1 ]] && mode_flags+=( "Servis Restart Kapalı (--no-restart)" )
     [[ "${OPT_SECURITY_ONLY:-0}" -eq 1 ]] && mode_flags+=( "Sadece Güvenlik (--security-only)" )
     [[ "${OPT_JSON:-0}" -eq 1 ]] && mode_flags+=( "JSON Çıktı (--json)" )
@@ -698,11 +709,11 @@ write_linux_execution_log() {
                 printf 'systemd PID 1      : systemctl daemon-reexec uygulandı\n'
             fi
             if [[ -s "$rst_file" ]]; then
-                printf '\n%-26s %-22s %s\n' "SERVİS" "DURUM" "NEDEN / NOT"
-                local rs_svc rs_st rs_rsn rs_det
-                while IFS=$'\t' read -r rs_svc rs_st rs_rsn rs_det; do
+                printf '\n%-24s %-20s %-24s %s\n' "SERVİS" "DURUM" "DOĞRULAMA" "NEDEN / NOT"
+                local rs_svc rs_st rs_rsn rs_det rs_hlt
+                while IFS=$'\t' read -r rs_svc rs_st rs_rsn rs_det rs_hlt; do
                     [[ -z "$rs_svc" ]] && continue
-                    printf '%-26s %-22s %s (%s)\n' "$rs_svc" "$rs_st" "$rs_rsn" "$rs_det"
+                    printf '%-24s %-20s %-24s %s (%s)\n' "$rs_svc" "$rs_st" "${rs_hlt:--}" "$rs_rsn" "$rs_det"
                 done < "$rst_file"
             else
                 printf 'Güncellemeden etkilenen yeniden başlatılacak aktif servis bulunmadı.\n'
@@ -746,10 +757,10 @@ write_linux_execution_log() {
                 printf '\n[Uygulanan Konteyner Güncellemeleri]\n'
                 printf 'Güncellenen: %d | Manuel/Sabit Tag: %d | Hata: %d\n' \
                     "${CTR_UPD_OK_COUNT:-0}" "${CTR_UPD_MANUAL_COUNT:-0}" "${CTR_UPD_FAIL_COUNT:-0}"
-                local u_rt u_cn u_ml u_st u_dt
-                while IFS=$'\t' read -r u_rt u_cn u_ml u_st u_dt; do
+                local u_rt u_cn u_ml u_st u_dt u_hl
+                while IFS=$'\t' read -r u_rt u_cn u_ml u_st u_dt u_hl; do
                     [[ -z "$u_cn" ]] && continue
-                    printf '* [%s] %s | %s | %s (%s)\n' "$u_rt" "$u_cn" "$u_ml" "$u_st" "$u_dt"
+                    printf '* [%s] %s | %s | Durum: %s | Doğrulama: %s | Not: %s\n' "$u_rt" "$u_cn" "$u_ml" "$u_st" "${u_hl:--}" "$u_dt"
                 done < "$ctr_uf"
             fi
         fi

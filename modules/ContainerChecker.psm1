@@ -881,10 +881,164 @@ function Confirm-ContainerUpdates {
     }
 }
 
+function Test-ContainerRunningAfterUpdate {
+    <#
+    .SYNOPSIS
+        Güncellenen veya yeniden başlatılan konteyner / Kubernetes iş yükünün gerçekten çalışır durumda olduğunu doğrular.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Method,
+
+        [Parameter()]
+        [hashtable]$Meta = @{},
+
+        [Parameter()]
+        [string]$ContainerId = '',
+
+        [Parameter()]
+        [string]$Name = '',
+
+        [Parameter()]
+        [int]$MaxAttempts = 3
+    )
+
+    if ($MaxAttempts -lt 1) { $MaxAttempts = 1 }
+
+    switch ($Method) {
+        'docker-compose' {
+            $wdir = if ($Meta -and $Meta.ContainsKey('WorkDir')) { [string]$Meta.WorkDir } else { '' }
+            $csvc = if ($Meta -and $Meta.ContainsKey('Service')) { [string]$Meta.Service } else { '' }
+            $wdirNorm = ($wdir -replace '\\', '/').TrimEnd('/').ToLowerInvariant()
+            $lastState = 'ÇALIŞMIYOR'
+
+            for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+                if ($MaxAttempts -gt 1) { Start-Sleep -Seconds 1 }
+                $psArgs = "ps --filter `"label=com.docker.compose.service=$csvc`" --filter `"status=running`" --format `"{{.Label \`"com.docker.compose.project.working_dir\`"}}|{{.Status}}`""
+                $psRes = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments $psArgs -TimeoutSeconds 8
+                if ($psRes.Success -and $psRes.StdOut) {
+                    $lines = @($psRes.StdOut -split "`r?`n" | Where-Object { $_.Trim() -ne '' })
+                    $matchedStatus = ''
+                    $fallbackStatus = ''
+                    foreach ($ln in $lines) {
+                        $parts = $ln -split '\|', 2
+                        if ($parts.Count -eq 2) {
+                            $rowWdir = ($parts[0].Trim() -replace '\\', '/').TrimEnd('/').ToLowerInvariant()
+                            $rowSt = $parts[1].Trim()
+                            if ($wdirNorm -and $rowWdir -eq $wdirNorm) {
+                                $matchedStatus = $rowSt
+                                break
+                            }
+                            if (-not $fallbackStatus) { $fallbackStatus = $rowSt }
+                        }
+                        else {
+                            if (-not $fallbackStatus) { $fallbackStatus = $ln.Trim() }
+                        }
+                    }
+
+                    $activeStatus = if ($matchedStatus) { $matchedStatus } elseif (-not $wdirNorm) { $fallbackStatus } else { '' }
+                    if (-not $activeStatus -and $fallbackStatus -and $lines.Count -eq 1) {
+                        # Bazı ortamlarda working_dir etiketi boş/farklı formatta gelebilir
+                        $activeStatus = $fallbackStatus
+                    }
+
+                    if ($activeStatus) {
+                        if ($activeStatus -match '(?i)unhealthy') {
+                            $lastState = 'SAĞLIKSIZ (Unhealthy)'
+                        }
+                        elseif ($activeStatus -match '(?i)restarting') {
+                            $lastState = 'ÇALIŞMIYOR (Restarting)'
+                        }
+                        else {
+                            return [PSCustomObject]@{ Running = $true; Label = 'Çalışıyor (Doğrulandı)' }
+                        }
+                    }
+                    else {
+                        $lastState = 'ÇALIŞMIYOR'
+                    }
+                }
+                else {
+                    $lastState = 'ÇALIŞMIYOR'
+                }
+            }
+
+            return [PSCustomObject]@{ Running = $false; Label = $lastState }
+        }
+
+        'k8s-rollout' {
+            $kNs = if ($Meta -and $Meta.ContainsKey('Namespace')) { [string]$Meta.Namespace } else { 'default' }
+            $kKind = if ($Meta -and $Meta.ContainsKey('Kind')) { [string]$Meta.Kind } else { 'Deployment' }
+            $kName = if ($Meta -and $Meta.ContainsKey('Name')) { [string]$Meta.Name } else { '' }
+            $lastLabel = 'ÇALIŞMIYOR (0/0 Pod Ready)'
+
+            for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+                if ($attempt -gt 1) { Start-Sleep -Seconds 1 }
+                $jp = if ($kKind -eq 'DaemonSet') {
+                    '{.status.numberReady}|{.status.desiredNumberScheduled}'
+                }
+                else {
+                    '{.status.readyReplicas}|{.status.replicas}'
+                }
+
+                $kRes = Invoke-CtrProcessWithTimeout -FileName 'kubectl' -Arguments "get $kKind $kName -n $kNs --request-timeout=8s -o jsonpath=`"$jp`"" -TimeoutSeconds 10
+                if ($kRes.Success -and $kRes.StdOut) {
+                    $kp = $kRes.StdOut.Trim() -split '\|'
+                    $ready = 0; $desired = 0
+                    if ($kp.Count -ge 1 -and $kp[0].Trim() -match '^\d+$') { $ready = [int]$kp[0].Trim() }
+                    if ($kp.Count -ge 2 -and $kp[1].Trim() -match '^\d+$') { $desired = [int]$kp[1].Trim() }
+
+                    if ($ready -gt 0 -and $ready -ge $desired) {
+                        return [PSCustomObject]@{ Running = $true; Label = ("Çalışıyor ({0}/{1} Pod Ready)" -f $ready, $desired) }
+                    }
+                    $lastLabel = ("ÇALIŞMIYOR ({0}/{1} Pod Ready)" -f $ready, $desired)
+                }
+                else {
+                    $lastLabel = 'ÇALIŞMIYOR (Pod durumu alınamadı)'
+                }
+            }
+
+            return [PSCustomObject]@{ Running = $false; Label = $lastLabel }
+        }
+
+        { $_ -in @('podman-autoupdate', 'podman-standalone', 'docker-standalone') } {
+            $cli = if ($Method -like 'podman*') { 'podman' } else { 'docker' }
+            $cid = if ($ContainerId) { $ContainerId } elseif ($Meta -and $Meta.ContainsKey('ContainerId')) { [string]$Meta.ContainerId } else { '' }
+            if (-not $cid) {
+                return [PSCustomObject]@{ Running = $false; Label = 'Doğrulanamadı' }
+            }
+
+            $lastLabel = 'ÇALIŞMIYOR'
+            for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+                if ($attempt -gt 1) { Start-Sleep -Seconds 1 }
+                $ir = Invoke-CtrProcessWithTimeout -FileName $cli -Arguments "inspect --format `"{{.State.Running}}|{{.State.Status}}`" $cid" -TimeoutSeconds 8
+                if ($ir.Success -and $ir.StdOut) {
+                    $ip = $ir.StdOut.Trim() -split '\|'
+                    $isRun = ($ip.Count -ge 1 -and $ip[0].Trim().ToLowerInvariant() -eq 'true')
+                    $stTxt = if ($ip.Count -ge 2) { $ip[1].Trim() } else { '' }
+                    if ($isRun) {
+                        return [PSCustomObject]@{ Running = $true; Label = 'Çalışıyor (Doğrulandı)' }
+                    }
+                    $lastLabel = if ($stTxt) { "ÇALIŞMIYOR ($stTxt)" } else { 'ÇALIŞMIYOR' }
+                }
+                else {
+                    $lastLabel = 'ÇALIŞMIYOR'
+                }
+            }
+
+            return [PSCustomObject]@{ Running = $false; Label = $lastLabel }
+        }
+
+        default {
+            return [PSCustomObject]@{ Running = $false; Label = '-' }
+        }
+    }
+}
+
 function Update-VulnerableContainers {
     <#
     .SYNOPSIS
-        CVE tespit edilen konteynerleri güvenli yöntemle günceller (-WhatIfInstall destekli).
+        CVE tespit edilen konteynerleri güvenli yöntemle günceller ve sonrasında çalışır durumda olduğunu doğrular (-WhatIfInstall destekli).
     #>
     [CmdletBinding()]
     param(
@@ -931,13 +1085,13 @@ function Update-VulnerableContainers {
             if ($WhatIfInstall) {
                 $simExe = if ($exe) { "$exe $prefix".Trim() } else { 'docker compose' }
                 Write-Host ("  [TEST MODU] ({0}) {1}{2} pull {3} && up -d --no-deps {3}" -f $wdir, $simExe, $fArgStr, $csvc) -ForegroundColor Cyan
-                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Simüle Edildi'; Detail = "Test modu: compose pull + up -d ($csvc)" })
+                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Simüle Edildi'; Health = 'Simülasyon'; Detail = "Test modu: compose pull + up -d ($csvc)" })
                 $okCnt++
                 continue
             }
 
             if (-not $exe) {
-                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata'; Detail = 'docker compose komutu bulunamadı' })
+                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata'; Health = 'Doğrulanamadı'; Detail = 'docker compose komutu bulunamadı' })
                 $failCnt++
                 continue
             }
@@ -949,16 +1103,22 @@ function Update-VulnerableContainers {
             $upRes = if ($pullRes.Success) { Invoke-CtrProcessWithTimeout -FileName $exe -Arguments $upArgs -TimeoutSeconds 90 -WorkingDirectory $wdir } else { $null }
 
             if ($pullRes.Success -and $upRes -and $upRes.Success) {
+                $chk = Test-ContainerRunningAfterUpdate -Method 'docker-compose' -Meta $t.Meta -ContainerId $t.ContainerId -Name $t.Name
                 $newInsp = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "image inspect --format `"{{.Id}}`" $($t.Image)" -TimeoutSeconds 8
                 $newId = if ($newInsp.Success) { $newInsp.StdOut.Trim() } else { '' }
-                if ($newId -and $oldImgId -and $newId -ne $oldImgId) {
-                    Write-Host ("      [OK] {0} yeni imajla güncellendi." -f $csvc) -ForegroundColor Green
-                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Güncellendi'; Detail = 'Yeni imaj çekildi ve servis yeniden oluşturuldu' })
+                if (-not $chk.Running) {
+                    Write-Host ("      [HATA] {0} güncellendi ancak şu anda ÇALIŞMIYOR ({1})!" -f $csvc, $chk.Label) -ForegroundColor Red
+                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata (Çalışmıyor)'; Health = $chk.Label; Detail = 'Güncelleme sonrası konteyner çalışır durumda değil' })
+                    $failCnt++
+                }
+                elseif ($newId -and $oldImgId -and $newId -ne $oldImgId) {
+                    Write-Host ("      [OK] {0} yeni imajla güncellendi -> Doğrulama: {1}." -f $csvc, $chk.Label) -ForegroundColor Green
+                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Güncellendi'; Health = $chk.Label; Detail = 'Yeni imaj çekildi ve servis yeniden oluşturuldu' })
                     $okCnt++
                 }
                 else {
-                    Write-Host ("      [BİLGİ] {0} için aynı imaj (sabit tag veya yerel build)." -f $csvc) -ForegroundColor Yellow
-                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Aynı İmaj (Sabit Tag)'; Detail = 'Tag için yeni yama yok; compose imaj sürümünü yükseltin' })
+                    Write-Host ("      [BİLGİ] {0} için aynı imaj (sabit tag veya yerel build) -> Doğrulama: {1}." -f $csvc, $chk.Label) -ForegroundColor Yellow
+                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Aynı İmaj (Sabit Tag)'; Health = $chk.Label; Detail = 'Tag için yeni yama yok; compose imaj sürümünü yükseltin' })
                     $manualCnt++
                 }
             }
@@ -966,8 +1126,10 @@ function Update-VulnerableContainers {
                 $errTxt = if (-not $pullRes.Success) { $pullRes.StdErr } elseif ($upRes) { $upRes.StdErr } else { 'Bilinmeyen hata' }
                 $errShort = (($errTxt -replace '[\r\n]+', ' ').Trim())
                 if ($errShort.Length -gt 80) { $errShort = $errShort.Substring(0, 77) + '...' }
-                Write-Host ("      [HATA] {0} Compose güncellemesi başarısız: {1}" -f $csvc, $errShort) -ForegroundColor Red
-                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata'; Detail = $errShort })
+                $chk = Test-ContainerRunningAfterUpdate -Method 'docker-compose' -Meta $t.Meta -ContainerId $t.ContainerId -Name $t.Name -MaxAttempts 1
+                $hTxt = if ($chk.Running) { 'Çalışıyor (Eski İmaj)' } else { $chk.Label }
+                Write-Host ("      [HATA] {0} Compose güncellemesi başarısız: {1} (Durum: {2})" -f $csvc, $errShort, $hTxt) -ForegroundColor Red
+                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata'; Health = $hTxt; Detail = $errShort })
                 $failCnt++
             }
         }
@@ -978,7 +1140,7 @@ function Update-VulnerableContainers {
 
             if ($WhatIfInstall) {
                 Write-Host ("  [TEST MODU] kubectl rollout restart {0}/{1} -n {2}" -f $kKind, $kName, $kNs) -ForegroundColor Cyan
-                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Simüle Edildi'; Detail = 'Test modu: kubectl rollout restart' })
+                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Simüle Edildi'; Health = 'Simülasyon'; Detail = 'Test modu: kubectl rollout restart' })
                 $okCnt++
                 continue
             }
@@ -988,32 +1150,50 @@ function Update-VulnerableContainers {
             $rs = if ($rr.Success) { Invoke-CtrProcessWithTimeout -FileName 'kubectl' -Arguments "rollout status $kKind/$kName -n $kNs --timeout=90s" -TimeoutSeconds 100 } else { $null }
 
             if ($rr.Success -and $rs -and $rs.Success) {
-                Write-Host ("      [OK] {0}/{1} başarıyla yenilendi." -f $kKind, $kName) -ForegroundColor Green
-                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Güncellendi'; Detail = 'kubectl rollout restart + status OK' })
-                $okCnt++
+                $chk = Test-ContainerRunningAfterUpdate -Method 'k8s-rollout' -Meta $t.Meta -ContainerId $t.ContainerId -Name $t.Name
+                if ($chk.Running) {
+                    Write-Host ("      [OK] {0}/{1} başarıyla yenilendi -> Doğrulama: {2}." -f $kKind, $kName, $chk.Label) -ForegroundColor Green
+                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Güncellendi'; Health = $chk.Label; Detail = 'kubectl rollout restart + status OK' })
+                    $okCnt++
+                }
+                else {
+                    Write-Host ("      [HATA] {0}/{1} rollout sonrası ÇALIŞMIYOR ({2})!" -f $kKind, $kName, $chk.Label) -ForegroundColor Red
+                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata (Çalışmıyor)'; Health = $chk.Label; Detail = "Rollout sonrası hazır pod doğrulanamadı ($($chk.Label))" })
+                    $failCnt++
+                }
             }
             else {
-                Write-Host ("      [HATA] {0}/{1} rollout hatası (geri al: kubectl rollout undo {0}/{1} -n {2})." -f $kKind, $kName, $kNs) -ForegroundColor Red
-                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata'; Detail = "Rollout hatası; geri al: kubectl rollout undo $kKind/$kName -n $kNs" })
+                $chk = Test-ContainerRunningAfterUpdate -Method 'k8s-rollout' -Meta $t.Meta -ContainerId $t.ContainerId -Name $t.Name -MaxAttempts 1
+                Write-Host ("      [HATA] {0}/{1} rollout hatası (Durum: {3} | geri al: kubectl rollout undo {0}/{1} -n {2})." -f $kKind, $kName, $kNs, $chk.Label) -ForegroundColor Red
+                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata'; Health = $chk.Label; Detail = "Rollout hatası; geri al: kubectl rollout undo $kKind/$kName -n $kNs" })
                 $failCnt++
             }
         }
         elseif ($t.Method -eq 'podman-autoupdate') {
             if ($WhatIfInstall) {
                 Write-Host '  [TEST MODU] podman auto-update --dry-run' -ForegroundColor Cyan
-                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Simüle Edildi'; Detail = 'Test modu: podman auto-update' })
+                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Simüle Edildi'; Health = 'Simülasyon'; Detail = 'Test modu: podman auto-update' })
                 $okCnt++
                 continue
             }
             $pa = Invoke-CtrProcessWithTimeout -FileName 'podman' -Arguments 'auto-update' -TimeoutSeconds 120
             if ($pa.Success) {
-                Write-Host '      [OK] Podman auto-update tamamlandı.' -ForegroundColor Green
-                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Güncellendi'; Detail = 'podman auto-update tamamlandı' })
-                $okCnt++
+                $chk = Test-ContainerRunningAfterUpdate -Method 'podman-autoupdate' -Meta $t.Meta -ContainerId $t.ContainerId -Name $t.Name
+                if ($chk.Running) {
+                    Write-Host ("      [OK] Podman auto-update tamamlandı -> Doğrulama: {0}." -f $chk.Label) -ForegroundColor Green
+                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Güncellendi'; Health = $chk.Label; Detail = 'podman auto-update tamamlandı' })
+                    $okCnt++
+                }
+                else {
+                    Write-Host ("      [HATA] Podman auto-update sonrası konteyner ÇALIŞMIYOR ({0})!" -f $chk.Label) -ForegroundColor Red
+                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata (Çalışmıyor)'; Health = $chk.Label; Detail = 'podman auto-update sonrası konteyner aktif değil' })
+                    $failCnt++
+                }
             }
             else {
-                Write-Host '      [HATA] Podman auto-update başarısız oldu.' -ForegroundColor Red
-                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata'; Detail = 'podman auto-update hata döndürdü' })
+                $chk = Test-ContainerRunningAfterUpdate -Method 'podman-autoupdate' -Meta $t.Meta -ContainerId $t.ContainerId -Name $t.Name -MaxAttempts 1
+                Write-Host ("      [HATA] Podman auto-update başarısız oldu (Durum: {0})." -f $chk.Label) -ForegroundColor Red
+                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata'; Health = $chk.Label; Detail = 'podman auto-update hata döndürdü' })
                 $failCnt++
             }
         }
@@ -1021,33 +1201,35 @@ function Update-VulnerableContainers {
             $cli = if ($t.Method -eq 'podman-standalone') { 'podman' } else { 'docker' }
             if ($WhatIfInstall) {
                 Write-Host ("  [TEST MODU] {0} pull {1} (tekil konteyner silinmez)" -f $cli, $t.Image) -ForegroundColor Cyan
-                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Simüle Edildi'; Detail = "Test modu: $cli pull $($t.Image) (manuel recreate)" })
+                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Simüle Edildi'; Health = 'Simülasyon'; Detail = "Test modu: $cli pull $($t.Image) (manuel recreate)" })
                 $manualCnt++
                 continue
             }
 
             Write-Host ("  [*] Tekil konteyner için imaj kontrol ediliyor: {0} ({1})..." -f $t.Image, $t.Name) -ForegroundColor Gray
             $pr = Invoke-CtrProcessWithTimeout -FileName $cli -Arguments "pull $($t.Image)" -TimeoutSeconds 120
+            $chk = Test-ContainerRunningAfterUpdate -Method $t.Method -Meta $t.Meta -ContainerId $t.ContainerId -Name $t.Name -MaxAttempts 1
+            $hTxt = if ($chk.Running) { 'Çalışıyor (Dokunulmadı)' } else { $chk.Label }
             if ($pr.Success) {
                 $ni = Invoke-CtrProcessWithTimeout -FileName $cli -Arguments "image inspect --format `"{{.Id}}`" $($t.Image)" -TimeoutSeconds 8
                 $newId = if ($ni.Success) { $ni.StdOut.Trim() } else { '' }
                 $oldId = [string]$t.Meta.OldImageId
                 if ($newId -and $oldId -and $newId -ne $oldId) {
-                    Write-Host ("      [BİLGİ] Yeni imaj indirildi ({0}); ayar kaybı olmaması için konteyneri manuel yeniden oluşturun." -f $t.Image) -ForegroundColor Yellow
-                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Yeni İmaj İndirildi'; Detail = 'Konteyner silinmedi; yeni imajla yeniden oluşturun' })
+                    Write-Host ("      [BİLGİ] Yeni imaj indirildi ({0}); ayar kaybı olmaması için konteyneri manuel yeniden oluşturun (Durum: {1})." -f $t.Image, $hTxt) -ForegroundColor Yellow
+                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Yeni İmaj İndirildi'; Health = $hTxt; Detail = 'Konteyner silinmedi; yeni imajla yeniden oluşturun' })
                 }
                 else {
-                    Write-Host ("      [BİLGİ] Aynı imaj (sabit tag/yerel build): {0}" -f $t.Image) -ForegroundColor Yellow
-                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Aynı İmaj (Sabit Tag)'; Detail = 'Tag yükseltmesi veya Dockerfile rebuild gerekli' })
+                    Write-Host ("      [BİLGİ] Aynı imaj (sabit tag/yerel build): {0} (Durum: {1})" -f $t.Image, $hTxt) -ForegroundColor Yellow
+                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Aynı İmaj (Sabit Tag)'; Health = $hTxt; Detail = 'Tag yükseltmesi veya Dockerfile rebuild gerekli' })
                 }
             }
             else {
-                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Manuel / Rebuild'; Detail = 'Registry erişilemedi veya yerel Dockerfile imajı' })
+                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Manuel / Rebuild'; Health = $hTxt; Detail = 'Registry erişilemedi veya yerel Dockerfile imajı' })
             }
             $manualCnt++
         }
         else {
-            $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Manuel Gerekli'; Detail = 'Kontrolcü (Compose/Deployment) bulunamadı; manuel yeniden dağıtım gerekli' })
+            $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Manuel Gerekli'; Health = '-'; Detail = 'Kontrolcü (Compose/Deployment) bulunamadı; manuel yeniden dağıtım gerekli' })
             $manualCnt++
         }
     }
@@ -1075,22 +1257,32 @@ function Show-ContainerUpdateSummary {
     Write-Host $line -ForegroundColor Cyan
     Write-Host ("  Güncellenen: {0}  |  Manuel/Sabit Tag: {1}  |  Hata: {2}" -f $UpdateReport.UpdatedCount, $UpdateReport.ManualCount, $UpdateReport.FailedCount) -ForegroundColor White
     Write-Host ''
-    Write-Host ("  {0,-22} {1,-24} {2}" -f 'KONTEYNER / İŞ YÜKÜ', 'DURUM', 'NOT') -ForegroundColor Gray
+    Write-Host ("  {0,-20} {1,-22} {2,-24} {3}" -f 'KONTEYNER / İŞ YÜKÜ', 'DURUM', 'DOĞRULAMA', 'NOT') -ForegroundColor Gray
     Write-Host ('  ' + $dash) -ForegroundColor DarkGray
 
     foreach ($r in @($UpdateReport.Results)) {
-        $sc = switch ($r.Status) {
+        $sc = switch -Wildcard ($r.Status) {
             'Güncellendi'   { 'Green' }
             'Simüle Edildi' { 'Cyan' }
-            'Hata'          { 'Red' }
+            'Hata*'         { 'Red' }
             default         { 'Yellow' }
         }
-        $tShort = if ($r.Target.Length -gt 21) { $r.Target.Substring(0, 18) + '...' } else { $r.Target }
-        $sShort = if ($r.Status.Length -gt 23) { $r.Status.Substring(0, 20) + '...' } else { $r.Status }
-        $dShort = if ($r.Detail.Length -gt 34) { $r.Detail.Substring(0, 31) + '...' } else { $r.Detail }
+        $health = if ($r.PSObject.Properties['Health'] -and $r.Health) { [string]$r.Health } else { '-' }
+        $hc = switch -Wildcard ($health) {
+            'Çalışıyor*'  { 'Green' }
+            'ÇALIŞMIYOR*' { 'Red' }
+            'SAĞLIKSIZ*'  { 'Red' }
+            'Simülasyon'  { 'Cyan' }
+            default       { 'Yellow' }
+        }
+        $tShort = if ($r.Target.Length -gt 19) { $r.Target.Substring(0, 16) + '...' } else { $r.Target }
+        $sShort = if ($r.Status.Length -gt 21) { $r.Status.Substring(0, 18) + '...' } else { $r.Status }
+        $hShort = if ($health.Length -gt 23) { $health.Substring(0, 20) + '...' } else { $health }
+        $dShort = if ($r.Detail.Length -gt 32) { $r.Detail.Substring(0, 29) + '...' } else { $r.Detail }
 
-        Write-Host ("  {0,-22} " -f $tShort) -NoNewline -ForegroundColor White
-        Write-Host ("{0,-24} " -f $sShort) -NoNewline -ForegroundColor $sc
+        Write-Host ("  {0,-20} " -f $tShort) -NoNewline -ForegroundColor White
+        Write-Host ("{0,-22} " -f $sShort) -NoNewline -ForegroundColor $sc
+        Write-Host ("{0,-24} " -f $hShort) -NoNewline -ForegroundColor $hc
         Write-Host $dShort -ForegroundColor DarkGray
     }
 
@@ -1098,4 +1290,4 @@ function Show-ContainerUpdateSummary {
     Write-Host ''
 }
 
-Export-ModuleMember -Function Get-ContainerInventory, Get-ContainerCveReport, Show-ContainerCveReport, Resolve-ContainerUpdateTargets, Confirm-ContainerUpdates, Update-VulnerableContainers, Show-ContainerUpdateSummary
+Export-ModuleMember -Function Get-ContainerInventory, Get-ContainerCveReport, Show-ContainerCveReport, Resolve-ContainerUpdateTargets, Confirm-ContainerUpdates, Test-ContainerRunningAfterUpdate, Update-VulnerableContainers, Show-ContainerUpdateSummary

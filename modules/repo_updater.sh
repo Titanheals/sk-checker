@@ -160,6 +160,19 @@ exec_distro_repo_command() {
     return "$rc"
 }
 
+# Yeniden başlatma sonrasında servisin gerçekten çalıştığını (aktif olduğunu) doğrular (en fazla 3 deneme)
+verify_service_running_after_restart() {
+    local svc="$1"
+    local attempt
+    for attempt in 1 2 3; do
+        sleep 1
+        if is_service_currently_active "$svc"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 # Ana Linux distro repo güncelleme akışı (YALNIZCA CVE kodu olan paket ve servisler!)
 install_linux_repo_updates() {
     local tgt_file="${SK_WORKDIR}/cve_targets.tsv"
@@ -451,6 +464,19 @@ restart_single_service() {
     return "$rc"
 }
 
+# Yeniden başlatma sonrasında servisin gerçekten çalıştığını (aktif olduğunu) doğrular (en fazla 3 deneme)
+verify_service_running_after_restart() {
+    local svc="$1"
+    local attempt
+    for attempt in 1 2 3; do
+        sleep 1
+        if is_service_currently_active "$svc"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 # Güncellenen paketin dosya listesinden aktif servis birimlerini bulur
 collect_pkg_file_services() {
     local pkg="$1"
@@ -593,11 +619,15 @@ collect_deleted_lib_services() {
 }
 
 # Güncelleme sonrası etkilenen aktif servisleri tespit edip güvenli şekilde yeniden başlatır
+# $1 = defer_ssh (1 ise SSH servisini hemen başlatmaz; doğrulama taraması sonrası için pending_ssh_restarts.tsv'ye erteler)
 restart_affected_services() {
+    local defer_ssh="${1:-0}"
     local installed_file="${SK_WORKDIR}/installed_pkgs.txt"
     local svcs_file="${SK_WORKDIR}/services.tsv"
     local out_file="${SK_WORKDIR}/service_restarts.tsv"
+    local ssh_pending_file="${SK_WORKDIR}/pending_ssh_restarts.tsv"
     : > "$out_file"
+    : > "$ssh_pending_file"
 
     SVC_RESTART_OK_COUNT=0
     SVC_RESTART_SKIP_COUNT=0
@@ -698,7 +728,7 @@ restart_affected_services() {
         return 0
     fi
 
-    # SSH servisi varsa her zaman en sona al (diğer tüm servisler bittikten sonra uyarı/onayla başlatılsın)
+    # SSH servisi varsa her zaman en sona al
     local non_ssh_order=()
     local ssh_order=()
     local s_item
@@ -730,39 +760,53 @@ restart_affected_services() {
         fi
 
         if is_protected_system_service "$svc"; then
-            printf '%s\tAtlandı (Kritik)\t%s\tOturum/ağ/sistem kararlılığı için atlandı\n' \
+            printf '%s\tAtlandı (Kritik)\t%s\tOturum/ağ/sistem kararlılığı için atlandı\tDokunulmadı (Aktif)\n' \
                 "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" >> "$out_file"
+            SVC_RESTART_SKIP_COUNT=$(( SVC_RESTART_SKIP_COUNT + 1 ))
+            continue
+        fi
+
+        if is_ssh_service "$svc" && [[ "${OPT_SCHEDULED_RUN:-0}" -eq 0 ]]; then
+            printf '      %b[BİLGİ] Tek seferlik çalıştırmada bağlantı kopmaması için SSH servisi (%s) yeniden başlatılmadı.%b\n' "$C_YELLOW" "$svc" "$C_RESET"
+            printf '%s\tAtlandı (SSH)\t%s\tTek seferlik çalıştırmada SSH yeniden başlatılmaz (manuel: %s)\tDokunulmadı (Aktif)\n' \
+                "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" "$(sanitize_tsv_field "$cmd_str")" >> "$out_file"
             SVC_RESTART_SKIP_COUNT=$(( SVC_RESTART_SKIP_COUNT + 1 ))
             continue
         fi
 
         if [[ "$what_if" -eq 1 ]]; then
             local sim_note="Test modu: ${cmd_str}"
-            if is_ssh_service "$svc"; then
-                sim_note="Test modu (SSH en son, canlıda onay istenir): ${cmd_str}"
-            fi
-            printf '%s\tSimüle Edildi\t%s\t%s\n' \
+            printf '%s\tSimüle Edildi\t%s\t%s\tSimülasyon\n' \
                 "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" "$(sanitize_tsv_field "$sim_note")" >> "$out_file"
             SVC_RESTART_OK_COUNT=$(( SVC_RESTART_OK_COUNT + 1 ))
             continue
         fi
 
         if is_ssh_service "$svc"; then
+            if [[ "$defer_ssh" -eq 1 ]]; then
+                printf '      %b[BİLGİ] %s doğrulama taraması tamamlandıktan sonra yeniden başlatılmak üzere sıraya alındı.%b\n' "$C_YELLOW" "$svc" "$C_RESET"
+                printf '%s\t%s\t%s\n' \
+                    "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" "$(sanitize_tsv_field "$cmd_str")" >> "$ssh_pending_file"
+                continue
+            fi
+
             printf '\n  %b====================================================================%b\n' "$C_YELLOW" "$C_RESET"
             printf '  %b[UYARI] SSH SERVİSİ YENİDEN BAŞLATILACAK: %s%b\n' "$C_RED" "$svc" "$C_RESET"
             printf '  %b        SSH servisi yeniden başlatılırken mevcut uzak bağlantınız kopabilir!%b\n' "$C_YELLOW" "$C_RESET"
             printf '  %b====================================================================%b\n\n' "$C_YELLOW" "$C_RESET"
 
-            if [[ "${OPT_JSON:-0}" -eq 0 && -t 0 ]]; then
+            if [[ "${OPT_SCHEDULED_RUN:-0}" -eq 1 ]]; then
+                printf '  %b[BİLGİ] Zamanlanmış görev modunda SSH servisi (%s) otomatik yeniden başlatılıyor...%b\n' "$C_CYAN" "$svc" "$C_RESET"
+            elif [[ "${OPT_JSON:-0}" -eq 0 && -t 0 ]]; then
                 if ! confirm_yes_no "SSH servisini (${svc}) şimdi yeniden başlatmak istiyor musunuz?" "SSH servisi (${svc}) kullanıcı tarafından ertelendi."; then
-                    printf '%s\tAtlandı (SSH)\t%s\tBağlantı kopma riski nedeniyle kullanıcı onayı verilmedi\n' \
+                    printf '%s\tAtlandı (SSH)\t%s\tBağlantı kopma riski nedeniyle kullanıcı onayı verilmedi\tDokunulmadı (Aktif)\n' \
                         "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" >> "$out_file"
                     SVC_RESTART_SKIP_COUNT=$(( SVC_RESTART_SKIP_COUNT + 1 ))
                     continue
                 fi
             else
                 printf '  %b[BİLGİ] Etkileşimsiz oturumda SSH bağlantısı kopmaması için %s atlandı.%b\n' "$C_YELLOW" "$svc" "$C_RESET"
-                printf '%s\tAtlandı (SSH)\t%s\tEtkileşimsiz oturumda bağlantı kopma riski nedeniyle atlandı\n' \
+                printf '%s\tAtlandı (SSH)\t%s\tEtkileşimsiz oturumda bağlantı kopma riski nedeniyle atlandı\tDokunulmadı (Aktif)\n' \
                     "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" >> "$out_file"
                 SVC_RESTART_SKIP_COUNT=$(( SVC_RESTART_SKIP_COUNT + 1 ))
                 continue
@@ -776,10 +820,17 @@ restart_affected_services() {
         restart_single_service "$svc" "$svc_err" || r_rc=$?
 
         if [[ "$r_rc" -eq 0 ]]; then
-            printf '      %b[OK] %s yeniden başlatıldı.%b\n' "$C_GREEN" "$svc" "$C_RESET"
-            printf '%s\tYeniden Başlatıldı\t%s\t%s\n' \
-                "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" "$(sanitize_tsv_field "$cmd_str")" >> "$out_file"
-            SVC_RESTART_OK_COUNT=$(( SVC_RESTART_OK_COUNT + 1 ))
+            if verify_service_running_after_restart "$svc"; then
+                printf '      %b[OK] %s yeniden başlatıldı -> Doğrulama: ÇALIŞIYOR (Aktif).%b\n' "$C_GREEN" "$svc" "$C_RESET"
+                printf '%s\tYeniden Başlatıldı\t%s\t%s\tÇalışıyor (Doğrulandı)\n' \
+                    "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" "$(sanitize_tsv_field "$cmd_str")" >> "$out_file"
+                SVC_RESTART_OK_COUNT=$(( SVC_RESTART_OK_COUNT + 1 ))
+            else
+                printf '      %b[HATA] %s yeniden başlatıldı ancak şu anda ÇALIŞMIYOR!%b\n' "$C_RED" "$svc" "$C_RESET"
+                printf '%s\tHata (Çalışmıyor)\t%s\tYeniden başlatma sonrası servis aktif değil\tÇALIŞMIYOR\n' \
+                    "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" >> "$out_file"
+                SVC_RESTART_FAIL_COUNT=$(( SVC_RESTART_FAIL_COUNT + 1 ))
+            fi
         else
             local err_msg=""
             if [[ "$r_rc" -eq 124 ]]; then
@@ -788,12 +839,98 @@ restart_affected_services() {
                 err_msg="$(tail -n 1 "$svc_err" 2>/dev/null || echo "Çıkış kodu: ${r_rc}")"
                 err_msg="$(sanitize_tsv_field "${err_msg:-Çıkış kodu: ${r_rc}}")"
             fi
-            printf '      %b[HATA] %s yeniden başlatılamadı (%s)%b\n' "$C_RED" "$svc" "$err_msg" "$C_RESET"
-            printf '%s\tHata\t%s\t%s\n' \
-                "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" "$err_msg" >> "$out_file"
+            local post_health="ÇALIŞMIYOR"
+            if is_service_currently_active "$svc"; then
+                post_health="Aktif (Restart Hatalı)"
+            fi
+            printf '      %b[HATA] %s yeniden başlatılamadı (%s | Durum: %s)%b\n' "$C_RED" "$svc" "$err_msg" "$post_health" "$C_RESET"
+            printf '%s\tHata\t%s\t%s\t%s\n' \
+                "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" "$err_msg" "$post_health" >> "$out_file"
             SVC_RESTART_FAIL_COUNT=$(( SVC_RESTART_FAIL_COUNT + 1 ))
         fi
     done
 
+    return 0
+}
+
+# Doğrulama taraması tamamlandıktan sonra ertelenmiş SSH servislerini uyarı ve onayla yeniden başlatır
+restart_deferred_ssh_services() {
+    local ssh_pending_file="${SK_WORKDIR}/pending_ssh_restarts.tsv"
+    local out_file="${SK_WORKDIR}/service_restarts.tsv"
+    if [[ "${OPT_SCHEDULED_RUN:-0}" -eq 0 ]]; then
+        : > "$ssh_pending_file"
+        return 0
+    fi
+    [[ ! -s "$ssh_pending_file" ]] && return 0
+
+    local svc reason cmd_str
+    while IFS=$'\t' read -r svc reason cmd_str; do
+        [[ -z "$svc" ]] && continue
+        if ! is_service_currently_active "$svc"; then
+            continue
+        fi
+
+        printf '\n  %b====================================================================%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b[UYARI] SSH SERVİSİ YENİDEN BAŞLATILACAK: %s%b\n' "$C_RED" "$svc" "$C_RESET"
+        printf '  %b        Güncellemeler ve doğrulama taraması tamamlandı.%b\n' "$C_WHITE" "$C_RESET"
+        printf '  %b        SSH servisi yeniden başlatılırken mevcut uzak bağlantınız kopabilir!%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b====================================================================%b\n\n' "$C_YELLOW" "$C_RESET"
+
+        if [[ "${OPT_SCHEDULED_RUN:-0}" -eq 1 ]]; then
+            printf '  %b[BİLGİ] Zamanlanmış görev modunda ertelenmiş SSH servisi (%s) otomatik yeniden başlatılıyor...%b\n' "$C_CYAN" "$svc" "$C_RESET"
+        elif [[ "${OPT_JSON:-0}" -eq 0 && -t 0 ]]; then
+            if ! confirm_yes_no "SSH servisini (${svc}) şimdi yeniden başlatmak istiyor musunuz?" "SSH servisi (${svc}) kullanıcı tarafından ertelendi."; then
+                printf '%s\tAtlandı (SSH)\t%s\tBağlantı kopma riski nedeniyle kullanıcı onayı verilmedi\tDokunulmadı (Aktif)\n' \
+                    "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" >> "$out_file"
+                SVC_RESTART_SKIP_COUNT=$(( SVC_RESTART_SKIP_COUNT + 1 ))
+                continue
+            fi
+        else
+            printf '  %b[BİLGİ] Etkileşimsiz oturumda SSH bağlantısı kopmaması için %s atlandı.%b\n' "$C_YELLOW" "$svc" "$C_RESET"
+            printf '%s\tAtlandı (SSH)\t%s\tEtkileşimsiz oturumda bağlantı kopma riski nedeniyle atlandı\tDokunulmadı (Aktif)\n' \
+                "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" >> "$out_file"
+            SVC_RESTART_SKIP_COUNT=$(( SVC_RESTART_SKIP_COUNT + 1 ))
+            continue
+        fi
+
+        ensure_privileged_session || true
+        printf '      %b[*] Yeniden başlatılıyor: %s...%b\n' "$C_GRAY" "$svc" "$C_RESET"
+        local svc_err="${SK_WORKDIR}/svc_restart.err"
+        : > "$svc_err"
+        local r_rc=0
+        restart_single_service "$svc" "$svc_err" || r_rc=$?
+
+        if [[ "$r_rc" -eq 0 ]]; then
+            if verify_service_running_after_restart "$svc"; then
+                printf '      %b[OK] %s yeniden başlatıldı -> Doğrulama: ÇALIŞIYOR (Aktif).%b\n\n' "$C_GREEN" "$svc" "$C_RESET"
+                printf '%s\tYeniden Başlatıldı\t%s\t%s\tÇalışıyor (Doğrulandı)\n' \
+                    "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" "$(sanitize_tsv_field "$cmd_str")" >> "$out_file"
+                SVC_RESTART_OK_COUNT=$(( SVC_RESTART_OK_COUNT + 1 ))
+            else
+                printf '      %b[HATA] %s yeniden başlatıldı ancak şu anda ÇALIŞMIYOR!%b\n\n' "$C_RED" "$svc" "$C_RESET"
+                printf '%s\tHata (Çalışmıyor)\t%s\tYeniden başlatma sonrası servis aktif değil\tÇALIŞMIYOR\n' \
+                    "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" >> "$out_file"
+                SVC_RESTART_FAIL_COUNT=$(( SVC_RESTART_FAIL_COUNT + 1 ))
+            fi
+        else
+            local err_msg=""
+            if [[ "$r_rc" -eq 124 ]]; then
+                err_msg="Zaman aşımı (30 sn)"
+            else
+                err_msg="$(tail -n 1 "$svc_err" 2>/dev/null || echo "Çıkış kodu: ${r_rc}")"
+                err_msg="$(sanitize_tsv_field "${err_msg:-Çıkış kodu: ${r_rc}}")"
+            fi
+            local post_health="ÇALIŞMIYOR"
+            if is_service_currently_active "$svc"; then
+                post_health="Aktif (Restart Hatalı)"
+            fi
+            printf '      %b[HATA] %s yeniden başlatılamadı (%s | Durum: %s)%b\n\n' "$C_RED" "$svc" "$err_msg" "$post_health" "$C_RESET"
+            printf '%s\tHata\t%s\t%s\t%s\n' \
+                "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" "$err_msg" "$post_health" >> "$out_file"
+            SVC_RESTART_FAIL_COUNT=$(( SVC_RESTART_FAIL_COUNT + 1 ))
+        fi
+    done < "$ssh_pending_file"
+
+    : > "$ssh_pending_file"
     return 0
 }

@@ -887,6 +887,74 @@ confirm_linux_container_updates() {
     confirm_yes_no "Yukarıdaki CVE kodlu konteyner/iş yükleri için güncellemeyi başlatmak istiyor musunuz?" "Konteyner güncellemesi iptal edildi."
 }
 
+# Güncelleme/yeniden başlatma sonrası konteyner veya K8s iş yükünün çalıştığını doğrular
+# Çıktı: "1|durum_metni" (çalışıyor) veya "0|durum_metni" (çalışmıyor)
+verify_linux_container_running() {
+    local method="$1"
+    local meta="$2"
+    local cid="${3:-}"
+
+    case "$method" in
+        docker-compose)
+            local wdir cfiles csvc old_img_id
+            IFS='|' read -r wdir cfiles csvc old_img_id <<< "$meta"
+            local attempt st_line=""
+            for attempt in 1 2 3; do
+                sleep 1
+                st_line="$(ctr_run_cli 8 docker ps --filter "label=com.docker.compose.project.working_dir=${wdir}" --filter "label=com.docker.compose.service=${csvc}" --filter "status=running" --format '{{.Status}}' | head -n 1 || true)"
+                if [[ -n "$st_line" && "$st_line" != *unhealthy* && "$st_line" != *Restarting* ]]; then
+                    printf '1|Çalışıyor (%s)' "$(sanitize_tsv_field "$st_line")"
+                    return 0
+                fi
+            done
+            local fail_st=""
+            fail_st="$(ctr_run_cli 8 docker ps -a --filter "label=com.docker.compose.project.working_dir=${wdir}" --filter "label=com.docker.compose.service=${csvc}" --format '{{.Status}}' | head -n 1 || true)"
+            printf '0|ÇALIŞMIYOR (%s)' "$(sanitize_tsv_field "${fail_st:-Konteyner çalışmıyor}")"
+            return 1
+            ;;
+        k8s-rollout)
+            local k_ns k_kind k_name
+            IFS='|' read -r k_ns k_kind k_name <<< "$meta"
+            local jp='{.status.readyReplicas}/{.spec.replicas}'
+            [[ "$k_kind" == "DaemonSet" ]] && jp='{.status.numberReady}/{.status.desiredNumberScheduled}'
+            local rep_info="" rdy="" des=""
+            rep_info="$(ctr_run_cli 8 kubectl get "${k_kind}/${k_name}" -n "$k_ns" --request-timeout=5s -o "jsonpath=${jp}" || true)"
+            IFS='/' read -r rdy des <<< "$rep_info"
+            rdy="${rdy:-0}"; des="${des:-0}"
+            if [[ "$rdy" =~ ^[0-9]+$ && "$des" =~ ^[0-9]+$ ]] && (( rdy > 0 && rdy >= des )); then
+                printf '1|Çalışıyor (Ready: %s/%s)' "$rdy" "$des"
+                return 0
+            fi
+            printf '0|ÇALIŞMIYOR (Ready: %s/%s)' "$rdy" "$des"
+            return 1
+            ;;
+        podman-autoupdate|podman-standalone)
+            local p_st=""
+            p_st="$(ctr_run_cli 8 podman inspect --format '{{.State.Running}}' "$cid" || true)"
+            if [[ "$p_st" == "true" ]]; then
+                printf '1|Çalışıyor (Doğrulandı)'
+                return 0
+            fi
+            printf '0|ÇALIŞMIYOR (Durum: %s)' "${p_st:-unknown}"
+            return 1
+            ;;
+        docker-standalone)
+            local d_st=""
+            d_st="$(ctr_run_cli 8 docker inspect --format '{{.State.Running}}' "$cid" || true)"
+            if [[ "$d_st" == "true" ]]; then
+                printf '1|Çalışıyor (Dokunulmadı)'
+                return 0
+            fi
+            printf '0|ÇALIŞMIYOR (Durum: %s)' "${d_st:-unknown}"
+            return 1
+            ;;
+        *)
+            printf '1|Kontrol edilmedi'
+            return 0
+            ;;
+    esac
+}
+
 # CVE tespit edilen konteynerleri güvenli yöntemle günceller (--what-if destekli)
 update_linux_vulnerable_containers() {
     local tgt_file="${SK_WORKDIR}/container_update_targets.tsv"
@@ -942,13 +1010,13 @@ update_linux_vulnerable_containers() {
                     (( ${#comp_cmd[@]} > 0 )) && sim_c="${comp_cmd[*]}"
                     printf '  %b[TEST MODU] (cd %s && %s pull %s && %s up -d --no-deps %s)%b\n' \
                         "$C_CYAN" "$wdir" "$sim_c" "$csvc" "$sim_c" "$csvc" "$C_RESET"
-                    printf '%s\t%s\t%s\tSimüle Edildi\tTest modu: compose pull + up -d (%s)\n' "$rt" "$cname" "$m_lbl" "$csvc" >> "$res_file"
+                    printf '%s\t%s\t%s\tSimüle Edildi\tTest modu: compose pull + up -d (%s)\tSimülasyon\n' "$rt" "$cname" "$m_lbl" "$csvc" >> "$res_file"
                     CTR_UPD_OK_COUNT=$(( CTR_UPD_OK_COUNT + 1 ))
                     continue
                 fi
 
                 if (( ${#comp_cmd[@]} == 0 )); then
-                    printf '%s\t%s\t%s\tHata\tdocker compose komutu bulunamadı\n' "$rt" "$cname" "$m_lbl" >> "$res_file"
+                    printf '%s\t%s\t%s\tHata\tdocker compose komutu bulunamadı\t-\n' "$rt" "$cname" "$m_lbl" >> "$res_file"
                     CTR_UPD_FAIL_COUNT=$(( CTR_UPD_FAIL_COUNT + 1 ))
                     continue
                 fi
@@ -961,20 +1029,30 @@ update_linux_vulnerable_containers() {
                 fi
 
                 if [[ "$pull_rc" -eq 0 && "$up_rc" -eq 0 ]]; then
-                    local new_img_id=""
-                    new_img_id="$(ctr_run_cli 8 docker image inspect --format '{{.Id}}' "$cimg" || true)"
-                    if [[ -n "$new_img_id" && -n "$old_img_id" && "$new_img_id" != "$old_img_id" ]]; then
-                        printf '      %b[OK] %s yeni imajla güncellendi.%b\n' "$C_GREEN" "$csvc" "$C_RESET"
-                        printf '%s\t%s\t%s\tGüncellendi\tYeni imaj çekildi ve servis yeniden oluşturuldu\n' "$rt" "$cname" "$m_lbl" >> "$res_file"
-                        CTR_UPD_OK_COUNT=$(( CTR_UPD_OK_COUNT + 1 ))
+                    local v_res v_ok v_msg
+                    v_res="$(verify_linux_container_running "docker-compose" "$meta" "$cid" || true)"
+                    v_ok="${v_res%%|*}"; v_msg="${v_res#*|}"
+
+                    if [[ "$v_ok" != "1" ]]; then
+                        printf '      %b[HATA] %s güncellendi ancak şu anda ÇALIŞMIYOR (%s)!%b\n' "$C_RED" "$csvc" "$v_msg" "$C_RESET"
+                        printf '%s\t%s\t%s\tHata (Çalışmıyor)\tCompose up sonrası konteyner aktif değil\t%s\n' "$rt" "$cname" "$m_lbl" "$v_msg" >> "$res_file"
+                        CTR_UPD_FAIL_COUNT=$(( CTR_UPD_FAIL_COUNT + 1 ))
                     else
-                        printf '      %b[BİLGİ] %s için aynı imaj (sabit tag veya yerel build).%b\n' "$C_YELLOW" "$csvc" "$C_RESET"
-                        printf '%s\t%s\t%s\tAynı İmaj (Sabit Tag)\tTag için yeni yama yok; compose imaj sürümünü yükseltin\n' "$rt" "$cname" "$m_lbl" >> "$res_file"
-                        CTR_UPD_MANUAL_COUNT=$(( CTR_UPD_MANUAL_COUNT + 1 ))
+                        local new_img_id=""
+                        new_img_id="$(ctr_run_cli 8 docker image inspect --format '{{.Id}}' "$cimg" || true)"
+                        if [[ -n "$new_img_id" && -n "$old_img_id" && "$new_img_id" != "$old_img_id" ]]; then
+                            printf '      %b[OK] %s yeni imajla güncellendi -> Doğrulama: %s.%b\n' "$C_GREEN" "$csvc" "$v_msg" "$C_RESET"
+                            printf '%s\t%s\t%s\tGüncellendi\tYeni imaj çekildi ve servis yeniden oluşturuldu\t%s\n' "$rt" "$cname" "$m_lbl" "$v_msg" >> "$res_file"
+                            CTR_UPD_OK_COUNT=$(( CTR_UPD_OK_COUNT + 1 ))
+                        else
+                            printf '      %b[BİLGİ] %s için aynı imaj (sabit tag) -> Doğrulama: %s.%b\n' "$C_YELLOW" "$csvc" "$v_msg" "$C_RESET"
+                            printf '%s\t%s\t%s\tAynı İmaj (Sabit Tag)\tTag için yeni yama yok; compose imaj sürümünü yükseltin\t%s\n' "$rt" "$cname" "$m_lbl" "$v_msg" >> "$res_file"
+                            CTR_UPD_MANUAL_COUNT=$(( CTR_UPD_MANUAL_COUNT + 1 ))
+                        fi
                     fi
                 else
                     printf '      %b[HATA] %s Compose güncellemesi başarısız oldu (pull=%d, up=%d).%b\n' "$C_RED" "$csvc" "$pull_rc" "$up_rc" "$C_RESET"
-                    printf '%s\t%s\t%s\tHata\tCompose pull/up hatası (pull=%d, up=%d)\n' "$rt" "$cname" "$m_lbl" "$pull_rc" "$up_rc" >> "$res_file"
+                    printf '%s\t%s\t%s\tHata\tCompose pull/up hatası (pull=%d, up=%d)\t-\n' "$rt" "$cname" "$m_lbl" "$pull_rc" "$up_rc" >> "$res_file"
                     CTR_UPD_FAIL_COUNT=$(( CTR_UPD_FAIL_COUNT + 1 ))
                 fi
                 ;;
@@ -984,7 +1062,7 @@ update_linux_vulnerable_containers() {
                 IFS='|' read -r k_ns k_kind k_name <<< "$meta"
                 if [[ "$what_if" -eq 1 ]]; then
                     printf '  %b[TEST MODU] kubectl rollout restart %s/%s -n %s%b\n' "$C_CYAN" "$k_kind" "$k_name" "$k_ns" "$C_RESET"
-                    printf '%s\t%s\t%s\tSimüle Edildi\tTest modu: kubectl rollout restart\n' "$rt" "$cname" "$m_lbl" >> "$res_file"
+                    printf '%s\t%s\t%s\tSimüle Edildi\tTest modu: kubectl rollout restart\tSimülasyon\n' "$rt" "$cname" "$m_lbl" >> "$res_file"
                     CTR_UPD_OK_COUNT=$(( CTR_UPD_OK_COUNT + 1 ))
                     continue
                 fi
@@ -997,12 +1075,21 @@ update_linux_vulnerable_containers() {
                 fi
 
                 if [[ "$rr_rc" -eq 0 && "$rs_rc" -eq 0 ]]; then
-                    printf '      %b[OK] %s/%s başarıyla yenilendi.%b\n' "$C_GREEN" "$k_kind" "$k_name" "$C_RESET"
-                    printf '%s\t%s\t%s\tGüncellendi\tkubectl rollout restart + status OK\n' "$rt" "$cname" "$m_lbl" >> "$res_file"
-                    CTR_UPD_OK_COUNT=$(( CTR_UPD_OK_COUNT + 1 ))
+                    local v_res v_ok v_msg
+                    v_res="$(verify_linux_container_running "k8s-rollout" "$meta" "$cid" || true)"
+                    v_ok="${v_res%%|*}"; v_msg="${v_res#*|}"
+                    if [[ "$v_ok" == "1" ]]; then
+                        printf '      %b[OK] %s/%s başarıyla yenilendi -> Doğrulama: %s.%b\n' "$C_GREEN" "$k_kind" "$k_name" "$v_msg" "$C_RESET"
+                        printf '%s\t%s\t%s\tGüncellendi\tkubectl rollout restart + status OK\t%s\n' "$rt" "$cname" "$m_lbl" "$v_msg" >> "$res_file"
+                        CTR_UPD_OK_COUNT=$(( CTR_UPD_OK_COUNT + 1 ))
+                    else
+                        printf '      %b[HATA] %s/%s rollout sonrası hazır değil (%s)!%b\n' "$C_RED" "$k_kind" "$k_name" "$v_msg" "$C_RESET"
+                        printf '%s\t%s\t%s\tHata (Çalışmıyor)\tPodlar hazır değil; geri al: kubectl rollout undo %s/%s -n %s\t%s\n' "$rt" "$cname" "$m_lbl" "$k_kind" "$k_name" "$k_ns" "$v_msg" >> "$res_file"
+                        CTR_UPD_FAIL_COUNT=$(( CTR_UPD_FAIL_COUNT + 1 ))
+                    fi
                 else
                     printf '      %b[HATA] %s/%s rollout hatası (geri al: kubectl rollout undo %s/%s -n %s).%b\n' "$C_RED" "$k_kind" "$k_name" "$k_kind" "$k_name" "$k_ns" "$C_RESET"
-                    printf '%s\t%s\t%s\tHata\tRollout hatası; geri almak için: kubectl rollout undo %s/%s -n %s\n' "$rt" "$cname" "$m_lbl" "$k_kind" "$k_name" "$k_ns" >> "$res_file"
+                    printf '%s\t%s\t%s\tHata\tRollout hatası; geri almak için: kubectl rollout undo %s/%s -n %s\tÇALIŞMIYOR\n' "$rt" "$cname" "$m_lbl" "$k_kind" "$k_name" "$k_ns" >> "$res_file"
                     CTR_UPD_FAIL_COUNT=$(( CTR_UPD_FAIL_COUNT + 1 ))
                 fi
                 ;;
@@ -1010,18 +1097,27 @@ update_linux_vulnerable_containers() {
             podman-autoupdate)
                 if [[ "$what_if" -eq 1 ]]; then
                     printf '  %b[TEST MODU] podman auto-update --dry-run%b\n' "$C_CYAN" "$C_RESET"
-                    printf '%s\t%s\t%s\tSimüle Edildi\tTest modu: podman auto-update\n' "$rt" "$cname" "$m_lbl" >> "$res_file"
+                    printf '%s\t%s\t%s\tSimüle Edildi\tTest modu: podman auto-update\tSimülasyon\n' "$rt" "$cname" "$m_lbl" >> "$res_file"
                     CTR_UPD_OK_COUNT=$(( CTR_UPD_OK_COUNT + 1 ))
                     continue
                 fi
                 printf '  %b[*] Podman auto-update çalıştırılıyor...%b\n' "$C_CYAN" "$C_RESET"
                 if ctr_run_cli 120 podman auto-update >/dev/null; then
-                    printf '      %b[OK] Podman auto-update tamamlandı.%b\n' "$C_GREEN" "$C_RESET"
-                    printf '%s\t%s\t%s\tGüncellendi\tpodman auto-update tamamlandı\n' "$rt" "$cname" "$m_lbl" >> "$res_file"
-                    CTR_UPD_OK_COUNT=$(( CTR_UPD_OK_COUNT + 1 ))
+                    local v_res v_ok v_msg
+                    v_res="$(verify_linux_container_running "podman-autoupdate" "$meta" "$cid" || true)"
+                    v_ok="${v_res%%|*}"; v_msg="${v_res#*|}"
+                    if [[ "$v_ok" == "1" ]]; then
+                        printf '      %b[OK] Podman auto-update tamamlandı -> Doğrulama: %s.%b\n' "$C_GREEN" "$v_msg" "$C_RESET"
+                        printf '%s\t%s\t%s\tGüncellendi\tpodman auto-update tamamlandı\t%s\n' "$rt" "$cname" "$m_lbl" "$v_msg" >> "$res_file"
+                        CTR_UPD_OK_COUNT=$(( CTR_UPD_OK_COUNT + 1 ))
+                    else
+                        printf '      %b[HATA] Podman auto-update sonrası konteyner çalışmıyor (%s)!%b\n' "$C_RED" "$v_msg" "$C_RESET"
+                        printf '%s\t%s\t%s\tHata (Çalışmıyor)\tpodman auto-update sonrası aktif değil\t%s\n' "$rt" "$cname" "$m_lbl" "$v_msg" >> "$res_file"
+                        CTR_UPD_FAIL_COUNT=$(( CTR_UPD_FAIL_COUNT + 1 ))
+                    fi
                 else
                     printf '      %b[HATA] Podman auto-update başarısız oldu.%b\n' "$C_RED" "$C_RESET"
-                    printf '%s\t%s\t%s\tHata\tpodman auto-update hata döndürdü\n' "$rt" "$cname" "$m_lbl" >> "$res_file"
+                    printf '%s\t%s\t%s\tHata\tpodman auto-update hata döndürdü\t-\n' "$rt" "$cname" "$m_lbl" >> "$res_file"
                     CTR_UPD_FAIL_COUNT=$(( CTR_UPD_FAIL_COUNT + 1 ))
                 fi
                 ;;
@@ -1031,32 +1127,35 @@ update_linux_vulnerable_containers() {
                 [[ "$method" == "podman-standalone" ]] && cli_bin="podman"
                 if [[ "$what_if" -eq 1 ]]; then
                     printf '  %b[TEST MODU] %s pull %s (tekil konteyner silinmez)%b\n' "$C_CYAN" "$cli_bin" "$cimg" "$C_RESET"
-                    printf '%s\t%s\t%s\tSimüle Edildi\tTest modu: %s pull %s (manuel recreate)\n' "$rt" "$cname" "$m_lbl" "$cli_bin" "$cimg" >> "$res_file"
+                    printf '%s\t%s\t%s\tSimüle Edildi\tTest modu: %s pull %s (manuel recreate)\tSimülasyon\n' "$rt" "$cname" "$m_lbl" "$cli_bin" "$cimg" >> "$res_file"
                     CTR_UPD_MANUAL_COUNT=$(( CTR_UPD_MANUAL_COUNT + 1 ))
                     continue
                 fi
 
                 printf '  %b[*] Tekil konteyner için imaj kontrol ediliyor: %s (%s)...%b\n' "$C_GRAY" "$cimg" "$cname" "$C_RESET"
+                local v_res v_msg
+                v_res="$(verify_linux_container_running "$method" "$meta" "$cid" || true)"
+                v_msg="${v_res#*|}"
                 if ctr_run_cli 120 "$cli_bin" pull "$cimg" >/dev/null; then
                     local new_id=""
                     new_id="$(ctr_run_cli 8 "$cli_bin" image inspect --format '{{.Id}}' "$cimg" || true)"
                     if [[ -n "$new_id" && -n "$meta" && "$new_id" != "$meta" ]]; then
                         printf '      %b[BİLGİ] Yeni imaj indirildi (%s); ayar kaybı olmaması için konteyneri manuel yeniden oluşturun.%b\n' "$C_YELLOW" "$cimg" "$C_RESET"
-                        printf '%s\t%s\t%s\tYeni İmaj İndirildi\tGüvenlik için konteyner silinmedi; yeni imajla yeniden oluşturun\n' "$rt" "$cname" "$m_lbl" >> "$res_file"
+                        printf '%s\t%s\t%s\tYeni İmaj İndirildi\tKonteyner silinmedi; yeni imajla yeniden oluşturun\t%s\n' "$rt" "$cname" "$m_lbl" "$v_msg" >> "$res_file"
                     else
                         printf '      %b[BİLGİ] Aynı imaj (sabit tag/yerel build): %s%b\n' "$C_YELLOW" "$cimg" "$C_RESET"
-                        printf '%s\t%s\t%s\tAynı İmaj (Sabit Tag)\tTag yükseltmesi veya Dockerfile rebuild gerekli\n' "$rt" "$cname" "$m_lbl" >> "$res_file"
+                        printf '%s\t%s\t%s\tAynı İmaj (Sabit Tag)\tTag yükseltmesi veya Dockerfile rebuild gerekli\t%s\n' "$rt" "$cname" "$m_lbl" "$v_msg" >> "$res_file"
                     fi
                     CTR_UPD_MANUAL_COUNT=$(( CTR_UPD_MANUAL_COUNT + 1 ))
                 else
                     printf '      %b[UYARI] İmaj çekilemedi (yerel build / özel registry olabilir): %s%b\n' "$C_YELLOW" "$cimg" "$C_RESET"
-                    printf '%s\t%s\t%s\tManuel / Rebuild\tRegistry erişilemedi veya yerel Dockerfile imajı\n' "$rt" "$cname" "$m_lbl" >> "$res_file"
+                    printf '%s\t%s\t%s\tManuel / Rebuild\tRegistry erişilemedi veya yerel Dockerfile imajı\t%s\n' "$rt" "$cname" "$m_lbl" "$v_msg" >> "$res_file"
                     CTR_UPD_MANUAL_COUNT=$(( CTR_UPD_MANUAL_COUNT + 1 ))
                 fi
                 ;;
 
             *)
-                printf '%s\t%s\t%s\tManuel Gerekli\tKontrolcü (Compose/Deployment) bulunamadı; manuel yeniden dağıtım gerekli\n' "$rt" "$cname" "$m_lbl" >> "$res_file"
+                printf '%s\t%s\t%s\tManuel Gerekli\tKontrolcü (Compose/Deployment) bulunamadı; manuel yeniden dağıtım gerekli\t-\n' "$rt" "$cname" "$m_lbl" >> "$res_file"
                 CTR_UPD_MANUAL_COUNT=$(( CTR_UPD_MANUAL_COUNT + 1 ))
                 ;;
         esac
@@ -1074,22 +1173,28 @@ show_linux_container_update_summary() {
     printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
     printf '  %bGüncellenen: %d  |  Manuel/Sabit Tag: %d  |  Hata: %d%b\n\n' \
         "$C_WHITE" "${CTR_UPD_OK_COUNT:-0}" "${CTR_UPD_MANUAL_COUNT:-0}" "${CTR_UPD_FAIL_COUNT:-0}" "$C_RESET"
-    printf '  %b%-22s %-24s %s%b\n' "$C_GRAY" "KONTEYNER / İŞ YÜKÜ" "DURUM" "NOT" "$C_RESET"
+    printf '  %b%-20s %-23s %-25s %s%b\n' "$C_GRAY" "KONTEYNER / İŞ YÜKÜ" "DURUM" "DOĞRULAMA" "NOT" "$C_RESET"
     printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
 
-    local rt cname mlbl st det
-    while IFS=$'\t' read -r rt cname mlbl st det; do
+    local rt cname mlbl st det health
+    while IFS=$'\t' read -r rt cname mlbl st det health; do
         [[ -z "$cname" ]] && continue
         local sc="$C_YELLOW"
         case "$st" in
             Güncellendi)       sc="$C_GREEN" ;;
             "Simüle Edildi")   sc="$C_CYAN" ;;
-            Hata)              sc="$C_RED" ;;
+            Hata*)             sc="$C_RED" ;;
         esac
-        printf '  %b%-22s%b %b%-24s%b %b%s%b\n' \
-            "$C_WHITE" "$(truncate_str "$cname" 21)" "$C_RESET" \
-            "$sc" "$(truncate_str "$st" 23)" "$C_RESET" \
-            "$C_DARKGRAY" "$(truncate_str "$det" 34)" "$C_RESET"
+        local hc="$C_DARKGRAY"
+        case "${health:-}" in
+            Çalışıyor*)  hc="$C_GREEN" ;;
+            ÇALIŞMIYOR*) hc="$C_RED" ;;
+        esac
+        printf '  %b%-20s%b %b%-23s%b %b%-25s%b %b%s%b\n' \
+            "$C_WHITE" "$(truncate_str "$cname" 19)" "$C_RESET" \
+            "$sc" "$(truncate_str "$st" 22)" "$C_RESET" \
+            "$hc" "$(truncate_str "${health:--}" 24)" "$C_RESET" \
+            "$C_DARKGRAY" "$(truncate_str "$det" 24)" "$C_RESET"
     done < "$res_file"
 
     printf '%b%s%b\n\n' "$C_CYAN" "$line" "$C_RESET"

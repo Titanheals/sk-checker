@@ -150,7 +150,7 @@ parse_args() {
             --what-if|--what-if-install) OPT_WHAT_IF=1 ;;
             --no-restart)           OPT_NO_RESTART=1 ;;
             --schedule)             OPT_SCHEDULE=1 ;;
-            --scheduled-run)        OPT_SCHEDULED_RUN=1; OPT_YES=1; OPT_SKIP_MENU=1 ;;
+            --scheduled-run)        OPT_SCHEDULED_RUN=1; OPT_YES=1; OPT_SKIP_MENU=1; OPT_AUTO_INSTALL=1; OPT_AUTO_UPDATE_CONTAINERS=1 ;;
             --send-mail)            OPT_SEND_MAIL=1 ;;
             --json)                 OPT_JSON=1 ;;
             -v|--verbose)           OPT_VERBOSE=1 ;;
@@ -185,8 +185,43 @@ source "${SK_MODULES_DIR}/console_ui.sh"
 # shellcheck source=modules/scheduler_smtp.sh
 source "${SK_MODULES_DIR}/scheduler_smtp.sh"
 
+# Güncelleme sonrası doğrulama taraması (güncel CVE, servis ve konteyner durumlarını tazeler)
+run_post_update_rescan() {
+    local r_start r_end r_elapsed
+    r_start="$(date +%s)"
+
+    printf '  %b====================================================================%b\n' "$C_CYAN" "$C_RESET"
+    printf '  %b[*] Güncelleme sonrası doğrulama taraması başlatılıyor...%b\n' "$C_WHITE" "$C_RESET"
+    printf '  %b====================================================================%b\n' "$C_CYAN" "$C_RESET"
+
+    collect_system_info
+
+    local prev_refresh="$OPT_REFRESH_REPO"
+    OPT_REFRESH_REPO=0
+
+    if [[ "$OPT_SKIP_CVE" -eq 0 ]]; then
+        printf '  %b[1/3] Güncel paket ve CVE durumu yeniden kontrol ediliyor...%b\n' "$C_CYAN" "$C_RESET"
+        run_os_cve_scan || true
+    fi
+    if [[ "$OPT_SKIP_SERVICES" -eq 0 ]]; then
+        printf '  %b[2/3] Servis envanteri ve maruziyet durumu yeniden kontrol ediliyor...%b\n' "$C_CYAN" "$C_RESET"
+        run_service_cve_scan || true
+    fi
+    if [[ "$OPT_SKIP_CONTAINERS" -eq 0 ]]; then
+        printf '  %b[3/3] Konteyner / Kubernetes durumu yeniden kontrol ediliyor...%b\n' "$C_CYAN" "$C_RESET"
+        run_container_cve_scan || true
+    fi
+
+    OPT_REFRESH_REPO="$prev_refresh"
+
+    r_end="$(date +%s)"
+    r_elapsed=$(( r_end - r_start ))
+    show_completion_summary "$r_elapsed"
+}
+
 invoke_auto_update_flow() {
     local skip_confirm="${1:-0}"
+    local defer_post_steps="${2:-0}"
 
     if [[ "$skip_confirm" -eq 0 ]]; then
         if ! confirm_repo_install; then
@@ -205,12 +240,27 @@ invoke_auto_update_flow() {
     install_linux_repo_updates || true
     show_install_summary
 
+    # 1. SSH dışındaki etkilenen servisleri hemen yeniden başlat; SSH varsa doğrulama taramasından sonraya ertele
     if [[ "$OPT_DOWNLOAD_ONLY" -eq 0 && "$OPT_NO_RESTART" -eq 0 && "${INSTALL_OK_COUNT:-0}" -gt 0 ]]; then
         SVC_RESTART_RAN=1
-        restart_affected_services || true
+        restart_affected_services 1 || true
         show_service_restart_summary
     elif [[ "$OPT_DOWNLOAD_ONLY" -eq 0 && "$OPT_NO_RESTART" -eq 1 && "${INSTALL_OK_COUNT:-0}" -gt 0 ]]; then
         printf '  %b[BİLGİ] --no-restart parametresi nedeniyle güncelleme sonrası servisler yeniden başlatılmadı.%b\n\n' "$C_DARKGRAY" "$C_RESET"
+    fi
+
+    if [[ "$defer_post_steps" -eq 1 ]]; then
+        return 0
+    fi
+
+    # 2. Tüm güncellemeler bittikten sonra sistemi yeniden tara (menü ve özet güncel duruma geçsin)
+    if [[ "$OPT_DOWNLOAD_ONLY" -eq 0 && "$OPT_WHAT_IF" -eq 0 && "${INSTALL_OK_COUNT:-0}" -gt 0 ]]; then
+        run_post_update_rescan
+    fi
+
+    # 3. Doğrulama taraması tamamlandıktan sonra ertelenmiş SSH servisi varsa (zamanlanmış modda) yeniden başlat
+    if [[ "$OPT_DOWNLOAD_ONLY" -eq 0 && "$OPT_NO_RESTART" -eq 0 && "$OPT_WHAT_IF" -eq 0 ]]; then
+        restart_deferred_ssh_services || true
     fi
 }
 
@@ -343,12 +393,30 @@ main() {
 
     # Otomatik güncelleme veya Etkileşimli Menü
     if [[ "$OPT_AUTO_INSTALL" -eq 1 && "$OPT_SKIP_UPDATE_PROMPT" -eq 0 ]]; then
-        invoke_auto_update_flow 1
-    fi
-    if [[ "$OPT_AUTO_UPDATE_CONTAINERS" -eq 1 && "$OPT_SKIP_CONTAINERS" -eq 0 && "$CTR_CVE_COUNT" -gt 0 ]]; then
+        if [[ "$OPT_AUTO_UPDATE_CONTAINERS" -eq 1 && "$OPT_SKIP_CONTAINERS" -eq 0 ]]; then
+            # Önce paket güncelleme + SSH dışı servis restart; sonra konteyner güncelleme; ardından tek seferde doğrulama taraması ve en son SSH
+            invoke_auto_update_flow 1 1
+            if (( CTR_CVE_COUNT > 0 )); then
+                CTR_UPDATE_RAN=1
+                update_linux_vulnerable_containers || true
+                show_linux_container_update_summary
+            fi
+            if [[ "$OPT_DOWNLOAD_ONLY" -eq 0 && "$OPT_WHAT_IF" -eq 0 ]] && (( ${INSTALL_OK_COUNT:-0} > 0 || ${CTR_UPD_OK_COUNT:-0} > 0 )); then
+                run_post_update_rescan
+            fi
+            if [[ "$OPT_DOWNLOAD_ONLY" -eq 0 && "$OPT_NO_RESTART" -eq 0 && "$OPT_WHAT_IF" -eq 0 ]]; then
+                restart_deferred_ssh_services || true
+            fi
+        else
+            invoke_auto_update_flow 1 0
+        fi
+    elif [[ "$OPT_AUTO_UPDATE_CONTAINERS" -eq 1 && "$OPT_SKIP_CONTAINERS" -eq 0 && "$CTR_CVE_COUNT" -gt 0 ]]; then
         CTR_UPDATE_RAN=1
         update_linux_vulnerable_containers || true
         show_linux_container_update_summary
+        if [[ "$OPT_WHAT_IF" -eq 0 && "${CTR_UPD_OK_COUNT:-0}" -gt 0 ]]; then
+            run_container_cve_scan || true
+        fi
     fi
     if [[ "$OPT_AUTO_INSTALL" -eq 0 && "$OPT_AUTO_UPDATE_CONTAINERS" -eq 0 && "$OPT_SKIP_MENU" -eq 0 ]]; then
         while true; do
@@ -402,6 +470,10 @@ main() {
                             CTR_UPDATE_RAN=1
                             update_linux_vulnerable_containers || true
                             show_linux_container_update_summary
+                            if [[ "$OPT_WHAT_IF" -eq 0 && "${CTR_UPD_OK_COUNT:-0}" -gt 0 ]]; then
+                                printf '  %b[*] Güncelleme sonrası konteyner durumu yeniden taranıyor...%b\n' "$C_CYAN" "$C_RESET"
+                                run_container_cve_scan || true
+                            fi
                         fi
                     else
                         printf '\n  %b[BİLGİ] Konteyner/Kubernetes taraması --skip-containers ile atlandı.%b\n\n' "$C_YELLOW" "$C_RESET"

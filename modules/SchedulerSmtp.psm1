@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Get-SkSmtpConfigPath {
@@ -434,9 +434,16 @@ function Register-SkScheduledTask {
 
     $scriptPath = Join-Path -Path $RootDir -ChildPath 'sk-checker.ps1'
     $mailArg = if ($WithMail) { ' -SendMail' } else { '' }
-    $psArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`" -Yes -SkipMenu -ScheduledRun$mailArg"
+    $psArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`" -Yes -SkipMenu -ScheduledRun -AutoInstall -AutoUpdateContainers$mailArg"
 
     $startDt = (Get-Date -Hour $Hour -Minute $Minute -Second 0).ToString('yyyy-MM-ddTHH:mm:ss')
+    $isAdminNow = $false
+    try {
+        $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $pr = New-Object Security.Principal.WindowsPrincipal($id)
+        $isAdminNow = $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    }
+    catch { $isAdminNow = $false }
 
     try {
         $svc = New-Object -ComObject 'Schedule.Service'
@@ -444,7 +451,7 @@ function Register-SkScheduledTask {
         $rootFolder = $svc.GetFolder('\')
 
         $taskDef = $svc.NewTask(0)
-        $taskDef.RegistrationInfo.Description = 'Sk-Checker (Windows) Zamanlanmis CVE, Servis ve Konteyner Tarama Gorevi'
+        $taskDef.RegistrationInfo.Description = 'Sk-Checker (Windows) Tam Otomatik Zamanlanmis CVE, Guncelleme ve Konteyner Gorevi'
         $taskDef.RegistrationInfo.Author = $env:USERNAME
 
         $taskDef.Settings.Enabled = $true
@@ -454,6 +461,9 @@ function Register-SkScheduledTask {
         $taskDef.Settings.ExecutionTimeLimit = 'PT2H'
 
         $taskDef.Principal.LogonType = 3 # TASK_LOGON_INTERACTIVE_TOKEN (DPAPI uyumlu, şifre istemez)
+        if ($isAdminNow) {
+            $taskDef.Principal.RunLevel = 1 # TASK_RUNLEVEL_HIGHEST (otomatik KB ve servis güncellemesi için)
+        }
 
         if ($Frequency -eq 'Daily') {
             $trigger = $taskDef.Triggers.Create(2) # TASK_TRIGGER_DAILY
@@ -677,6 +687,7 @@ function Invoke-WindowsScheduleWizard {
         Write-Host $line -ForegroundColor Green
         Write-Host ("  Görev Adı       : {0}" -f $regRes.TaskName) -ForegroundColor White
         Write-Host ("  Sıklık / Saat   : {0} - {1}" -f $freqLabel, $timeFmt) -ForegroundColor White
+        Write-Host '  Otomatik Mod    : Tam Otomatik (Tarama + KB/Servis/Konteyner Güncelleme + Doğrulama + Yeniden Tarama)' -ForegroundColor Green
         Write-Host ("  Log Klasörü     : {0}" -f $RootDir) -ForegroundColor Cyan
         if ($smtpRes.Enabled) {
             Write-Host ("  E-Posta (SMTP)  : Aktif -> {0} ({1}:{2})" -f $smtpRes.To, $smtpRes.Host, $smtpRes.Port) -ForegroundColor Green
@@ -707,6 +718,8 @@ function Send-WindowsReportEmailIfEnabled {
         [Parameter()][PSCustomObject]$CveReport,
         [Parameter()][PSCustomObject]$ServiceReport,
         [Parameter()][PSCustomObject]$ContainerReport,
+        [Parameter()][PSCustomObject[]]$UpdateReports,
+        [Parameter()][PSCustomObject[]]$ContainerUpdateReports,
         [Parameter()][bool]$Silent = $false
     )
 
@@ -726,16 +739,32 @@ function Send-WindowsReportEmailIfEnabled {
     $osTxt = if ($VersionInfo) { "$($VersionInfo.OSName) $($VersionInfo.DisplayVersion) ($($VersionInfo.FullBuild))" } else { 'Windows' }
     $tsNow = (Get-Date).ToString('yyyy-MM-dd HH:mm')
 
+    $updSummaryLines = ''
+    $uList = @($UpdateReports | Where-Object { $null -ne $_ })
+    if ($uList.Count -gt 0) {
+        $uInst = ($uList | Measure-Object -Property InstalledCount -Sum).Sum
+        $uAlr  = ($uList | Measure-Object -Property AlreadyInstalledCount -Sum).Sum
+        $uFail = ($uList | Measure-Object -Property FailedCount -Sum).Sum
+        $updSummaryLines += "`nKB/Servis Güncel.  : Kurulan=$uInst | Zaten Kurulu=$uAlr | Başarısız=$uFail"
+    }
+    $cuList = @($ContainerUpdateReports | Where-Object { $null -ne $_ })
+    if ($cuList.Count -gt 0) {
+        $cOk   = ($cuList | Measure-Object -Property UpdatedCount -Sum).Sum
+        $cMan  = ($cuList | Measure-Object -Property ManualCount -Sum).Sum
+        $cFail = ($cuList | Measure-Object -Property FailedCount -Sum).Sum
+        $updSummaryLines += "`nKonteyner Güncel.  : Güncellenen=$cOk | Manuel/Sabit Tag=$cMan | Hata/Çalışmayan=$cFail"
+    }
+
     $subject = "[Sk-Checker Windows] $($env:COMPUTERNAME) Raporu ($tsNow) | OS CVE: $osCveCnt, Konteyner CVE: $ctrCveCnt"
     $body = @"
-Sk-Checker (Windows) v1.2 - Otomatik Güvenlik Tarama Raporu
+Sk-Checker (Windows) v1.2 - Otomatik Güvenlik Tarama ve Güncelleme Raporu
 ====================================================================
 Ana Makine         : $($env:COMPUTERNAME)
 İşletim Sistemi    : $osTxt
 Tarih / Saat       : $tsNow
 Windows Eksik CVE  : $osCveCnt
 Servis Eksik CVE   : $svcCveCnt
-Konteyner / K8s    : $ctrTotal konteyner, $ctrCveCnt CVE
+Konteyner / K8s    : $ctrTotal konteyner, $ctrCveCnt CVE$updSummaryLines
 Rapor Dosyası      : $LogPath
 ====================================================================
 
