@@ -209,7 +209,10 @@ run_post_update_rescan() {
     fi
     if [[ "$OPT_SKIP_CONTAINERS" -eq 0 ]]; then
         printf '  %b[3/3] Konteyner / Kubernetes durumu yeniden kontrol ediliyor...%b\n' "$C_CYAN" "$C_RESET"
+        local prev_no_cache="$OPT_NO_CACHE"
+        OPT_NO_CACHE=1
         run_container_cve_scan || true
+        OPT_NO_CACHE="$prev_no_cache"
     fi
 
     OPT_REFRESH_REPO="$prev_refresh"
@@ -415,7 +418,10 @@ main() {
         update_linux_vulnerable_containers || true
         show_linux_container_update_summary
         if [[ "$OPT_WHAT_IF" -eq 0 && "${CTR_UPD_OK_COUNT:-0}" -gt 0 ]]; then
+            local prev_nc="$OPT_NO_CACHE"
+            OPT_NO_CACHE=1
             run_container_cve_scan || true
+            OPT_NO_CACHE="$prev_nc"
         fi
     fi
     if [[ "$OPT_AUTO_INSTALL" -eq 0 && "$OPT_AUTO_UPDATE_CONTAINERS" -eq 0 && "$OPT_SKIP_MENU" -eq 0 ]]; then
@@ -424,7 +430,35 @@ main() {
             show_interactive_menu
             case "$MENU_CHOICE" in
                 1)
-                    invoke_auto_update_flow 0
+                    local os_tgt_cnt
+                    os_tgt_cnt="$(count_lines "${SK_WORKDIR}/cve_targets.tsv")"
+                    INSTALL_OK_COUNT=0
+                    CTR_UPD_OK_COUNT=0
+                    if (( os_tgt_cnt > 0 )); then
+                        invoke_auto_update_flow 0 1
+                    else
+                        printf '\n  %b[OK] Distro deposunda (%s) güncellenecek CVE kodlu OS paketi yok.%b\n\n' "$C_GREEN" "$SYS_PKG_MANAGER" "$C_RESET"
+                    fi
+
+                    if [[ "$OPT_SKIP_CONTAINERS" -eq 0 && "${CTR_CVE_COUNT:-0}" -gt 0 ]]; then
+                        if confirm_linux_container_updates; then
+                            CTR_UPDATE_RAN=1
+                            update_linux_vulnerable_containers || true
+                            show_linux_container_update_summary
+                        fi
+                    fi
+
+                    if [[ "$OPT_DOWNLOAD_ONLY" -eq 0 && "$OPT_WHAT_IF" -eq 0 ]] && (( ${INSTALL_OK_COUNT:-0} > 0 || ${CTR_UPD_OK_COUNT:-0} > 0 )); then
+                        printf '  %b[i] Güncel CVE durumunu doğrulamak için menüden [9] Sistemi Tekrar Tara seçeneğini kullanabilirsiniz.%b\n\n' "$C_CYAN" "$C_RESET"
+                    fi
+
+                    if [[ "$OPT_DOWNLOAD_ONLY" -eq 0 && "$OPT_NO_RESTART" -eq 0 && "$OPT_WHAT_IF" -eq 0 ]]; then
+                        restart_deferred_ssh_services || true
+                    fi
+
+                    if ! confirm_yes_no "İşlem menüsüne dönmek ister misiniz? (E = Menü / Tekrar Tara, H = Çıkış ve Raporu Kaydet)" "Güncelleme işlemi tamamlandı; rapor kaydediliyor..."; then
+                        break
+                    fi
                     ;;
                 2)
                     if [[ "$OPT_SKIP_CVE" -eq 0 && -z "$OS_SCAN_ERROR" ]]; then
@@ -468,16 +502,22 @@ main() {
                     if [[ "$OPT_SKIP_CONTAINERS" -eq 0 ]]; then
                         if confirm_linux_container_updates; then
                             CTR_UPDATE_RAN=1
+                            CTR_UPD_OK_COUNT=0
                             update_linux_vulnerable_containers || true
                             show_linux_container_update_summary
                             if [[ "$OPT_WHAT_IF" -eq 0 && "${CTR_UPD_OK_COUNT:-0}" -gt 0 ]]; then
-                                printf '  %b[*] Güncelleme sonrası konteyner durumu yeniden taranıyor...%b\n' "$C_CYAN" "$C_RESET"
-                                run_container_cve_scan || true
+                                printf '  %b[i] Güncel konteyner CVE durumunu görmek için menüden [9] Sistemi Tekrar Tara seçeneğini kullanabilirsiniz.%b\n\n' "$C_CYAN" "$C_RESET"
+                            fi
+                            if ! confirm_yes_no "İşlem menüsüne dönmek ister misiniz? (E = Menü / Tekrar Tara, H = Çıkış ve Raporu Kaydet)" "Konteyner güncelleme işlemi tamamlandı; rapor kaydediliyor..."; then
+                                break
                             fi
                         fi
                     else
                         printf '\n  %b[BİLGİ] Konteyner/Kubernetes taraması --skip-containers ile atlandı.%b\n\n' "$C_YELLOW" "$C_RESET"
                     fi
+                    ;;
+                9)
+                    run_post_update_rescan
                     ;;
                 0)
                     break

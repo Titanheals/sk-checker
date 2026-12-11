@@ -1145,11 +1145,17 @@ update_linux_vulnerable_containers() {
                         local new_img_id=""
                         new_img_id="$(ctr_run_cli 8 docker image inspect --format '{{.Id}}' "$cimg" || true)"
                         if [[ "$pull_method" == "compose-build" ]] || [[ -n "$new_img_id" && -n "$old_img_id" && "$new_img_id" != "$old_img_id" ]]; then
+                            if [[ -n "${SK_CACHE_DIR:-}" ]]; then
+                                local safe_img_k
+                                safe_img_k="$(printf '%s' "$cimg" | tr -c 'a-zA-Z0-9._-' '_')"
+                                rm -f "${SK_CACHE_DIR}/containers/trivy_${safe_img_k}.json" "${SK_CACHE_DIR}/containers/grype_${safe_img_k}.json" 2>/dev/null || true
+                            fi
                             printf '      %b[OK] %s yeni imajla güncellendi -> Doğrulama: %s.%b\n' "$C_GREEN" "$csvc" "$v_msg" "$C_RESET"
                             printf '%s\t%s\t%s\tGüncellendi\tYeni imaj çekildi ve servis yeniden oluşturuldu\t%s\n' "$rt" "$cname" "$m_lbl" "$v_msg" >> "$res_file"
                             CTR_UPD_OK_COUNT=$(( CTR_UPD_OK_COUNT + 1 ))
                         else
-                            printf '      %b[BİLGİ] %s için aynı imaj (sabit tag) -> Doğrulama: %s.%b\n' "$C_YELLOW" "$csvc" "$v_msg" "$C_RESET"
+                            printf '      %b[BİLGİ] %s için yeni yama yok (imaj tag sabit veya yerel build: %s) -> Doğrulama: %s.%b\n' "$C_YELLOW" "$csvc" "$cimg" "$v_msg" "$C_RESET"
+                            printf '      %b        Not: Sabit sürüm tag kullanılıyorsa CVE gidermek için compose dosyasında imaj sürümünü yükseltin.%b\n' "$C_DARKGRAY" "$C_RESET"
                             printf '%s\t%s\t%s\tAynı İmaj (Sabit Tag)\tTag için yeni yama yok; compose imaj sürümünü yükseltin\t%s\n' "$rt" "$cname" "$m_lbl" "$v_msg" >> "$res_file"
                             CTR_UPD_MANUAL_COUNT=$(( CTR_UPD_MANUAL_COUNT + 1 ))
                         fi

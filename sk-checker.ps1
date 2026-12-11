@@ -590,11 +590,64 @@ if (-not $SkipServices -and $serviceError) {
 # Compact completion summary (Missing CVE -> KB + Restart + Missing Service CVEs + Containers)
 Show-SkUpdaterCompletionSummary -VersionInfo $versionInfo -CveReport $cveReport -ServiceReport $serviceReport -ContainerReport $containerReport -Elapsed $stopwatch.Elapsed
 
+function Invoke-SkUpdaterRescan {
+    $rescanSw = [System.Diagnostics.Stopwatch]::StartNew()
+    if ($isInteractiveOutput) {
+        Write-PostUpdateRescanHeader
+    }
+    $script:versionInfo = Get-WindowsVersionInfo -Verbose:$isVerbose
+    if (-not $SkipCve) {
+        $rCveParams = @{
+            VersionInfo = $script:versionInfo
+            Months      = $Months
+            CacheDir    = $cacheDir
+            Verbose     = $isVerbose
+        }
+        if ($ReleaseId) { $rCveParams['ReleaseId'] = $ReleaseId }
+        if ($CveId) { $rCveParams['CveId'] = $CveId }
+        if ($Severity) { $rCveParams['Severity'] = $Severity }
+        if ($OnlyMissing) { $rCveParams['OnlyMissing'] = $true }
+        if ($ProductFilter) { $rCveParams['ProductFilter'] = $ProductFilter }
+        if ($OfflineFile) { $rCveParams['OfflineFile'] = $OfflineFile }
+        if ($NoCache) { $rCveParams['NoCache'] = $true }
+        try { $script:cveReport = Get-WindowsCveReport @rCveParams; $script:cveError = $null } catch { $script:cveError = $_.Exception.Message }
+    }
+    if (-not $SkipServices) {
+        $rSvcParams = @{
+            MaxNvdServices = $MaxNvdServices
+            CacheDir       = $cacheDir
+            Verbose        = $isVerbose
+        }
+        if ($script:cveReport) { $rSvcParams['OsCveReport'] = $script:cveReport }
+        if ($OnlyActiveServices) { $rSvcParams['OnlyActiveServices'] = $true }
+        if ($OnlyMissing) { $rSvcParams['OnlyMissing'] = $true }
+        if ($SkipNvd) { $rSvcParams['SkipNvd'] = $true }
+        if ($NvdApiKey) { $rSvcParams['NvdApiKey'] = $NvdApiKey }
+        if ($OfflineNvdFile) { $rSvcParams['OfflineNvdFile'] = $OfflineNvdFile }
+        if ($NoCache) { $rSvcParams['NoCache'] = $true }
+        try { $script:serviceReport = Get-ServiceCveReport @rSvcParams; $script:serviceError = $null } catch { $script:serviceError = $_.Exception.Message }
+    }
+    if (-not $SkipContainers) {
+        $rCtrParams = @{ CacheDir = $cacheDir; NoCache = $true; Verbose = $isVerbose }
+        if ($CveId) { $rCtrParams['CveId'] = $CveId }
+        try { $script:containerReport = Get-ContainerCveReport @rCtrParams; $script:containerError = $null } catch { $script:containerError = $_.Exception.Message }
+    }
+    $rescanSw.Stop()
+    if ($isInteractiveOutput) {
+        Show-SkUpdaterCompletionSummary -VersionInfo $script:versionInfo -CveReport $script:cveReport -ServiceReport $script:serviceReport -ContainerReport $script:containerReport -Elapsed $rescanSw.Elapsed
+    }
+}
+
+$script:lastAutoUpdateInstalledCount = 0
+$script:lastContainerUpdatedCount = 0
+
 function Invoke-SkUpdaterAutoUpdate {
     param(
         [bool]$SkipConfirm = $false,
         [bool]$DeferReboot = $false
     )
+
+    $script:lastAutoUpdateInstalledCount = 0
 
     $requiredKbs = @(if ($cveReport -and $cveReport.RequiredKbs) { $cveReport.RequiredKbs })
     $serviceTargets = @(if ($serviceReport -and $serviceReport.PSObject.Properties['UpdatableThirdParty'] -and $serviceReport.UpdatableThirdParty) { $serviceReport.UpdatableThirdParty })
@@ -664,57 +717,8 @@ function Invoke-SkUpdaterAutoUpdate {
     }
 
     $sessionUpdateReports.Add($mergedReport)
+    $script:lastAutoUpdateInstalledCount = $mergedReport.InstalledCount
     Show-CatalogInstallSummary -InstallReport $mergedReport
-
-    # Tum guncellemeler bittikten sonra yeniden tarama yap (yeniden baslatma bundan sonra sorulur)
-    if (-not $DownloadOnly -and -not $WhatIfInstall -and $mergedReport.InstalledCount -gt 0) {
-        $rescanSw = [System.Diagnostics.Stopwatch]::StartNew()
-        if ($isInteractiveOutput) {
-            Write-PostUpdateRescanHeader
-        }
-        $script:versionInfo = Get-WindowsVersionInfo -Verbose:$isVerbose
-        if (-not $SkipCve) {
-            $rCveParams = @{
-                VersionInfo = $script:versionInfo
-                Months      = $Months
-                CacheDir    = $cacheDir
-                Verbose     = $isVerbose
-            }
-            if ($ReleaseId) { $rCveParams['ReleaseId'] = $ReleaseId }
-            if ($CveId) { $rCveParams['CveId'] = $CveId }
-            if ($Severity) { $rCveParams['Severity'] = $Severity }
-            if ($OnlyMissing) { $rCveParams['OnlyMissing'] = $true }
-            if ($ProductFilter) { $rCveParams['ProductFilter'] = $ProductFilter }
-            if ($OfflineFile) { $rCveParams['OfflineFile'] = $OfflineFile }
-            if ($NoCache) { $rCveParams['NoCache'] = $true }
-            try { $script:cveReport = Get-WindowsCveReport @rCveParams; $script:cveError = $null } catch { $script:cveError = $_.Exception.Message }
-        }
-        if (-not $SkipServices) {
-            $rSvcParams = @{
-                MaxNvdServices = $MaxNvdServices
-                CacheDir       = $cacheDir
-                Verbose        = $isVerbose
-            }
-            if ($script:cveReport) { $rSvcParams['OsCveReport'] = $script:cveReport }
-            if ($OnlyActiveServices) { $rSvcParams['OnlyActiveServices'] = $true }
-            if ($OnlyMissing) { $rSvcParams['OnlyMissing'] = $true }
-            if ($SkipNvd) { $rSvcParams['SkipNvd'] = $true }
-            if ($NvdApiKey) { $rSvcParams['NvdApiKey'] = $NvdApiKey }
-            if ($OfflineNvdFile) { $rSvcParams['OfflineNvdFile'] = $OfflineNvdFile }
-            if ($NoCache) { $rSvcParams['NoCache'] = $true }
-            try { $script:serviceReport = Get-ServiceCveReport @rSvcParams; $script:serviceError = $null } catch { $script:serviceError = $_.Exception.Message }
-        }
-        if (-not $SkipContainers) {
-            $rCtrParams = @{ CacheDir = $cacheDir; Verbose = $isVerbose }
-            if ($CveId) { $rCtrParams['CveId'] = $CveId }
-            if ($NoCache) { $rCtrParams['NoCache'] = $true }
-            try { $script:containerReport = Get-ContainerCveReport @rCtrParams; $script:containerError = $null } catch { $script:containerError = $_.Exception.Message }
-        }
-        $rescanSw.Stop()
-        if ($isInteractiveOutput) {
-            Show-SkUpdaterCompletionSummary -VersionInfo $script:versionInfo -CveReport $script:cveReport -ServiceReport $script:serviceReport -ContainerReport $script:containerReport -Elapsed $rescanSw.Elapsed
-        }
-    }
 
     if ($mergedReport.RebootRequired -and -not $DownloadOnly -and -not $NoRestart) {
         if ($DeferReboot) {
@@ -760,16 +764,11 @@ function Invoke-SkUpdaterContainerUpdate {
         return
     }
 
+    $script:lastContainerUpdatedCount = 0
     $updReport = Update-VulnerableContainers -Targets $targets -WhatIfInstall:$WhatIfInstall -Verbose:$isVerbose
     $sessionContainerUpdateReports.Add($updReport)
+    $script:lastContainerUpdatedCount = $updReport.UpdatedCount
     Show-ContainerUpdateSummary -UpdateReport $updReport
-
-    if (-not $WhatIfInstall -and $updReport.UpdatedCount -gt 0 -and -not $SkipContainers) {
-        $rCtrParams = @{ CacheDir = $cacheDir; Verbose = $isVerbose }
-        if ($CveId) { $rCtrParams['CveId'] = $CveId }
-        if ($NoCache) { $rCtrParams['NoCache'] = $true }
-        try { $script:containerReport = Get-ContainerCveReport @rCtrParams; $script:containerError = $null } catch { $script:containerError = $_.Exception.Message }
-    }
 }
 
 if ($AutoInstall -and -not $SkipUpdatePrompt) {
@@ -777,6 +776,9 @@ if ($AutoInstall -and -not $SkipUpdatePrompt) {
 }
 if ($AutoUpdateContainers -and -not $SkipContainers -and $containerReport -and $containerReport.TotalCves -gt 0) {
     Invoke-SkUpdaterContainerUpdate -SkipConfirm $true
+}
+if (($ScheduledRun -or $AutoInstall -or $AutoUpdateContainers) -and -not $DownloadOnly -and -not $WhatIfInstall -and (($script:lastAutoUpdateInstalledCount -gt 0) -or ($script:lastContainerUpdatedCount -gt 0))) {
+    Invoke-SkUpdaterRescan
 }
 if (-not $AutoInstall -and -not $AutoUpdateContainers -and -not $SkipMenu) {
     while ($true) {
@@ -827,6 +829,9 @@ if (-not $AutoInstall -and -not $AutoUpdateContainers -and -not $SkipMenu) {
             }
             '7' {
                 Invoke-SkUpdaterContainerUpdate -SkipConfirm $false
+            }
+            '8' {
+                Invoke-SkUpdaterRescan
             }
             '0' {
                 break

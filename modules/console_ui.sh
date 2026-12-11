@@ -433,7 +433,7 @@ show_interactive_menu() {
     printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
     printf '%b                         SK CHECKER - İŞLEM MENÜSÜ                      %b\n' "$C_WHITE" "$C_RESET"
     printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-    printf '  %b[1] CVE Kodlu Paket & Servisleri Güncelle (%d Paket / %d CVE - %s)%b\n' "$C_YELLOW" "$tgt_cnt" "$cve_cnt" "$SYS_PKG_MANAGER" "$C_RESET"
+    printf '  %b[1] Tüm CVE Güncellemelerini Yap (%d Paket, %d Konteyner CVE - %s)%b\n' "$C_YELLOW" "$tgt_cnt" "${CTR_CVE_COUNT:-0}" "$SYS_PKG_MANAGER" "$C_RESET"
     printf '  %b[2] Eksik CVE ve Hedef Paket Detaylarını Göster (%d CVE / %d Paket)%b\n' "$C_WHITE" "$cve_cnt" "$tgt_cnt" "$C_RESET"
     printf '  %b[3] Repodan Çekilemeyenleri Listele (%d Öğe: Yerel / Kilitli / Repo Dışı)%b\n' "$C_YELLOW" "$nr_cnt" "$C_RESET"
     printf '  %b[4] Eksik Servis CVE ve Maruziyet Raporunu Göster (%d Risk)%b\n' "$C_WHITE" "$svc_risk" "$C_RESET"
@@ -441,24 +441,25 @@ show_interactive_menu() {
     printf '  %b[6] Güncellenecek CVE Paket Listesini Göster (%d Paket)%b\n' "$C_WHITE" "$tgt_cnt" "$C_RESET"
     printf '  %b[7] Konteyner / Kubernetes CVE Raporunu Göster (%d CVE / %d Konteyner)%b\n' "$C_CYAN" "${CTR_CVE_COUNT:-0}" "${CTR_TOTAL_COUNT:-0}" "$C_RESET"
     printf '  %b[8] CVE Bulunan Konteynerleri Güncelle (Compose / K8s Rollout / Podman)%b\n' "$C_YELLOW" "$C_RESET"
+    printf '  %b[9] Sistemi Tekrar Tara (Güncel CVE / Servis / Konteyner)%b\n' "$C_GREEN" "$C_RESET"
     printf '  %b[0] Çıkış%b\n' "$C_DARKGRAY" "$C_RESET"
     printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
 
     local choice trimmed
     while true; do
-        printf '  %bSeçiminiz (0-8): %b' "$C_CYAN" "$C_RESET"
+        printf '  %bSeçiminiz (0-9): %b' "$C_CYAN" "$C_RESET"
         if ! IFS= read -r choice; then
             MENU_CHOICE="0"
             return 0
         fi
         trimmed="$(trim_str "$choice")"
         case "$trimmed" in
-            0|1|2|3|4|5|6|7|8)
+            0|1|2|3|4|5|6|7|8|9)
                 MENU_CHOICE="$trimmed"
                 return 0
                 ;;
             *)
-                printf '  %bLütfen 0 ile 8 arasında geçerli bir seçenek girin.%b\n' "$C_RED" "$C_RESET"
+                printf '  %bLütfen 0 ile 9 arasında geçerli bir seçenek girin.%b\n' "$C_RED" "$C_RESET"
                 ;;
         esac
     done

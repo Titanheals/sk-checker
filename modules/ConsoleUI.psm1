@@ -675,18 +675,19 @@ function Show-SkUpdaterMenu {
     Write-Host ("  [5] Yamalı (Güncel) Windows CVE Listesini Göster ({0} CVE)" -f $patchedCves) -ForegroundColor White
     Write-Host ("  [6] Konteyner / Kubernetes CVE Raporunu Göster ({0} CVE / {1} Konteyner)" -f $ctrCves, $ctrCount) -ForegroundColor Cyan
     Write-Host '  [7] CVE Bulunan Konteynerleri Güncelle (Compose / K8s Rollout / Podman)' -ForegroundColor Yellow
+    Write-Host '  [8] Sistemi Tekrar Tara (Güncel CVE / Servis / Konteyner)' -ForegroundColor Green
     Write-Host '  [0] Çıkış' -ForegroundColor DarkGray
     Write-Host $line -ForegroundColor Cyan
 
     while ($true) {
-        Write-Host '  Seçiminiz (0-7): ' -NoNewline -ForegroundColor Cyan
+        Write-Host '  Seçiminiz (0-8): ' -NoNewline -ForegroundColor Cyan
         $choice = Read-Host
         if ($null -eq $choice) { return '0' }
         $trimmed = $choice.Trim()
-        if ($trimmed -in @('0', '1', '2', '3', '4', '5', '6', '7')) {
+        if ($trimmed -in @('0', '1', '2', '3', '4', '5', '6', '7', '8')) {
             return $trimmed
         }
-        Write-Host '  Lütfen 0 ile 7 arasında geçerli bir seçenek girin.' -ForegroundColor Red
+        Write-Host '  Lütfen 0 ile 8 arasında geçerli bir seçenek girin.' -ForegroundColor Red
     }
 }
 
