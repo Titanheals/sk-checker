@@ -16,6 +16,8 @@
     İşletim sistemi MSRC CVE/KB kontrolünü atlar.
 .PARAMETER SkipServices
     Makinedeki servis envanteri ve servis bazlı CVE kontrolünü atlar.
+.PARAMETER SkipContainers
+    Docker, Podman ve Kubernetes konteyner CVE kontrolünü atlar.
 .PARAMETER OnlyActiveServices
     Yalnızca çalışan/aktif servisleri inceler.
 .PARAMETER SkipNvd
@@ -64,6 +66,10 @@
     WinRM kimlik doğrulama yöntemi ('Default', 'Negotiate', 'Basic', 'Credssp', 'Kerberos').
 .PARAMETER RemoteTimeoutSeconds
     Her uzak bilgisayar için WinRM işlem zaman aşımı (saniye, varsayılan: 90).
+.PARAMETER Schedule
+    Windows Task Scheduler zamanlanmış görev ve isteğe bağlı SMTP kurulum sihirbazını açar.
+.PARAMETER SendMail
+    Tarama tamamlandığında doğrulanmış SMTP ayarları varsa raporu e-posta ile gönderir.
 .PARAMETER Json
     Çıktıyı JSON formatında döndürür (banner ve onay ekranı otomatik atlanır).
 .PARAMETER Raw
@@ -89,6 +95,8 @@ param(
     [switch]$SkipCve,
 
     [switch]$SkipServices,
+
+    [switch]$SkipContainers,
 
     [switch]$OnlyActiveServices,
 
@@ -159,6 +167,12 @@ param(
     [ValidateRange(10, 600)]
     [int]$RemoteTimeoutSeconds = 90,
 
+    [switch]$Schedule,
+
+    [switch]$ScheduledRun,
+
+    [switch]$SendMail,
+
     [switch]$Json,
 
     [switch]$Raw
@@ -193,27 +207,53 @@ $sysModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\SystemInfo.ps
 $cveModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\CveChecker.psm1'
 $svcModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\ServiceCveChecker.psm1'
 $catModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\CatalogUpdater.psm1'
+$ctrModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\ContainerChecker.psm1'
 $remModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\RemoteScanner.psm1'
+$schModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\SchedulerSmtp.psm1'
 
 Import-Utf8Module -Path $uiModulePath
 Import-Utf8Module -Path $sysModulePath
 Import-Utf8Module -Path $cveModulePath
 Import-Utf8Module -Path $svcModulePath
 Import-Utf8Module -Path $catModulePath
+Import-Utf8Module -Path $ctrModulePath
 Import-Utf8Module -Path $remModulePath
+Import-Utf8Module -Path $schModulePath
 
-$isInteractiveOutput = (-not $Json) -and (-not $Raw)
+if ($ScheduledRun) {
+    $Yes = $true
+    $SkipMenu = $true
+}
+
+$isInteractiveOutput = (-not $Json) -and (-not $Raw) -and (-not $ScheduledRun)
 $isVerbose = $PSBoundParameters.ContainsKey('Verbose')
 $cacheDir = Join-Path -Path $PSScriptRoot -ChildPath 'cache'
 $modulesDir = Join-Path -Path $PSScriptRoot -ChildPath 'modules'
 
 $runRemoteMode = [bool]($Remote -or ($Targets -and $Targets.Count -gt 0))
 
-# Giriş banner'ı ve mod/onay seçimi
+if ($Schedule) {
+    if ($isInteractiveOutput) {
+        Show-SkUpdaterBanner -Version '1.2'
+    }
+    Invoke-WindowsScheduleWizard -RootDir $PSScriptRoot
+    exit 0
+}
+
+# Giriş banner'ı, çalışma türü (Tek Seferlik / Zamanlanmış Görev) ve sunucu modu seçimi
 if ($isInteractiveOutput) {
     Show-SkUpdaterBanner -Version '1.2'
 
     if (-not $runRemoteMode -and -not $Yes) {
+        $execType = Select-SkUpdaterExecutionType
+        if ($execType -eq 'Exit') {
+            exit 0
+        }
+        if ($execType -eq 'Schedule') {
+            Invoke-WindowsScheduleWizard -RootDir $PSScriptRoot
+            exit 0
+        }
+
         $selectedMode = Select-SkUpdaterMode
         if ($selectedMode -eq 'Exit') {
             exit 0
@@ -257,6 +297,7 @@ if ($runRemoteMode) {
         CacheDir           = $cacheDir
         SkipCve            = $SkipCve
         SkipServices       = $SkipServices
+        SkipContainers     = $SkipContainers
         OnlyActiveServices = $OnlyActiveServices
         SkipNvd            = $SkipNvd
         MaxNvdServices     = $MaxNvdServices
@@ -358,7 +399,7 @@ $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 
 # 1. OS and build detection
 if ($isInteractiveOutput) {
-    Write-SkUpdaterStep -StepNumber 1 -TotalSteps 3 -Phase 'System'
+    Write-SkUpdaterStep -StepNumber 1 -TotalSteps 4 -Phase 'System'
 }
 $versionInfo = Get-WindowsVersionInfo -Verbose:$isVerbose
 
@@ -376,7 +417,7 @@ $cveError = $null
 
 if (-not $SkipCve) {
     if ($isInteractiveOutput) {
-        Write-SkUpdaterStep -StepNumber 2 -TotalSteps 3 -Phase 'OsCve'
+        Write-SkUpdaterStep -StepNumber 2 -TotalSteps 4 -Phase 'OsCve'
     }
 
     $cveParams = @{
@@ -407,7 +448,7 @@ $serviceError = $null
 
 if (-not $SkipServices) {
     if ($isInteractiveOutput) {
-        Write-SkUpdaterStep -StepNumber 3 -TotalSteps 3 -Phase 'Services'
+        Write-SkUpdaterStep -StepNumber 3 -TotalSteps 4 -Phase 'Services'
     }
 
     $svcParams = @{
@@ -431,15 +472,41 @@ if (-not $SkipServices) {
     }
 }
 
+# 4. Docker / Podman / Kubernetes container CVE check
+$containerReport = $null
+$containerError = $null
+
+if (-not $SkipContainers) {
+    if ($isInteractiveOutput) {
+        Write-SkUpdaterStep -StepNumber 4 -TotalSteps 4 -Phase 'Containers'
+    }
+
+    $ctrParams = @{
+        CacheDir = $cacheDir
+        Verbose  = $isVerbose
+    }
+    if ($CveId) { $ctrParams['CveId'] = $CveId }
+    if ($NoCache) { $ctrParams['NoCache'] = $true }
+
+    try {
+        $containerReport = Get-ContainerCveReport @ctrParams
+    }
+    catch {
+        $containerError = $_.Exception.Message
+    }
+}
+
 $stopwatch.Stop()
 
 $resultBundle = [PSCustomObject]@{
-    SystemInfo       = $versionInfo
-    CveReport        = $cveReport
-    CveError         = $cveError
-    ServiceCveReport = $serviceReport
-    ServiceCveError  = $serviceError
-    ElapsedSeconds   = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 2)
+    SystemInfo         = $versionInfo
+    CveReport          = $cveReport
+    CveError           = $cveError
+    ServiceCveReport   = $serviceReport
+    ServiceCveError    = $serviceError
+    ContainerCveReport = $containerReport
+    ContainerCveError  = $containerError
+    ElapsedSeconds     = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 2)
 }
 
 $localModeFlags = @()
@@ -458,7 +525,7 @@ function Save-LocalExecutionLog {
     param([bool]$Silent = $false)
     if ($script:localLogWritten) { return }
     $script:localLogWritten = $true
-    $null = Write-SkCheckerLogReport `
+    $savedLogPath = Write-SkCheckerLogReport `
         -OutputDir $PSScriptRoot `
         -Mode 'Local' `
         -Version '1.2' `
@@ -467,10 +534,23 @@ function Save-LocalExecutionLog {
         -CveError $cveError `
         -ServiceReport $serviceReport `
         -ServiceError $serviceError `
+        -ContainerReport $containerReport `
+        -ContainerError $containerError `
         -UpdateReports @($sessionUpdateReports) `
         -ElapsedSeconds $resultBundle.ElapsedSeconds `
         -ModeFlags $localFlagsText `
         -Silent $Silent
+
+    if (($SendMail -or $ScheduledRun) -and $savedLogPath) {
+        Send-WindowsReportEmailIfEnabled `
+            -RootDir $PSScriptRoot `
+            -LogPath $savedLogPath `
+            -VersionInfo $versionInfo `
+            -CveReport $cveReport `
+            -ServiceReport $serviceReport `
+            -ContainerReport $containerReport `
+            -Silent $Silent
+    }
 }
 
 if ($Json) {
@@ -495,8 +575,8 @@ if (-not $SkipServices -and $serviceError) {
     Write-SkUpdaterError -Scope 'Services' -Message $serviceError
 }
 
-# Compact completion summary (Missing CVE -> KB + Restart + Missing Service CVEs)
-Show-SkUpdaterCompletionSummary -CveReport $cveReport -ServiceReport $serviceReport -Elapsed $stopwatch.Elapsed
+# Compact completion summary (Missing CVE -> KB + Restart + Missing Service CVEs + Containers)
+Show-SkUpdaterCompletionSummary -VersionInfo $versionInfo -CveReport $cveReport -ServiceReport $serviceReport -ContainerReport $containerReport -Elapsed $stopwatch.Elapsed
 
 function Invoke-SkUpdaterAutoUpdate {
     param([bool]$SkipConfirm = $false)
@@ -590,7 +670,7 @@ if ($AutoInstall -and -not $SkipUpdatePrompt) {
 }
 elseif (-not $SkipMenu) {
     while ($true) {
-        $choice = Show-SkUpdaterMenu -CveReport $cveReport -ServiceReport $serviceReport
+        $choice = Show-SkUpdaterMenu -CveReport $cveReport -ServiceReport $serviceReport -ContainerReport $containerReport
         switch ($choice) {
             '1' {
                 Invoke-SkUpdaterAutoUpdate -SkipConfirm $false
@@ -627,6 +707,14 @@ elseif (-not $SkipMenu) {
                     Write-SkUpdaterError -Scope 'OsCve' -Message $(if ($cveError) { $cveError } else { 'OS CVE taramasi atlandi.' })
                 }
             }
+            '6' {
+                if ($containerReport) {
+                    Show-ContainerCveReport -ContainerReport $containerReport -MaxRows $MaxCveRows
+                }
+                else {
+                    Write-SkUpdaterError -Scope 'Containers' -Message $(if ($containerError) { $containerError } else { 'Konteyner taramasi atlandi.' })
+                }
+            }
             '0' {
                 break
             }
@@ -635,7 +723,7 @@ elseif (-not $SkipMenu) {
     }
 }
 
-Save-LocalExecutionLog -Silent $false
+Save-LocalExecutionLog -Silent ($ScheduledRun -or $Json -or $Raw)
 
 if ($cveError -or $serviceError) {
     exit 2

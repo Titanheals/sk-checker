@@ -398,6 +398,8 @@ init_workdir() {
     : > "${SK_WORKDIR}/install_failed_nonrepo.tsv"
     : > "${SK_WORKDIR}/installed_pkgs.txt"
     : > "${SK_WORKDIR}/service_restarts.tsv"
+    : > "${SK_WORKDIR}/containers.tsv"
+    : > "${SK_WORKDIR}/container_cves.tsv"
     : > "${SK_WORKDIR}/warnings.txt"
     : > "${SK_WORKDIR}/nvd_checked.txt"
     : > "${SK_WORKDIR}/nvd_errors.txt"

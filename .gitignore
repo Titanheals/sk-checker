@@ -1,6 +1,7 @@
-# Çalışma zamanı önbellekleri ve indirilen güncelleme dosyaları
+# Çalışma zamanı önbellekleri, yerel SMTP ayarları ve indirilen dosyalar
 cache/
 downloads/
+config/
 
 # IDE ve işletim sistemi geçici dosyaları
 .vscode/

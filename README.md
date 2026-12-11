@@ -26,14 +26,18 @@ skchecker/
 │   ├── system_info.sh          # Linux dağıtım/çekirdek/init tespiti
 │   ├── cve_checker.sh          # Linux distro repo & OSV.dev CVE taraması
 │   ├── service_checker.sh      # Linux servis envanteri ve NVD v2.0 analizi
+│   ├── container_checker.sh    # Linux Docker/Podman/containerd/Kubernetes CVE taraması
 │   ├── repo_updater.sh         # Linux hedefli CVE güncelleyici ve servis restart
-│   ├── console_ui.sh           # Linux konsol arayüzü ve JSON çıktısı
+│   ├── scheduler_smtp.sh       # Linux Crontab zamanlayıcı ve SMTP e-posta modülü
+│   ├── console_ui.sh           # Linux konsol arayüzü, JSON ve .log raporu
 │   ├── SystemInfo.psm1         # Windows sürüm, Build ve UBR tespiti
 │   ├── CveChecker.psm1         # Windows MSRC CVRF v3.0 CVE/KB analizi
 │   ├── ServiceCveChecker.psm1  # Windows servis envanteri ve NVD v2.0 analizi
+│   ├── ContainerChecker.psm1   # Windows Docker/Podman/Kubernetes CVE taraması
 │   ├── CatalogUpdater.psm1     # Windows KB / Microsoft Update Catalog & 3. parti güncelleyici
 │   ├── RemoteScanner.psm1      # Windows uzak çoklu IP paralel WinRM tarama modülü
-│   └── ConsoleUI.psm1          # Windows konsol arayüzü ve etkileşimli menü
+│   ├── SchedulerSmtp.psm1      # Windows Task Scheduler ve DPAPI şifreli SMTP modülü
+│   └── ConsoleUI.psm1          # Windows konsol arayüzü, etkileşimli menü ve .log raporu
 ├── .gitattributes              # .sh için LF, .ps1/.psm1 için CRLF satır sonu koruması
 ├── .gitignore                  # cache/ ve downloads/ dizinlerini hariç tutar
 └── README.md
@@ -70,15 +74,29 @@ skchecker/
 
 5. **Reboot Olmadan Güvenli Servis Yeniden Başlatma** (`modules/repo_updater.sh`):
    - Güncellemeleri dağıtımın kendi paket yöneticisi üzerinden etkileşimsiz kurar (`--what-if` ve `--download-only` destekli).
-   - Kurulum sonrası sistemi yeniden başlatmaz (`reboot` yapmaz); güncellenen paketlerden ve paylaşımlı kütüphanelerden (`needrestart`, `needs-restarting`, `zypper ps` veya `/proc/<pid>/maps`) etkilenen aktif servisleri güvenli biçimde yeniden başlatır (`dbus`, oturum ve ağ servisleri korunur; `--no-restart` ile atlanabilir).
+   - Kurulum sonrası sistemi yeniden başlatmaz (`reboot` yapmaz); güncellenen paketlerden ve paylaşımlı kütüphanelerden (`needrestart`, `needs-restarting`, `zypper ps` veya `/proc/<pid>/maps`) etkilenen aktif servisleri güvenli biçimde yeniden başlatır (`dbus`, `systemd-*`, oturum ve ağ servisleri korunur; `--no-restart` ile atlanabilir).
+   - Yeniden başlatılacak servisler arasında **SSH (`ssh`/`sshd`)** varsa her zaman **en sona** alır ve başlatmadan önce bağlantı kopma uyarısı vererek açık onay ister.
+
+6. **Konteyner ve Kubernetes CVE Denetimi** (`modules/container_checker.sh`):
+   - Çalışan **Docker**, **Podman**, **containerd (`crictl`)** ve **Kubernetes (`kubectl`)** konteyner/podlarını keşfeder.
+   - Sistemde `trivy` veya `grype` varsa tam imaj taraması (distroless + uygulama kütüphaneleri dahil), yoksa saf Bash ile konteyner içinden salt-okunur paket okuyup **OSV.dev** toplu API'si ile CVE analizi yapar (24 saat önbellekli; `--skip-containers` ile atlanabilir).
+   - Konteynerlerin *immutable* yapısı gereği içlerine müdahale etmez; imaj güncelleme ve yeniden dağıtım önerilerini raporlar.
+
+7. **Zamanlanmış Görev (Crontab) ve Doğrulanmış SMTP Raporlama** (`modules/scheduler_smtp.sh`):
+   - İlk açılışta **Tek Seferlik Çalıştır** veya **Zamanlanmış Görev Olarak Kur** seçeneği sunar (`--schedule` ile doğrudan açılabilir).
+   - Günlük / Haftalık / Aylık sıklık ve çalışma saatini (`SS:DD`) sorarak mevcut crontab girdilerini bozmadan görevi kurar.
+   - İsteğe bağlı SMTP sorar; girilen SMTP bilgilerini canlı test e-postasıyla doğrular ve yalnızca doğrulandıysa `config/smtp.conf` (`chmod 600`) dosyasına kaydederek her tarama sonunda raporu e-posta gönderir. SMTP girilmezse raporlar betik dizinindeki tarih-saatli `.log` dosyalarına yazılmaya devam eder.
 
 ### Örnek Komutlar (Linux)
 
 ```bash
 chmod +x sk-checker.sh modules/*.sh
 
-# Etkileşimli tarama ve menü (tarama öncesi repoyu sessizce yeniler ve durumunu bildirir)
+# Etkileşimli başlangıç (Tek Seferlik veya Crontab Zamanlanmış Görev seçimi)
 sudo ./sk-checker.sh
+
+# Doğrudan Crontab + SMTP kurulum sihirbazı
+sudo ./sk-checker.sh --schedule
 
 # Repo yenilemeden (çevrimdışı / mevcut önbellekle) çalıştırma
 ./sk-checker.sh --no-refresh-repo
@@ -121,17 +139,29 @@ sudo ./sk-checker.sh -y --auto-install --download-only
    - Eksik KB paketlerini Microsoft Update Catalog üzerinden indirip kurabilir ve desteklenen 3. parti servisleri güncelleyebilir.
    - `-WhatIfInstall` (simülasyon), `-DownloadOnly` (yalnızca indirme) ve `-NoRestart` parametrelerini destekler.
 
-5. **Uzak Bilgisayar / Çoklu IP Paralel Tarama Modu** (`modules/RemoteScanner.psm1`):
+5. **Konteyner ve Kubernetes CVE Denetimi** (`modules/ContainerChecker.psm1`):
+   - Çalışan **Docker**, **Podman** ve **Kubernetes (`kubectl`)** konteyner/podlarını hem lokal hem uzak taramada keşfeder.
+   - Sistemde `trivy` kuruluysa tam imaj taraması, yoksa konteyner içinden salt-okunur paket okuyup **OSV.dev** API'si ile 24 saat önbellekli CVE analizi yapar (`-SkipContainers` ile atlanabilir).
+
+6. **Uzak Bilgisayar / Çoklu IP Paralel Tarama Modu** (`modules/RemoteScanner.psm1`):
    - Etkileşimli açılışta `[2] Uzak Bilgisayarları Tara` seçilerek veya doğrudan `-Remote` / `-Targets` ile başlatılır.
    - Virgülle ayrılmış birden fazla IP adresine (`192.168.1.10,192.168.1.11,...`) aynı anda paralel olarak WinRM üzerinden bağlanır (`-ThrottleLimit` ile eşzamanlı bağlantı sınırı ayarlanabilir, varsayılan: 16).
    - IP adresleri girildikten sonra kullanıcı adı ve şifreyi elle (şifre maskeli olarak) ister; uzak makinelere dosya kopyalamadan `SystemInfo`, `CveChecker` ve `ServiceCveChecker` modüllerini bellekte yükleyerek taramayı gerçekleştirir.
    - Tarama sonunda tüm makineleri tek özet tabloda gösterir ve seçilen makinenin CVE/KB/Servis detaylarına girilebilen etkileşimli menü sunar.
 
+7. **Zamanlanmış Görev (Task Scheduler) ve DPAPI Şifreli SMTP Raporlama** (`modules/SchedulerSmtp.psm1`):
+   - İlk açılışta **Tek Seferlik Çalıştır** veya **Zamanlanmış Görev Olarak Kur** seçeneği sunar (`-Schedule` ile doğrudan açılabilir).
+   - Günlük / Haftalık / Aylık sıklık ve çalışma saatini (`SS:DD`) sorarak Windows Görev Zamanlayıcısı'nda (`Sk-Checker-Scheduled-Scan`) görevi oluşturur.
+   - İsteğe bağlı SMTP sorar; canlı test e-postasıyla doğrulama başarılı olursa şifreyi Windows DPAPI ile şifreleyerek `config\smtp.json` dosyasına kaydeder ve raporları e-posta ile gönderir. SMTP eklenmezse betik dizinindeki tarih-saatli `.log` dosyalarına yazmaya devam eder.
+
 ### Örnek Komutlar (Windows)
 
 ```powershell
-# Etkileşimli başlangıç (Yerel veya Uzak / Çoklu IP mod seçimi)
+# Etkileşimli başlangıç (Tek Seferlik veya Task Scheduler Zamanlanmış Görev seçimi)
 .\sk-checker.ps1
+
+# Doğrudan Task Scheduler + SMTP kurulum sihirbazı
+.\sk-checker.ps1 -Schedule
 
 # Uzak mod: IP adreslerini virgülle girme + kullanıcı adı/şifreyi elle girme
 .\sk-checker.ps1 -Remote

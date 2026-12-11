@@ -1,0 +1,519 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Sk Checker (Linux) - Crontab Zamanlayıcı ve SMTP E-Posta Modülü
+# (modules/scheduler_smtp.sh)
+# ==============================================================================
+
+SK_CRON_MARKER="# SK-CHECKER-SCHEDULED-JOB"
+
+smtp_config_path() {
+    printf '%s/config/smtp.conf' "${SK_ROOT_DIR:-.}"
+}
+
+# Kayıtlı SMTP ayarlarını güvenli biçimde (kod çalıştırmadan) okur
+load_smtp_config() {
+    SMTP_ENABLED=0
+    SMTP_HOST=""
+    SMTP_PORT="587"
+    SMTP_TLS=1
+    SMTP_USER=""
+    SMTP_PASS=""
+    SMTP_FROM=""
+    SMTP_TO=""
+
+    local conf
+    conf="$(smtp_config_path)"
+    [[ ! -r "$conf" ]] && return 1
+
+    local line key val
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        key="${line%%=*}"
+        val="${line#*=}"
+        case "$key" in
+            SMTP_ENABLED) SMTP_ENABLED="$val" ;;
+            SMTP_HOST)    SMTP_HOST="$val" ;;
+            SMTP_PORT)    SMTP_PORT="$val" ;;
+            SMTP_TLS)     SMTP_TLS="$val" ;;
+            SMTP_USER)    SMTP_USER="$val" ;;
+            SMTP_PASS)    SMTP_PASS="$val" ;;
+            SMTP_FROM)    SMTP_FROM="$val" ;;
+            SMTP_TO)      SMTP_TO="$val" ;;
+        esac
+    done < "$conf"
+    return 0
+}
+
+# SMTP ayarlarını yalnızca dosya sahibinin okuyabileceği izinlerle (chmod 600) kaydeder
+save_smtp_config() {
+    local cfg_dir="${SK_ROOT_DIR}/config"
+    local conf
+    conf="$(smtp_config_path)"
+
+    mkdir -p "$cfg_dir" 2>/dev/null || return 1
+    chmod 700 "$cfg_dir" 2>/dev/null || true
+
+    (
+        umask 077
+        {
+            printf '# Sk Checker SMTP Yapilandirmasi (otomatik olusturuldu)\n'
+            printf 'SMTP_ENABLED=%s\n' "${SMTP_ENABLED:-0}"
+            printf 'SMTP_HOST=%s\n' "${SMTP_HOST:-}"
+            printf 'SMTP_PORT=%s\n' "${SMTP_PORT:-587}"
+            printf 'SMTP_TLS=%s\n' "${SMTP_TLS:-1}"
+            printf 'SMTP_USER=%s\n' "${SMTP_USER:-}"
+            printf 'SMTP_PASS=%s\n' "${SMTP_PASS:-}"
+            printf 'SMTP_FROM=%s\n' "${SMTP_FROM:-}"
+            printf 'SMTP_TO=%s\n' "${SMTP_TO:-}"
+        } > "$conf"
+    ) || return 1
+    chmod 600 "$conf" 2>/dev/null || true
+    return 0
+}
+
+# SMTP üzerinden UTF-8 e-posta gönderir (python3 smtplib öncelikli, curl yedekli)
+# Şifreler ortam değişkeni veya chmod 600 geçici dosya ile geçirilir (ps çıktısında görünmez)
+send_smtp_email() {
+    local subject="$1"
+    local body_file="$2"
+    local attach_file="${3:-}"
+    local err_log="$4"
+    : > "$err_log"
+
+    if [[ -z "${SMTP_HOST:-}" || -z "${SMTP_TO:-}" ]]; then
+        printf 'SMTP sunucusu veya alıcı adresi boş.\n' > "$err_log"
+        return 1
+    fi
+
+    local from_addr="${SMTP_FROM:-$SMTP_USER}"
+    [[ -z "$from_addr" ]] && from_addr="sk-checker@$(hostname 2>/dev/null || echo localhost)"
+
+    if has_cmd python3; then
+        SK_SMTP_HOST="$SMTP_HOST" \
+        SK_SMTP_PORT="${SMTP_PORT:-587}" \
+        SK_SMTP_TLS="${SMTP_TLS:-1}" \
+        SK_SMTP_USER="${SMTP_USER:-}" \
+        SK_SMTP_PASS="${SMTP_PASS:-}" \
+        SK_SMTP_FROM="$from_addr" \
+        SK_SMTP_TO="$SMTP_TO" \
+        SK_MAIL_SUBJECT="$subject" \
+        SK_MAIL_BODY_FILE="$body_file" \
+        SK_MAIL_ATTACH="$attach_file" \
+        python3 - <<'PYEOF' 2>"$err_log"
+import os, smtplib, ssl
+from email.message import EmailMessage
+
+host = os.environ["SK_SMTP_HOST"]
+port = int(os.environ.get("SK_SMTP_PORT", "587"))
+use_tls = os.environ.get("SK_SMTP_TLS", "1") == "1"
+user = os.environ.get("SK_SMTP_USER", "")
+pwd = os.environ.get("SK_SMTP_PASS", "")
+mail_from = os.environ["SK_SMTP_FROM"]
+mail_to_list = [x.strip() for x in os.environ["SK_SMTP_TO"].split(",") if x.strip()]
+subject = os.environ["SK_MAIL_SUBJECT"]
+body_file = os.environ["SK_MAIL_BODY_FILE"]
+attach_path = os.environ.get("SK_MAIL_ATTACH", "")
+
+with open(body_file, "r", encoding="utf-8", errors="replace") as f:
+    body_text = f.read()
+
+msg = EmailMessage()
+msg["Subject"] = subject
+msg["From"] = mail_from
+msg["To"] = ", ".join(mail_to_list)
+msg.set_content(body_text, charset="utf-8")
+
+if attach_path and os.path.isfile(attach_path):
+    with open(attach_path, "rb") as af:
+        data = af.read()
+    msg.add_attachment(data, maintype="text", subtype="plain", filename=os.path.basename(attach_path))
+
+ctx = ssl.create_default_context()
+if port == 465 and use_tls:
+    with smtplib.SMTP_SSL(host, port, timeout=20, context=ctx) as s:
+        if user:
+            s.login(user, pwd)
+        s.send_message(msg, from_addr=mail_from, to_addrs=mail_to_list)
+else:
+    with smtplib.SMTP(host, port, timeout=20) as s:
+        s.ehlo()
+        if use_tls:
+            s.starttls(context=ctx)
+            s.ehlo()
+        if user:
+            s.login(user, pwd)
+        s.send_message(msg, from_addr=mail_from, to_addrs=mail_to_list)
+PYEOF
+        return $?
+    elif has_cmd curl; then
+        local eml_file="${SK_WORKDIR}/sk_mail.eml"
+        local curl_cfg="${SK_WORKDIR}/sk_curl_smtp.cfg"
+        (
+            umask 077
+            {
+                printf 'From: %s\n' "$from_addr"
+                printf 'To: %s\n' "$SMTP_TO"
+                printf 'Subject: %s\n' "$subject"
+                printf 'Content-Type: text/plain; charset=UTF-8\n\n'
+                cat "$body_file"
+                if [[ -n "$attach_file" && -f "$attach_file" ]]; then
+                    printf '\n\n================ EKLİ LOG RAPORU (%s) ================\n' "$(basename "$attach_file")"
+                    cat "$attach_file"
+                fi
+            } > "$eml_file"
+
+            local scheme="smtp"
+            [[ "${SMTP_PORT:-587}" == "465" && "${SMTP_TLS:-1}" -eq 1 ]] && scheme="smtps"
+            {
+                printf 'url = "%s://%s:%s"\n' "$scheme" "$SMTP_HOST" "${SMTP_PORT:-587}"
+                if [[ "$scheme" == "smtp" && "${SMTP_TLS:-1}" -eq 1 ]]; then
+                    printf 'ssl-reqd\n'
+                fi
+                if [[ -n "${SMTP_USER:-}" ]]; then
+                    local esc_u esc_p
+                    esc_u="${SMTP_USER//\\/\\\\}"; esc_u="${esc_u//\"/\\\"}"
+                    esc_p="${SMTP_PASS//\\/\\\\}"; esc_p="${esc_p//\"/\\\"}"
+                    printf 'user = "%s:%s"\n' "$esc_u" "$esc_p"
+                fi
+                printf 'mail-from = "%s"\n' "$from_addr"
+                local IFS=','
+                local rcpt
+                for rcpt in $SMTP_TO; do
+                    rcpt="$(trim_str "$rcpt")"
+                    [[ -n "$rcpt" ]] && printf 'mail-rcpt = "%s"\n' "$rcpt"
+                done
+            } > "$curl_cfg"
+        )
+        chmod 600 "$curl_cfg" 2>/dev/null || true
+        curl -fsS --connect-timeout 15 --max-time 25 --config "$curl_cfg" --upload-file "$eml_file" >/dev/null 2>"$err_log"
+        local rc=$?
+        rm -f -- "$curl_cfg" "$eml_file" 2>/dev/null || true
+        return "$rc"
+    else
+        printf 'SMTP gönderimi için python3 veya curl gereklidir.\n' > "$err_log"
+        return 127
+    fi
+}
+
+# Kullanıcıdan SMTP bilgilerini alır, canlı test e-postasıyla doğrular ve yalnızca doğrulandıysa kaydeder
+prompt_and_verify_smtp() {
+    SMTP_ENABLED=0
+    SMTP_HOST=""
+    SMTP_PORT="587"
+    SMTP_TLS=1
+    SMTP_USER=""
+    SMTP_PASS=""
+    SMTP_FROM=""
+    SMTP_TO=""
+
+    if ! confirm_yes_no "Tarama raporunu e-posta (SMTP) ile göndermek istiyor musunuz?" "SMTP eklenmedi; raporlar betik dizinindeki .log dosyasına yazılmaya devam edecek."; then
+        save_smtp_config || true
+        return 0
+    fi
+
+    while true; do
+        printf '  %b--- SMTP E-Posta Ayarları ---%b\n' "$C_CYAN" "$C_RESET"
+
+        printf '  %bSMTP Sunucusu (ör. smtp.gmail.com)       : %b' "$C_YELLOW" "$C_RESET"
+        IFS= read -r SMTP_HOST || return 1
+        SMTP_HOST="$(trim_str "$SMTP_HOST")"
+        if [[ -z "$SMTP_HOST" ]]; then
+            printf '  %b[HATA] SMTP sunucusu boş bırakılamaz.%b\n' "$C_RED" "$C_RESET"
+            continue
+        fi
+
+        printf '  %bSMTP Portu [587]                         : %b' "$C_YELLOW" "$C_RESET"
+        local in_port=""
+        IFS= read -r in_port || return 1
+        in_port="$(trim_str "$in_port")"
+        SMTP_PORT="${in_port:-587}"
+        if [[ ! "$SMTP_PORT" =~ ^[0-9]+$ ]] || (( SMTP_PORT < 1 || SMTP_PORT > 65535 )); then
+            printf '  %b[HATA] Geçersiz port numarası.%b\n' "$C_RED" "$C_RESET"
+            continue
+        fi
+
+        if confirm_yes_no "SSL/TLS şifreleme kullanılsın mı? (587/465 için Evet önerilir)" "SSL/TLS kapalı olarak ayarlandı."; then
+            SMTP_TLS=1
+        else
+            SMTP_TLS=0
+        fi
+
+        printf '  %bSMTP Kullanıcı Adı (boş = kimliksiz)     : %b' "$C_YELLOW" "$C_RESET"
+        IFS= read -r SMTP_USER || return 1
+        SMTP_USER="$(trim_str "$SMTP_USER")"
+
+        SMTP_PASS=""
+        if [[ -n "$SMTP_USER" ]]; then
+            printf '  %bSMTP Şifresi (görünmez)                  : %b' "$C_YELLOW" "$C_RESET"
+            IFS= read -rs SMTP_PASS || return 1
+            printf '\n'
+        fi
+
+        printf '  %bGönderici Adresi (From) [%s] : %b' "$C_YELLOW" "${SMTP_USER:-sk-checker}" "$C_RESET"
+        local in_from=""
+        IFS= read -r in_from || return 1
+        in_from="$(trim_str "$in_from")"
+        SMTP_FROM="${in_from:-$SMTP_USER}"
+
+        printf '  %bAlıcı Adresi (To, çoklu için virgül)     : %b' "$C_YELLOW" "$C_RESET"
+        IFS= read -r SMTP_TO || return 1
+        SMTP_TO="$(trim_str "$SMTP_TO")"
+        if [[ -z "$SMTP_TO" ]]; then
+            printf '  %b[HATA] En az bir alıcı e-posta adresi girilmelidir.%b\n' "$C_RED" "$C_RESET"
+            continue
+        fi
+
+        printf '\n  %b[*] SMTP bağlantısı ve kimlik bilgileri doğrulanıyor (%s:%s)...%b\n' "$C_CYAN" "$SMTP_HOST" "$SMTP_PORT" "$C_RESET"
+        local test_body="${SK_WORKDIR}/smtp_test_body.txt"
+        local test_err="${SK_WORKDIR}/smtp_test.err"
+        {
+            printf 'Sk-Checker (Linux) SMTP Doğrulama Testi\n\n'
+            printf 'Ana Makine : %s\n' "$(hostname 2>/dev/null || echo unknown)"
+            printf 'Tarih      : %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
+            printf 'Durum      : SMTP bağlantısı ve kimlik doğrulaması başarıyla tamamlandı.\n'
+        } > "$test_body"
+
+        if send_smtp_email "[Sk-Checker] SMTP Doğrulama Testi ($(hostname 2>/dev/null || echo Linux))" "$test_body" "" "$test_err"; then
+            SMTP_ENABLED=1
+            save_smtp_config || true
+            printf '  %b[OK] SMTP doğrulaması başarılı! Test e-postası gönderildi ve ayarlar kaydedildi.%b\n\n' "$C_GREEN" "$C_RESET"
+            return 0
+        else
+            local err_msg
+            err_msg="$(tail -n 1 "$test_err" 2>/dev/null || echo 'Bilinmeyen SMTP hatası')"
+            printf '  %b[HATA] SMTP doğrulaması başarısız oldu: %s%b\n\n' "$C_RED" "$err_msg" "$C_RESET"
+            if ! confirm_yes_no "SMTP bilgilerini tekrar girmek ister misiniz?" "SMTP devre dışı bırakıldı; raporlar yalnızca .log dosyasına yazılacak."; then
+                SMTP_ENABLED=0
+                save_smtp_config || true
+                return 0
+            fi
+        fi
+    done
+}
+
+# 5 alanlı standart crontab ifadesi üretir
+build_cron_expression() {
+    local freq="$1"
+    local hour="$2"
+    local minute="$3"
+    local dow="${4:-1}"
+    local dom="${5:-1}"
+
+    # Başındaki sıfırları temizle (08 -> 8, 00 -> 0)
+    hour="$(( 10#$hour ))"
+    minute="$(( 10#$minute ))"
+
+    case "$freq" in
+        daily)
+            printf '%d %d * * *' "$minute" "$hour"
+            ;;
+        weekly)
+            [[ "$dow" == "7" ]] && dow="0"
+            printf '%d %d * * %d' "$minute" "$hour" "$(( 10#$dow ))"
+            ;;
+        monthly)
+            printf '%d %d %d * *' "$minute" "$hour" "$(( 10#$dom ))"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+# Crontab girdisini kurar veya günceller (diğer cron işlerini bozmaz)
+install_linux_cron_job() {
+    local cron_expr="$1"
+    local with_mail="${2:-0}"
+
+    local bash_bin
+    bash_bin="$(command -v bash 2>/dev/null || echo '/usr/bin/env bash')"
+    local mail_flag=""
+    [[ "$with_mail" -eq 1 ]] && mail_flag=" --send-mail"
+
+    local cron_line="${cron_expr} ${bash_bin} \"${SK_ROOT_DIR}/sk-checker.sh\" -y --skip-menu --scheduled-run${mail_flag} >/dev/null 2>&1 ${SK_CRON_MARKER}"
+
+    if ! has_cmd crontab; then
+        printf '  %b[UYARI] Sistemde crontab komutu bulunamadı. Aşağıdaki satırı cron yapınıza manuel ekleyin:%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b%s%b\n\n' "$C_WHITE" "$cron_line" "$C_RESET"
+        return 1
+    fi
+
+    local cur_cron="${SK_WORKDIR}/current_crontab.txt"
+    local new_cron="${SK_WORKDIR}/new_crontab.txt"
+    crontab -l 2>/dev/null > "$cur_cron" || : > "$cur_cron"
+
+    grep -Fv "$SK_CRON_MARKER" "$cur_cron" > "$new_cron" 2>/dev/null || : > "$new_cron"
+    printf '%s\n' "$cron_line" >> "$new_cron"
+
+    if crontab "$new_cron" 2>/dev/null; then
+        SK_INSTALLED_CRON_LINE="$cron_line"
+        return 0
+    else
+        printf '  %b[HATA] Crontab güncellenemedi (yetki veya cron servisini kontrol edin).%b\n' "$C_RED" "$C_RESET"
+        printf '  %bManuel eklemek için satır: %s%b\n\n' "$C_DARKGRAY" "$cron_line" "$C_RESET"
+        return 1
+    fi
+}
+
+remove_linux_cron_job() {
+    if ! has_cmd crontab; then
+        printf '  %b[UYARI] crontab komutu bulunamadı.%b\n\n' "$C_YELLOW" "$C_RESET"
+        return 1
+    fi
+    local cur_cron="${SK_WORKDIR}/current_crontab.txt"
+    local new_cron="${SK_WORKDIR}/new_crontab.txt"
+    crontab -l 2>/dev/null > "$cur_cron" || : > "$cur_cron"
+    if ! grep -Fq "$SK_CRON_MARKER" "$cur_cron" 2>/dev/null; then
+        printf '  %b[BİLGİ] Kayıtlı Sk-Checker crontab görevi bulunamadı.%b\n\n' "$C_YELLOW" "$C_RESET"
+        return 0
+    fi
+    grep -Fv "$SK_CRON_MARKER" "$cur_cron" > "$new_cron" 2>/dev/null || : > "$new_cron"
+    if crontab "$new_cron" 2>/dev/null; then
+        printf '  %b[OK] Sk-Checker crontab görevi kaldırıldı.%b\n\n' "$C_GREEN" "$C_RESET"
+        return 0
+    fi
+    return 1
+}
+
+# Etkileşimli Linux Crontab + SMTP kurulum sihirbazı
+run_linux_schedule_wizard() {
+    local line="========================================================================"
+    printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+    printf '%b            ZAMANLANMIŞ GÖREV KURULUMU (LINUX CRONTAB)                  %b\n' "$C_WHITE" "$C_RESET"
+    printf '%b%s%b\n\n' "$C_CYAN" "$line" "$C_RESET"
+
+    printf '  %bÇALIŞMA SIKLIĞI SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
+    printf '  %b[1] Günlük  (Her gün belirlenen saatte)%b\n' "$C_WHITE" "$C_RESET"
+    printf '  %b[2] Haftalık (Haftanın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
+    printf '  %b[3] Aylık   (Ayın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
+    printf '  %b[4] Mevcut Zamanlanmış Görevi Kaldır%b\n' "$C_YELLOW" "$C_RESET"
+    printf '  %b[0] İptal%b\n\n' "$C_DARKGRAY" "$C_RESET"
+
+    local freq="" freq_label="" dow="1" dom="1" ch=""
+    while true; do
+        printf '  %bSeçiminiz (0-4): %b' "$C_YELLOW" "$C_RESET"
+        IFS= read -r ch || return 0
+        ch="$(trim_str "$ch")"
+        case "$ch" in
+            1) freq="daily";   freq_label="Günlük";   break ;;
+            2) freq="weekly";  freq_label="Haftalık"; break ;;
+            3) freq="monthly"; freq_label="Aylık";    break ;;
+            4) remove_linux_cron_job; return 0 ;;
+            0) printf '\n  %b[BİLGİ] Görev kurulumu iptal edildi.%b\n\n' "$C_YELLOW" "$C_RESET"; return 0 ;;
+            *) printf '  %bLütfen 0 ile 4 arasında bir değer girin.%b\n' "$C_RED" "$C_RESET" ;;
+        esac
+    done
+
+    if [[ "$freq" == "weekly" ]]; then
+        printf '\n  %bHaftanın hangi günü çalışsın?%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b1=Pazartesi  2=Salı  3=Çarşamba  4=Perşembe  5=Cuma  6=Cumartesi  7=Pazar%b\n' "$C_GRAY" "$C_RESET"
+        while true; do
+            printf '  %bGün seçimi [1]: %b' "$C_YELLOW" "$C_RESET"
+            local in_dow=""
+            IFS= read -r in_dow || return 0
+            in_dow="$(trim_str "$in_dow")"
+            dow="${in_dow:-1}"
+            if [[ "$dow" =~ ^[1-7]$ ]]; then
+                break
+            fi
+            printf '  %bLütfen 1 ile 7 arasında bir gün girin.%b\n' "$C_RED" "$C_RESET"
+        done
+    elif [[ "$freq" == "monthly" ]]; then
+        printf '\n'
+        while true; do
+            printf '  %bAyın kaçıncı günü çalışsın? (1-28) [1]: %b' "$C_YELLOW" "$C_RESET"
+            local in_dom=""
+            IFS= read -r in_dom || return 0
+            in_dom="$(trim_str "$in_dom")"
+            dom="${in_dom:-1}"
+            if [[ "$dom" =~ ^[0-9]+$ ]] && (( 10#$dom >= 1 && 10#$dom <= 28 )); then
+                break
+            fi
+            printf '  %bLütfen 1 ile 28 arasında geçerli bir gün girin.%b\n' "$C_RED" "$C_RESET"
+        done
+    fi
+
+    local time_str="" hh="" mm=""
+    printf '\n'
+    while true; do
+        printf '  %bSaat kaçta çalışsın? (SS:DD, ör. 03:00 veya 22:30): %b' "$C_YELLOW" "$C_RESET"
+        IFS= read -r time_str || return 0
+        time_str="$(trim_str "$time_str")"
+        if [[ "$time_str" =~ ^([0-1][0-9]|2[0-3]):([0-5][0-9])$ ]]; then
+            hh="${BASH_REMATCH[1]}"
+            mm="${BASH_REMATCH[2]}"
+            break
+        fi
+        printf '  %bLütfen geçerli bir saat girin (SS:DD, 00:00 - 23:59).%b\n' "$C_RED" "$C_RESET"
+    done
+    printf '\n'
+
+    # SMTP kurulum ve doğrulama sorusu
+    prompt_and_verify_smtp || true
+
+    local cron_expr
+    cron_expr="$(build_cron_expression "$freq" "$hh" "$mm" "$dow" "$dom")"
+    SK_INSTALLED_CRON_LINE=""
+
+    if install_linux_cron_job "$cron_expr" "${SMTP_ENABLED:-0}"; then
+        printf '%b%s%b\n' "$C_GREEN" "$line" "$C_RESET"
+        printf '%b              ZAMANLANMIŞ GÖREV BAŞARIYLA KURULDU (CRONTAB)             %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_GREEN" "$line" "$C_RESET"
+        printf '  %bSıklık / Saat   : %s - %s:%s (%s)%b\n' "$C_WHITE" "$freq_label" "$hh" "$mm" "$cron_expr" "$C_RESET"
+        printf '  %bLog Klasörü     : %s%b\n' "$C_CYAN" "$SK_ROOT_DIR" "$C_RESET"
+        if [[ "${SMTP_ENABLED:-0}" -eq 1 ]]; then
+            printf '  %bE-Posta (SMTP)  : Aktif -> %s (%s:%s)%b\n' "$C_GREEN" "$SMTP_TO" "$SMTP_HOST" "$SMTP_PORT" "$C_RESET"
+        else
+            printf '  %bE-Posta (SMTP)  : Kapalı (yalnızca .log dosyası oluşturulur)%b\n' "$C_YELLOW" "$C_RESET"
+        fi
+        printf '  %bCrontab Kaydı   : %s%b\n' "$C_DARKGRAY" "$SK_INSTALLED_CRON_LINE" "$C_RESET"
+        printf '%b%s%b\n\n' "$C_GREEN" "$line" "$C_RESET"
+    fi
+}
+
+# Zamanlanmış görev veya --send-mail ile çalıştırıldığında doğrulanmış SMTP varsa raporu e-posta gönderir
+send_linux_report_email_if_enabled() {
+    local log_path="${1:-}"
+    [[ -z "$log_path" || ! -f "$log_path" ]] && return 0
+
+    if ! load_smtp_config; then
+        return 0
+    fi
+    if [[ "${SMTP_ENABLED:-0}" -ne 1 ]]; then
+        return 0
+    fi
+
+    local host_name ts_now subject
+    host_name="$(hostname 2>/dev/null || uname -n 2>/dev/null || echo 'Linux')"
+    ts_now="$(date '+%Y-%m-%d %H:%M' 2>/dev/null || echo '-')"
+    subject="[Sk-Checker Linux] ${host_name} Raporu (${ts_now}) | OS CVE: ${OS_CVE_COUNT:-0}, Konteyner CVE: ${CTR_CVE_COUNT:-0}"
+
+    local body_file="${SK_WORKDIR}/mail_report_body.txt"
+    local err_file="${SK_WORKDIR}/mail_report.err"
+    {
+        printf 'Sk-Checker (Linux) v%s - Otomatik Güvenlik Tarama Raporu\n' "${SK_VERSION:-2.0}"
+        printf '====================================================================\n'
+        printf 'Ana Makine         : %s\n' "$host_name"
+        printf 'İşletim Sistemi    : %s (Kernel: %s)\n' "${SYS_OS_NAME:-Bilinmiyor}" "${SYS_KERNEL_VERSION:-Bilinmiyor}"
+        printf 'Tarih / Saat       : %s\n' "$ts_now"
+        printf 'Repo Yenileme      : %s (%s)\n' "${REPO_REFRESH_STATUS:--}" "${REPO_REFRESH_DETAIL:--}"
+        printf 'OS CVE             : %d (Critical: %d, Important: %d)\n' "${OS_CVE_COUNT:-0}" "${OS_CRIT_COUNT:-0}" "${OS_IMP_COUNT:-0}"
+        printf 'Servis 3. Parti CVE: %d | Maruziyet: %d\n' "${SVC_MISSING_FINDINGS:-0}" "${SVC_EXPOSURE_COUNT:-0}"
+        printf 'Konteyner / K8s    : %d konteyner, %d CVE\n' "${CTR_TOTAL_COUNT:-0}" "${CTR_CVE_COUNT:-0}"
+        printf 'Rapor Dosyası      : %s\n' "$log_path"
+        printf '====================================================================\n\n'
+        printf 'Ayrıntılı rapor ekte (%s) yer almaktadır.\n' "$(basename "$log_path")"
+    } > "$body_file"
+
+    if send_smtp_email "$subject" "$body_file" "$log_path" "$err_file"; then
+        if [[ "${OPT_JSON:-0}" -eq 0 ]]; then
+            printf '  %b[MAIL] Rapor e-posta ile gönderildi: %s%b\n\n' "$C_GREEN" "$SMTP_TO" "$C_RESET"
+        fi
+    else
+        local err_msg
+        err_msg="$(tail -n 1 "$err_file" 2>/dev/null || echo 'Bilinmeyen hata')"
+        if [[ "${OPT_JSON:-0}" -eq 0 ]]; then
+            printf '  %b[UYARI] E-posta gönderilemedi (%s); rapor .log dosyasında saklandı.%b\n\n' "$C_YELLOW" "$err_msg" "$C_RESET"
+        fi
+    fi
+}

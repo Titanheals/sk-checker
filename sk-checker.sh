@@ -39,6 +39,7 @@ SK_DOWNLOAD_DIR="${SK_ROOT_DIR}/downloads"
 OPT_YES=0
 OPT_SKIP_CVE=0
 OPT_SKIP_SERVICES=0
+OPT_SKIP_CONTAINERS=0
 OPT_ONLY_ACTIVE_SERVICES=0
 OPT_SKIP_NVD=0
 OPT_MAX_NVD_SERVICES=5
@@ -58,6 +59,9 @@ OPT_AUTO_INSTALL=0
 OPT_DOWNLOAD_ONLY=0
 OPT_WHAT_IF=0
 OPT_NO_RESTART=0
+OPT_SCHEDULE=0
+OPT_SCHEDULED_RUN=0
+OPT_SEND_MAIL=0
 OPT_JSON=0
 OPT_VERBOSE=0
 
@@ -75,6 +79,7 @@ SEÇENEKLER:
   --security-only             Yalnızca güvenlik/CVE etiketli distro paketlerini hedefler.
   --skip-cve                  İşletim sistemi distro repo / CVE taramasını atlar.
   --skip-services             Servis envanteri ve servis CVE taramasını atlar.
+  --skip-containers           Docker/Podman/containerd/Kubernetes konteyner taramasını atlar.
   --only-active-services      Yalnızca aktif/çalışan servisleri inceler.
   --skip-nvd                  3. parti servisler için NIST NVD API v2.0 sorgusunu atlar.
   --max-nvd-services <N>      NVD üzerinden sorgulanacak maks. 3. parti ürün (varsayılan: 5).
@@ -92,6 +97,8 @@ SEÇENEKLER:
   --download-only             Güncellemeleri kurmadan yalnızca distro reposundan indirir.
   --what-if                   Test/simülasyon modu (sistemde hiçbir değişiklik yapmaz).
   --no-restart                Kurulum sonrası ilgili servisleri yeniden başlatma işlemini atlar.
+  --schedule                  Crontab zamanlanmış görev ve isteğe bağlı SMTP kurulum sihirbazını açar.
+  --send-mail                 Tarama tamamlandığında kayıtlı/doğrulanmış SMTP varsa raporu e-posta ile gönderir.
   --json                      Çıktıyı yapılandırılmış JSON formatında döndürür.
   -v, --verbose               Ayrıntılı tanılama mesajlarını gösterir.
   -h, --help                  Bu yardım metnini gösterir.
@@ -111,6 +118,7 @@ parse_args() {
             -y|--yes|--force|--auto-confirm) OPT_YES=1 ;;
             --skip-cve)             OPT_SKIP_CVE=1 ;;
             --skip-services)        OPT_SKIP_SERVICES=1 ;;
+            --skip-containers)      OPT_SKIP_CONTAINERS=1 ;;
             --only-active-services) OPT_ONLY_ACTIVE_SERVICES=1 ;;
             --skip-nvd)             OPT_SKIP_NVD=1 ;;
             --max-nvd-services)
@@ -138,6 +146,9 @@ parse_args() {
             --download-only)        OPT_DOWNLOAD_ONLY=1 ;;
             --what-if|--what-if-install) OPT_WHAT_IF=1 ;;
             --no-restart)           OPT_NO_RESTART=1 ;;
+            --schedule)             OPT_SCHEDULE=1 ;;
+            --scheduled-run)        OPT_SCHEDULED_RUN=1; OPT_YES=1; OPT_SKIP_MENU=1 ;;
+            --send-mail)            OPT_SEND_MAIL=1 ;;
             --json)                 OPT_JSON=1 ;;
             -v|--verbose)           OPT_VERBOSE=1 ;;
             -h|--help)
@@ -162,10 +173,14 @@ source "${SK_MODULES_DIR}/system_info.sh"
 source "${SK_MODULES_DIR}/cve_checker.sh"
 # shellcheck source=modules/service_checker.sh
 source "${SK_MODULES_DIR}/service_checker.sh"
+# shellcheck source=modules/container_checker.sh
+source "${SK_MODULES_DIR}/container_checker.sh"
 # shellcheck source=modules/repo_updater.sh
 source "${SK_MODULES_DIR}/repo_updater.sh"
 # shellcheck source=modules/console_ui.sh
 source "${SK_MODULES_DIR}/console_ui.sh"
+# shellcheck source=modules/scheduler_smtp.sh
+source "${SK_MODULES_DIR}/scheduler_smtp.sh"
 
 invoke_auto_update_flow() {
     local skip_confirm="${1:-0}"
@@ -203,12 +218,30 @@ main() {
     trap cleanup_workdir EXIT
 
     local is_interactive=1
-    [[ "$OPT_JSON" -eq 1 ]] && is_interactive=0
+    [[ "$OPT_JSON" -eq 1 || "$OPT_SCHEDULED_RUN" -eq 1 ]] && is_interactive=0
 
-    # Giriş banner'ı ve başlangıç onayı
+    # Doğrudan --schedule ile çağrıldıysa zamanlayıcı sihirbazını aç
+    if [[ "$OPT_SCHEDULE" -eq 1 ]]; then
+        show_banner "$SK_VERSION"
+        run_linux_schedule_wizard
+        exit 0
+    fi
+
+    # Giriş banner'ı, tek seferlik / zamanlanmış görev seçimi ve başlangıç onayı
     if [[ "$is_interactive" -eq 1 ]]; then
         show_banner "$SK_VERSION"
         if [[ "$OPT_YES" -eq 0 ]]; then
+            local run_mode=""
+            run_mode="$(select_linux_run_mode)"
+            case "$run_mode" in
+                schedule)
+                    run_linux_schedule_wizard
+                    exit 0
+                    ;;
+                exit)
+                    exit 0
+                    ;;
+            esac
             if ! confirm_yes_no "Taramayı başlatmak istiyor musunuz?" "İşlem kullanıcı tarafından iptal edildi."; then
                 exit 0
             fi
@@ -219,7 +252,7 @@ main() {
     start_ts="$(date +%s)"
 
     # 1. Linux dağıtım, kernel ve paket yöneticisi tespiti
-    [[ "$is_interactive" -eq 1 ]] && write_step 1 3 "System"
+    [[ "$is_interactive" -eq 1 ]] && write_step 1 4 "System"
     collect_system_info
     if [[ "$is_interactive" -eq 1 ]]; then
         show_system_info
@@ -245,7 +278,7 @@ main() {
     SK_LAST_LOG_PATH=""
 
     if [[ "$OPT_SKIP_CVE" -eq 0 ]]; then
-        [[ "$is_interactive" -eq 1 ]] && write_step 2 3 "OsCve"
+        [[ "$is_interactive" -eq 1 ]] && write_step 2 4 "OsCve"
         run_os_cve_scan || true
     fi
 
@@ -261,8 +294,23 @@ main() {
     SVC_EXPOSURE_COUNT=0
 
     if [[ "$OPT_SKIP_SERVICES" -eq 0 ]]; then
-        [[ "$is_interactive" -eq 1 ]] && write_step 3 3 "Services"
+        [[ "$is_interactive" -eq 1 ]] && write_step 3 4 "Services"
         run_service_cve_scan || true
+    fi
+
+    # 4. Konteyner (Docker / Podman / containerd) ve Kubernetes CVE Taraması
+    CTR_SCAN_ERROR=""
+    CTR_RUNTIMES_FOUND=""
+    CTR_SCANNER_ENGINE=""
+    CTR_TOTAL_COUNT=0
+    CTR_UNIQUE_IMAGES=0
+    CTR_CVE_COUNT=0
+    CTR_CRIT_COUNT=0
+    CTR_IMP_COUNT=0
+
+    if [[ "$OPT_SKIP_CONTAINERS" -eq 0 ]]; then
+        [[ "$is_interactive" -eq 1 ]] && write_step 4 4 "Containers"
+        run_container_cve_scan || true
     fi
 
     end_ts="$(date +%s)"
@@ -331,6 +379,13 @@ main() {
                         write_scan_error "OsCve" "${OS_SCAN_ERROR:-OS repo/CVE taraması atlandı.}"
                     fi
                     ;;
+                7)
+                    if [[ "$OPT_SKIP_CONTAINERS" -eq 0 ]]; then
+                        show_container_cve_report "$OPT_MAX_CVE_ROWS"
+                    else
+                        printf '\n  %b[BİLGİ] Konteyner/Kubernetes taraması --skip-containers ile atlandı.%b\n\n' "$C_YELLOW" "$C_RESET"
+                    fi
+                    ;;
                 0)
                     break
                     ;;
@@ -339,6 +394,10 @@ main() {
     fi
 
     write_linux_execution_log "$elapsed_sec" || true
+
+    if [[ "$OPT_SEND_MAIL" -eq 1 || "$OPT_SCHEDULED_RUN" -eq 1 ]]; then
+        send_linux_report_email_if_enabled "${SK_LAST_LOG_PATH:-}" || true
+    fi
 
     if [[ -n "$OS_SCAN_ERROR" || -n "$SVC_SCAN_ERROR" ]]; then
         exit 2

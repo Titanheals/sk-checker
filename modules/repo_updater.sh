@@ -334,6 +334,22 @@ is_protected_system_service() {
     esac
 }
 
+# SSH servisi olup olmadığını kontrol eder (en sona alınır ve yeniden başlatmadan önce onay istenir)
+is_ssh_service() {
+    local svc_lower
+    svc_lower="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')"
+    svc_lower="${svc_lower%.service}"
+
+    case "$svc_lower" in
+        ssh|sshd|openssh|openssh-server|dropbear)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 # Init sistemine göre servis adını normalize eder
 normalize_service_name() {
     local svc="${1:-}"
@@ -682,6 +698,19 @@ restart_affected_services() {
         return 0
     fi
 
+    # SSH servisi varsa her zaman en sona al (diğer tüm servisler bittikten sonra uyarı/onayla başlatılsın)
+    local non_ssh_order=()
+    local ssh_order=()
+    local s_item
+    for s_item in "${svc_order[@]}"; do
+        if is_ssh_service "$s_item"; then
+            ssh_order+=( "$s_item" )
+        else
+            non_ssh_order+=( "$s_item" )
+        fi
+    done
+    svc_order=( "${non_ssh_order[@]+"${non_ssh_order[@]}"}" "${ssh_order[@]+"${ssh_order[@]}"}" )
+
     if [[ "$what_if" -eq 1 ]]; then
         printf '  %b[TEST MODU] Güncelleme sonrası yeniden başlatılacak aktif servisler simüle ediliyor (%d servis, %s)...%b\n' \
             "$C_CYAN" "${#svc_order[@]}" "$SYS_INIT_SYSTEM" "$C_RESET"
@@ -708,10 +737,36 @@ restart_affected_services() {
         fi
 
         if [[ "$what_if" -eq 1 ]]; then
-            printf '%s\tSimüle Edildi\t%s\tTest modu: %s\n' \
-                "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" "$(sanitize_tsv_field "$cmd_str")" >> "$out_file"
+            local sim_note="Test modu: ${cmd_str}"
+            if is_ssh_service "$svc"; then
+                sim_note="Test modu (SSH en son, canlıda onay istenir): ${cmd_str}"
+            fi
+            printf '%s\tSimüle Edildi\t%s\t%s\n' \
+                "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" "$(sanitize_tsv_field "$sim_note")" >> "$out_file"
             SVC_RESTART_OK_COUNT=$(( SVC_RESTART_OK_COUNT + 1 ))
             continue
+        fi
+
+        if is_ssh_service "$svc"; then
+            printf '\n  %b====================================================================%b\n' "$C_YELLOW" "$C_RESET"
+            printf '  %b[UYARI] SSH SERVİSİ YENİDEN BAŞLATILACAK: %s%b\n' "$C_RED" "$svc" "$C_RESET"
+            printf '  %b        SSH servisi yeniden başlatılırken mevcut uzak bağlantınız kopabilir!%b\n' "$C_YELLOW" "$C_RESET"
+            printf '  %b====================================================================%b\n\n' "$C_YELLOW" "$C_RESET"
+
+            if [[ "${OPT_JSON:-0}" -eq 0 && -t 0 ]]; then
+                if ! confirm_yes_no "SSH servisini (${svc}) şimdi yeniden başlatmak istiyor musunuz?" "SSH servisi (${svc}) kullanıcı tarafından ertelendi."; then
+                    printf '%s\tAtlandı (SSH)\t%s\tBağlantı kopma riski nedeniyle kullanıcı onayı verilmedi\n' \
+                        "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" >> "$out_file"
+                    SVC_RESTART_SKIP_COUNT=$(( SVC_RESTART_SKIP_COUNT + 1 ))
+                    continue
+                fi
+            else
+                printf '  %b[BİLGİ] Etkileşimsiz oturumda SSH bağlantısı kopmaması için %s atlandı.%b\n' "$C_YELLOW" "$svc" "$C_RESET"
+                printf '%s\tAtlandı (SSH)\t%s\tEtkileşimsiz oturumda bağlantı kopma riski nedeniyle atlandı\n' \
+                    "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" >> "$out_file"
+                SVC_RESTART_SKIP_COUNT=$(( SVC_RESTART_SKIP_COUNT + 1 ))
+                continue
+            fi
         fi
 
         printf '      %b[*] Yeniden başlatılıyor: %s...%b\n' "$C_GRAY" "$svc" "$C_RESET"

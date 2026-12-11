@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Show-SkUpdaterBanner {
@@ -103,6 +103,43 @@ function Confirm-SkUpdaterStart {
     }
 }
 
+function Select-SkUpdaterExecutionType {
+    <#
+    .SYNOPSIS
+        İlk açılışta Tek Seferlik çalışma veya Zamanlanmış Görev (Task Scheduler) kurulumunu seçtirir.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+
+    Write-Host '  ÇALIŞMA TÜRÜ SEÇİN:' -ForegroundColor Yellow
+    Write-Host '  [1] Tek Seferlik Çalıştır' -ForegroundColor White
+    Write-Host '  [2] Zamanlanmış Görev Olarak Kur (Task Scheduler + İsteğe Bağlı SMTP)' -ForegroundColor Cyan
+    Write-Host '  [0] Çıkış' -ForegroundColor DarkGray
+    Write-Host ''
+
+    while ($true) {
+        Write-Host '  Seçiminiz (0-2): ' -NoNewline -ForegroundColor Yellow
+        $choice = Read-Host
+        if ($null -eq $choice) {
+            return 'Exit'
+        }
+        switch ($choice.Trim()) {
+            '1' { Write-Host ''; return 'Once' }
+            '2' { Write-Host ''; return 'Schedule' }
+            '0' {
+                Write-Host ''
+                Write-Host '  [BİLGİ] İşlem kullanıcı tarafından iptal edildi.' -ForegroundColor Yellow
+                Write-Host ''
+                return 'Exit'
+            }
+            default {
+                Write-Host '  Lütfen 0, 1 veya 2 girin.' -ForegroundColor Red
+            }
+        }
+    }
+}
+
 function Select-SkUpdaterMode {
     <#
     .SYNOPSIS
@@ -155,6 +192,9 @@ function Show-SkUpdaterCompletionSummary {
 
         [Parameter()]
         [PSCustomObject]$ServiceReport,
+
+        [Parameter()]
+        [PSCustomObject]$ContainerReport,
 
         [Parameter()]
         [TimeSpan]$Elapsed
@@ -245,6 +285,24 @@ function Show-SkUpdaterCompletionSummary {
         }
     }
 
+    # 3. Konteyner / Kubernetes CVE Özeti
+    if ($ContainerReport) {
+        if ($ContainerReport.TotalContainers -eq 0) {
+            Write-Host '  Konteyner / K8s   : Çalışan konteyner/pod tespit edilmedi.' -ForegroundColor DarkGray
+        }
+        elseif ($ContainerReport.TotalCves -gt 0) {
+            $rtTxt = if ($ContainerReport.Runtimes -and @($ContainerReport.Runtimes).Count -gt 0) { $ContainerReport.Runtimes -join ', ' } else { '-' }
+            Write-Host ("  Konteyner / K8s   : {0} CVE tespit edildi ({1} konteyner, {2} imaj | {3} - {4})" -f `
+                    $ContainerReport.TotalCves, $ContainerReport.TotalContainers, $ContainerReport.UniqueImages, $rtTxt, $ContainerReport.Scanner) -ForegroundColor Red
+            Write-Host '                      (Detay ve imaj güncelleme önerileri için menüden [6] seçin.)' -ForegroundColor DarkGray
+        }
+        else {
+            $rtTxt = if ($ContainerReport.Runtimes -and @($ContainerReport.Runtimes).Count -gt 0) { $ContainerReport.Runtimes -join ', ' } else { '-' }
+            Write-Host ("  Konteyner / K8s   : {0} çalışan konteyner ({1} imaj | {2}) tarandı, eksik CVE bulunmadı." -f `
+                    $ContainerReport.TotalContainers, $ContainerReport.UniqueImages, $rtTxt) -ForegroundColor Green
+        }
+    }
+
     Write-Host $line -ForegroundColor Green
     Write-Host ''
 }
@@ -253,13 +311,14 @@ function Write-SkUpdaterStep {
     param(
         [Parameter(Mandatory = $true)][int]$StepNumber,
         [Parameter(Mandatory = $true)][int]$TotalSteps,
-        [Parameter(Mandatory = $true)][ValidateSet('System', 'OsCve', 'Services')][string]$Phase
+        [Parameter(Mandatory = $true)][ValidateSet('System', 'OsCve', 'Services', 'Containers')][string]$Phase
     )
 
     $msg = switch ($Phase) {
-        'System'   { 'İşletim sistemi ve build sürümü kontrol ediliyor...' }
-        'OsCve'    { 'İşletim sistemi CVE kayıtları ve çözüm KB güncellemeleri taranıyor...' }
-        'Services' { 'Makine üzerindeki servisler ve servis CVE durumları inceleniyor...' }
+        'System'     { 'İşletim sistemi ve build sürümü kontrol ediliyor...' }
+        'OsCve'      { 'İşletim sistemi CVE kayıtları ve çözüm KB güncellemeleri taranıyor...' }
+        'Services'   { 'Makine üzerindeki servisler ve servis CVE durumları inceleniyor...' }
+        'Containers' { 'Çalışan Docker/Podman ve Kubernetes konteynerleri taranıyor...' }
     }
     Write-Host ("  [{0}/{1}] {2}" -f $StepNumber, $TotalSteps, $msg) -ForegroundColor Cyan
 }
@@ -282,7 +341,7 @@ function Write-SkUpdaterMinBuildStatus {
 
 function Write-SkUpdaterError {
     param(
-        [Parameter(Mandatory = $true)][ValidateSet('OsCve', 'Services')][string]$Scope,
+        [Parameter(Mandatory = $true)][ValidateSet('OsCve', 'Services', 'Containers')][string]$Scope,
         [Parameter(Mandatory = $true)][string]$Message
     )
 
@@ -290,6 +349,9 @@ function Write-SkUpdaterError {
     if ($Scope -eq 'OsCve') {
         Write-Host "  [HATA] İşletim sistemi CVE/KB kontrolü tamamlanamadı: $Message" -ForegroundColor Red
         Write-Host '         İnternet bağlantınızı kontrol edin veya -OfflineFile ile yerel CVRF JSON kullanın.' -ForegroundColor DarkGray
+    }
+    elseif ($Scope -eq 'Containers') {
+        Write-Host "  [HATA] Konteyner / Kubernetes CVE kontrolü tamamlanamadı: $Message" -ForegroundColor Red
     }
     else {
         Write-Host "  [HATA] Servis CVE kontrolü tamamlanamadı: $Message" -ForegroundColor Red
@@ -513,7 +575,10 @@ function Show-SkUpdaterMenu {
         [PSCustomObject]$CveReport,
 
         [Parameter()]
-        [PSCustomObject]$ServiceReport
+        [PSCustomObject]$ServiceReport,
+
+        [Parameter()]
+        [PSCustomObject]$ContainerReport
     )
 
     $kbCount      = if ($CveReport -and $CveReport.RequiredKbs) { @($CveReport.RequiredKbs).Count } else { 0 }
@@ -522,6 +587,8 @@ function Show-SkUpdaterMenu {
     $svcMissing   = if ($ServiceReport) { $ServiceReport.TotalMissingFindings } else { 0 }
     $tpUpdatable  = if ($ServiceReport -and $ServiceReport.PSObject.Properties['UpdatableThirdParty']) { @($ServiceReport.UpdatableThirdParty).Count } else { 0 }
     $tpTotalCount = if ($ServiceReport -and $ServiceReport.ThirdPartyProducts) { @($ServiceReport.ThirdPartyProducts).Count } else { 0 }
+    $ctrCves      = if ($ContainerReport) { $ContainerReport.TotalCves } else { 0 }
+    $ctrCount     = if ($ContainerReport) { $ContainerReport.TotalContainers } else { 0 }
 
     $line = '=' * 72
     Write-Host $line -ForegroundColor Cyan
@@ -532,18 +599,19 @@ function Show-SkUpdaterMenu {
     Write-Host ("  [3] Eksik Servis CVE ve Maruziyet Raporunu Göster ({0} Eksik)" -f $svcMissing) -ForegroundColor White
     Write-Host ("  [4] 3. Parti Servis Envanterini Listele ({0} Ürün)" -f $tpTotalCount) -ForegroundColor White
     Write-Host ("  [5] Yamalı (Güncel) Windows CVE Listesini Göster ({0} CVE)" -f $patchedCves) -ForegroundColor White
+    Write-Host ("  [6] Konteyner / Kubernetes CVE Raporunu Göster ({0} CVE / {1} Konteyner)" -f $ctrCves, $ctrCount) -ForegroundColor Cyan
     Write-Host '  [0] Çıkış' -ForegroundColor DarkGray
     Write-Host $line -ForegroundColor Cyan
 
     while ($true) {
-        Write-Host '  Seçiminiz (0-5): ' -NoNewline -ForegroundColor Cyan
+        Write-Host '  Seçiminiz (0-6): ' -NoNewline -ForegroundColor Cyan
         $choice = Read-Host
         if ($null -eq $choice) { return '0' }
         $trimmed = $choice.Trim()
-        if ($trimmed -in @('0', '1', '2', '3', '4', '5')) {
+        if ($trimmed -in @('0', '1', '2', '3', '4', '5', '6')) {
             return $trimmed
         }
-        Write-Host '  Lütfen 0 ile 5 arasında geçerli bir seçenek girin.' -ForegroundColor Red
+        Write-Host '  Lütfen 0 ile 6 arasında geçerli bir seçenek girin.' -ForegroundColor Red
     }
 }
 
@@ -579,6 +647,12 @@ function Write-SkCheckerLogReport {
 
         [Parameter()]
         [string]$ServiceError,
+
+        [Parameter()]
+        [PSCustomObject]$ContainerReport,
+
+        [Parameter()]
+        [string]$ContainerError,
 
         [Parameter()]
         [PSCustomObject[]]$UpdateReports,
@@ -683,6 +757,12 @@ function Write-SkCheckerLogReport {
                     [void]$sb.AppendLine(("      * {0} ({1}) | {2} | Çözüm: {3}" -f $tf.CVE, $tf.Severity, $tf.Component, $tf.Remediation))
                 }
             }
+            if ($r.PSObject.Properties['ContainerCveReport'] -and $r.ContainerCveReport -and $r.ContainerCveReport.TotalContainers -gt 0) {
+                [void]$sb.AppendLine(("    Konteyner / K8s : Konteyner={0}, İmaj={1}, CVE={2}" -f $r.ContainerCveReport.TotalContainers, $r.ContainerCveReport.UniqueImages, $r.ContainerCveReport.TotalCves))
+                foreach ($cf in @($r.ContainerCveReport.Findings)) {
+                    [void]$sb.AppendLine(("      * {0} ({1}) | [{2}] {3} | Paket: {4} {5} -> {6}" -f $cf.CVE, $cf.Severity, $cf.Runtime, $cf.Image, $cf.Package, $cf.InstalledVersion, $cf.FixedVersion))
+                }
+            }
         }
     }
     else {
@@ -754,7 +834,36 @@ function Write-SkCheckerLogReport {
 
         [void]$sb.AppendLine('')
         [void]$sb.AppendLine($dash)
-        [void]$sb.AppendLine('3. UYGULANAN GÜNCELLEMELER')
+        [void]$sb.AppendLine('3. KONTEYNER VE KUBERNETES CVE TARAMASI')
+        [void]$sb.AppendLine($dash)
+        if ($ContainerError) {
+            [void]$sb.AppendLine(("Hata               : {0}" -f $ContainerError))
+        }
+        elseif ($ContainerReport) {
+            if ($ContainerReport.TotalContainers -eq 0) {
+                [void]$sb.AppendLine('Çalışan konteyner veya Kubernetes podu tespit edilmedi.')
+            }
+            else {
+                $rtLog = if ($ContainerReport.Runtimes -and @($ContainerReport.Runtimes).Count -gt 0) { $ContainerReport.Runtimes -join ', ' } else { '-' }
+                [void]$sb.AppendLine(("Ortamlar           : {0} | Tarayıcı: {1}" -f $rtLog, $ContainerReport.Scanner))
+                [void]$sb.AppendLine(("Konteyner / İmaj   : {0} konteyner ({1} imaj) | CVE: {2} (Critical: {3}, Important: {4})" -f `
+                        $ContainerReport.TotalContainers, $ContainerReport.UniqueImages, $ContainerReport.TotalCves, $ContainerReport.CriticalCount, $ContainerReport.ImportantCount))
+                foreach ($c in @($ContainerReport.Containers)) {
+                    [void]$sb.AppendLine(("* [{0}] {1} | İmaj: {2} | {3}" -f $c.Runtime, $c.Name, $c.Image, $c.ScanNote))
+                }
+                foreach ($cf in @($ContainerReport.Findings)) {
+                    [void]$sb.AppendLine(("  - {0} ({1}) | [{2}] {3} | Paket: {4} {5} -> {6} | {7}" -f `
+                            $cf.CVE, $cf.Severity, $cf.Runtime, $cf.Image, $cf.Package, $cf.InstalledVersion, $cf.FixedVersion, $cf.Remediation))
+                }
+            }
+        }
+        else {
+            [void]$sb.AppendLine('Konteyner taraması atlandı.')
+        }
+
+        [void]$sb.AppendLine('')
+        [void]$sb.AppendLine($dash)
+        [void]$sb.AppendLine('4. UYGULANAN GÜNCELLEMELER')
         [void]$sb.AppendLine($dash)
         $uList = @($UpdateReports | Where-Object { $null -ne $_ })
         if ($uList.Count -gt 0) {
@@ -804,4 +913,4 @@ function Write-SkCheckerLogReport {
     }
 }
 
-Export-ModuleMember -Function Show-SkUpdaterBanner, Confirm-SkUpdaterStart, Select-SkUpdaterMode, Show-SkUpdaterCompletionSummary, Write-SkUpdaterStep, Write-SkUpdaterMinBuildStatus, Write-SkUpdaterError, Confirm-SkUpdaterCatalogInstall, Show-CatalogInstallSummary, Confirm-SkUpdaterRestart, Show-SkUpdaterMenu, Write-SkCheckerLogReport
+Export-ModuleMember -Function Show-SkUpdaterBanner, Confirm-SkUpdaterStart, Select-SkUpdaterExecutionType, Select-SkUpdaterMode, Show-SkUpdaterCompletionSummary, Write-SkUpdaterStep, Write-SkUpdaterMinBuildStatus, Write-SkUpdaterError, Confirm-SkUpdaterCatalogInstall, Show-CatalogInstallSummary, Confirm-SkUpdaterRestart, Show-SkUpdaterMenu, Write-SkCheckerLogReport

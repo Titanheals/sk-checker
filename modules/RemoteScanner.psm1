@@ -312,6 +312,9 @@ function Invoke-RemoteSkCheckerScan {
         [switch]$SkipServices,
 
         [Parameter()]
+        [switch]$SkipContainers,
+
+        [Parameter()]
         [switch]$OnlyActiveServices,
 
         [Parameter()]
@@ -392,6 +395,10 @@ function Invoke-RemoteSkCheckerScan {
         [System.IO.File]::ReadAllText((Join-Path -Path $ModulesDir -ChildPath 'ServiceCveChecker.psm1'), [System.Text.Encoding]::UTF8)
     }
     else { '' }
+    $ctrCode = if (-not $SkipContainers) {
+        [System.IO.File]::ReadAllText((Join-Path -Path $ModulesDir -ChildPath 'ContainerChecker.psm1'), [System.Text.Encoding]::UTF8)
+    }
+    else { '' }
 
     if ($InteractiveOutput) {
         $protoTxt = if ($UseSSL) { 'HTTPS (WinRM)' } else { 'HTTP (WinRM)' }
@@ -404,8 +411,10 @@ function Invoke-RemoteSkCheckerScan {
             [string]$SysModuleCode,
             [string]$CveModuleCode,
             [string]$SvcModuleCode,
+            [string]$CtrModuleCode,
             [bool]$DoSkipCve,
             [bool]$DoSkipServices,
+            [bool]$DoSkipContainers,
             [bool]$DoOnlyActiveServices
         )
 
@@ -419,6 +428,8 @@ function Invoke-RemoteSkCheckerScan {
         $kbErr = $null
         $svcInv = $null
         $svcErr = $null
+        $ctrInv = $null
+        $ctrErr = $null
 
         try {
             $sysMod = New-Module -Name 'SkRemoteSystemInfo' -ScriptBlock ([scriptblock]::Create($SysModuleCode))
@@ -452,6 +463,17 @@ function Invoke-RemoteSkCheckerScan {
             }
         }
 
+        if (-not $DoSkipContainers -and -not [string]::IsNullOrWhiteSpace($CtrModuleCode)) {
+            try {
+                $ctrMod = New-Module -Name 'SkRemoteContainerChecker' -ScriptBlock ([scriptblock]::Create($CtrModuleCode))
+                $null = Import-Module -ModuleInfo $ctrMod -Force -Verbose:$false
+                $ctrInv = Get-ContainerInventory -ProbePackages
+            }
+            catch {
+                $ctrErr = $_.Exception.Message
+            }
+        }
+
         $sw.Stop()
 
         return [PSCustomObject]@{
@@ -463,6 +485,8 @@ function Invoke-RemoteSkCheckerScan {
             KbError              = $kbErr
             ServiceInventory     = $svcInv
             ServiceError         = $svcErr
+            ContainerInventory   = $ctrInv
+            ContainerError       = $ctrErr
             RemoteElapsedSeconds = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
         }
     }
@@ -486,7 +510,7 @@ function Invoke-RemoteSkCheckerScan {
         Authentication = $Authentication
         SessionOption  = $sessionOption
         ScriptBlock    = $remoteScriptBlock
-        ArgumentList   = @($sysCode, $cveCode, $svcCode, [bool]$SkipCve, [bool]$SkipServices, [bool]$OnlyActiveServices)
+        ArgumentList   = @($sysCode, $cveCode, $svcCode, $ctrCode, [bool]$SkipCve, [bool]$SkipServices, [bool]$SkipContainers, [bool]$OnlyActiveServices)
         ErrorAction    = 'SilentlyContinue'
     }
     if ($UseSSL) { $invokeParams['UseSSL'] = $true }
@@ -566,11 +590,13 @@ function Invoke-RemoteSkCheckerScan {
                     ConnectionError  = $connErr
                     SystemInfo       = $null
                     MeetsMinBuild    = $null
-                    CveReport        = $null
-                    CveError         = $null
-                    ServiceCveReport = $null
-                    ServiceCveError  = $null
-                    ElapsedSeconds   = [Math]::Round($hostSw.Elapsed.TotalSeconds, 2)
+                    CveReport          = $null
+                    CveError           = $null
+                    ServiceCveReport   = $null
+                    ServiceCveError    = $null
+                    ContainerCveReport = $null
+                    ContainerCveError  = $null
+                    ElapsedSeconds     = [Math]::Round($hostSw.Elapsed.TotalSeconds, 2)
                 })
             continue
         }
@@ -582,6 +608,8 @@ function Invoke-RemoteSkCheckerScan {
         $cveError = $rem.SystemError
         $serviceReport = $null
         $serviceError = $rem.ServiceError
+        $containerReport = $null
+        $containerError = if ($rem.PSObject.Properties['ContainerError']) { $rem.ContainerError } else { $null }
         $meetsMinBuild = $null
 
         if ($verInfo -and $CheckMinBuild) {
@@ -651,27 +679,50 @@ function Invoke-RemoteSkCheckerScan {
             }
         }
 
+        # Konteyner / Kubernetes CVE Analizi (yerel OSV.dev önbelleği paylaşılır)
+        if (-not $SkipContainers) {
+            $remCtrInv = if ($rem.PSObject.Properties['ContainerInventory']) { $rem.ContainerInventory } else { $null }
+            if ($remCtrInv) {
+                $ctrParams = @{
+                    ContainerInventory = $remCtrInv
+                    CacheDir           = $CacheDir
+                    Verbose            = $isVerbose
+                }
+                if ($CveId) { $ctrParams['CveId'] = $CveId }
+                if ($NoCache) { $ctrParams['NoCache'] = $true }
+                try {
+                    $containerReport = Get-ContainerCveReport @ctrParams
+                }
+                catch {
+                    $containerError = $_.Exception.Message
+                }
+            }
+        }
+
         $hostSw.Stop()
         $hostElapsed = [Math]::Round(($rem.RemoteElapsedSeconds + $hostSw.Elapsed.TotalSeconds), 2)
 
         if ($InteractiveOutput) {
             $missTxt = if ($cveReport) { "$($cveReport.MissingCveCount) OS CVE" } elseif ($SkipCve) { 'OS CVE atlandı' } else { 'OS CVE hatası' }
             $svcTxt = if ($serviceReport) { "$($serviceReport.TotalMissingFindings) Servis CVE" } elseif ($SkipServices) { 'Servis atlandı' } else { 'Servis hatası' }
-            Write-Host ("      [OK] {0} ({1}) -> {2}, {3}" -f $target, $compName, $missTxt, $svcTxt) -ForegroundColor Gray
+            $ctrTxt = if ($containerReport -and $containerReport.TotalContainers -gt 0) { ", $($containerReport.TotalCves) Konteyner CVE" } else { '' }
+            Write-Host ("      [OK] {0} ({1}) -> {2}, {3}{4}" -f $target, $compName, $missTxt, $svcTxt, $ctrTxt) -ForegroundColor Gray
         }
 
         $hostResults.Add([PSCustomObject]@{
-                Target           = $target
-                ComputerName     = $compName
-                Connected        = $true
-                ConnectionError  = $null
-                SystemInfo       = $verInfo
-                MeetsMinBuild    = $meetsMinBuild
-                CveReport        = $cveReport
-                CveError         = $cveError
-                ServiceCveReport = $serviceReport
-                ServiceCveError  = $serviceError
-                ElapsedSeconds   = $hostElapsed
+                Target             = $target
+                ComputerName       = $compName
+                Connected          = $true
+                ConnectionError    = $null
+                SystemInfo         = $verInfo
+                MeetsMinBuild      = $meetsMinBuild
+                CveReport          = $cveReport
+                CveError           = $cveError
+                ServiceCveReport   = $serviceReport
+                ServiceCveError    = $serviceError
+                ContainerCveReport = $containerReport
+                ContainerCveError  = $containerError
+                ElapsedSeconds     = $hostElapsed
             })
     }
 
@@ -795,10 +846,12 @@ function Show-RemoteHostDetailMenu {
     }
 
     $elapsedSpan = [TimeSpan]::FromSeconds([double]$HostResult.ElapsedSeconds)
+    $hostCtrRep = if ($HostResult.PSObject.Properties['ContainerCveReport']) { $HostResult.ContainerCveReport } else { $null }
     Show-SkUpdaterCompletionSummary `
         -VersionInfo $HostResult.SystemInfo `
         -CveReport $HostResult.CveReport `
         -ServiceReport $HostResult.ServiceCveReport `
+        -ContainerReport $hostCtrRep `
         -Elapsed $elapsedSpan
 
     if ($HostResult.CveError) {
@@ -812,6 +865,8 @@ function Show-RemoteHostDetailMenu {
     $patchedCves = if ($HostResult.CveReport) { $HostResult.CveReport.PatchedCveCount } else { 0 }
     $svcMissing = if ($HostResult.ServiceCveReport) { $HostResult.ServiceCveReport.TotalMissingFindings } else { 0 }
     $tpTotal = if ($HostResult.ServiceCveReport -and $HostResult.ServiceCveReport.ThirdPartyProducts) { @($HostResult.ServiceCveReport.ThirdPartyProducts).Count } else { 0 }
+    $ctrCves = if ($hostCtrRep) { $hostCtrRep.TotalCves } else { 0 }
+    $ctrCnt = if ($hostCtrRep) { $hostCtrRep.TotalContainers } else { 0 }
 
     $line = '=' * 72
     while ($true) {
@@ -822,10 +877,11 @@ function Show-RemoteHostDetailMenu {
         Write-Host ("  [2] Eksik Servis CVE ve Maruziyet Raporunu Göster ({0} Eksik)" -f $svcMissing) -ForegroundColor White
         Write-Host ("  [3] 3. Parti Servis Envanterini Listele ({0} Ürün)" -f $tpTotal) -ForegroundColor White
         Write-Host ("  [4] Yamalı (Güncel) Windows CVE Listesini Göster ({0} CVE)" -f $patchedCves) -ForegroundColor White
+        Write-Host ("  [5] Konteyner / Kubernetes CVE Raporunu Göster ({0} CVE / {1} Konteyner)" -f $ctrCves, $ctrCnt) -ForegroundColor Cyan
         Write-Host '  [0] Uzak Bilgisayar Listesine Dön' -ForegroundColor DarkGray
         Write-Host $line -ForegroundColor Cyan
 
-        Write-Host '  Seçiminiz (0-4): ' -NoNewline -ForegroundColor Cyan
+        Write-Host '  Seçiminiz (0-5): ' -NoNewline -ForegroundColor Cyan
         $ch = Read-Host
         if ($null -eq $ch) { return }
         switch ($ch.Trim()) {
@@ -861,9 +917,17 @@ function Show-RemoteHostDetailMenu {
                     Write-SkUpdaterError -Scope 'OsCve' -Message $(if ($HostResult.CveError) { $HostResult.CveError } else { 'OS CVE taraması atlandı.' })
                 }
             }
+            '5' {
+                if ($hostCtrRep) {
+                    Show-ContainerCveReport -ContainerReport $hostCtrRep -MaxRows $MaxCveRows
+                }
+                else {
+                    Write-SkUpdaterError -Scope 'Containers' -Message 'Konteyner taraması atlandı veya veri yok.'
+                }
+            }
             '0' { return }
             default {
-                Write-Host '  Lütfen 0 ile 4 arasında geçerli bir seçenek girin.' -ForegroundColor Red
+                Write-Host '  Lütfen 0 ile 5 arasında geçerli bir seçenek girin.' -ForegroundColor Red
             }
         }
     }

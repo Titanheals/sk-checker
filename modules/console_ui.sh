@@ -56,6 +56,43 @@ confirm_yes_no() {
     done
 }
 
+select_linux_run_mode() {
+    printf '  %bÇALIŞMA TÜRÜ SEÇİN:%b\n' "$C_YELLOW" "$C_RESET" >&2
+    printf '  %b[1] Tek Seferlik Çalıştır%b\n' "$C_WHITE" "$C_RESET" >&2
+    printf '  %b[2] Zamanlanmış Görev Olarak Kur (Crontab + İsteğe Bağlı SMTP)%b\n' "$C_CYAN" "$C_RESET" >&2
+    printf '  %b[0] Çıkış%b\n\n' "$C_DARKGRAY" "$C_RESET" >&2
+
+    local choice trimmed
+    while true; do
+        printf '  %bSeçiminiz (0-2): %b' "$C_YELLOW" "$C_RESET" >&2
+        if ! IFS= read -r choice; then
+            printf 'exit'
+            return 0
+        fi
+        trimmed="$(trim_str "$choice")"
+        case "$trimmed" in
+            1)
+                printf '\n' >&2
+                printf 'once'
+                return 0
+                ;;
+            2)
+                printf '\n' >&2
+                printf 'schedule'
+                return 0
+                ;;
+            0)
+                printf '\n  %b[BİLGİ] İşlem kullanıcı tarafından iptal edildi.%b\n\n' "$C_YELLOW" "$C_RESET" >&2
+                printf 'exit'
+                return 0
+                ;;
+            *)
+                printf '  %bLütfen 0, 1 veya 2 girin.%b\n' "$C_RED" "$C_RESET" >&2
+                ;;
+        esac
+    done
+}
+
 write_step() {
     local step_num="$1"
     local total="$2"
@@ -63,9 +100,10 @@ write_step() {
     local msg=""
 
     case "$phase" in
-        System)   msg="Linux dağıtımı, çekirdek sürümü ve paket yöneticisi tespit ediliyor..." ;;
-        OsCve)    msg="Distro depolarından CVE/güncelleme ve repo-dışı öğeler taranıyor..." ;;
-        Services) msg="Makinedeki servisler, paket sahipliği ve servis CVE durumları inceleniyor..." ;;
+        System)     msg="Linux dağıtımı, çekirdek sürümü ve paket yöneticisi tespit ediliyor..." ;;
+        OsCve)      msg="Distro depolarından CVE/güncelleme ve repo-dışı öğeler taranıyor..." ;;
+        Services)   msg="Makinedeki servisler, paket sahipliği ve servis CVE durumları inceleniyor..." ;;
+        Containers) msg="Çalışan Docker/Podman/containerd ve Kubernetes konteynerleri taranıyor..." ;;
     esac
     printf '  %b[%d/%d] %s%b\n' "$C_CYAN" "$step_num" "$total" "$msg" "$C_RESET"
 }
@@ -194,6 +232,20 @@ show_completion_summary() {
         else
             printf '  %bServis Durumu     : Taranan servislerde ek NVD açığı tespit edilmedi (%d servis, %d repo dışı).%b\n' \
                 "$C_GREEN" "$SVC_TOTAL_COUNT" "$SVC_NON_REPO_COUNT" "$C_RESET"
+        fi
+    fi
+
+    # 4. Konteyner / Kubernetes CVE Özeti
+    if [[ "${OPT_SKIP_CONTAINERS:-0}" -eq 0 ]]; then
+        if (( ${CTR_TOTAL_COUNT:-0} == 0 )); then
+            printf '  %bKonteyner / K8s   : Çalışan konteyner/pod tespit edilmedi.%b\n' "$C_DARKGRAY" "$C_RESET"
+        elif (( ${CTR_CVE_COUNT:-0} > 0 )); then
+            printf '  %bKonteyner / K8s   : %d CVE tespit edildi (%d konteyner, %d imaj | %s - %s)%b\n' \
+                "$C_RED" "$CTR_CVE_COUNT" "$CTR_TOTAL_COUNT" "$CTR_UNIQUE_IMAGES" "${CTR_RUNTIMES_FOUND:--}" "${CTR_SCANNER_ENGINE:--}" "$C_RESET"
+            printf '  %b                    (Detay ve imaj güncelleme önerileri için menüden [7] seçin.)%b\n' "$C_DARKGRAY" "$C_RESET"
+        else
+            printf '  %bKonteyner / K8s   : %d çalışan konteyner (%d imaj | %s) tarandı, eksik CVE bulunmadı.%b\n' \
+                "$C_GREEN" "$CTR_TOTAL_COUNT" "$CTR_UNIQUE_IMAGES" "${CTR_RUNTIMES_FOUND:--}" "$C_RESET"
         fi
     fi
 
@@ -378,24 +430,25 @@ show_interactive_menu() {
     printf '  %b[4] Eksik Servis CVE ve Maruziyet Raporunu Göster (%d Risk)%b\n' "$C_WHITE" "$svc_risk" "$C_RESET"
     printf '  %b[5] 3. Parti ve Uygulama Servis Envanterini Listele (%d Ürün)%b\n' "$C_WHITE" "$tp_cnt" "$C_RESET"
     printf '  %b[6] Güncellenecek CVE Paket Listesini Göster (%d Paket)%b\n' "$C_WHITE" "$tgt_cnt" "$C_RESET"
+    printf '  %b[7] Konteyner / Kubernetes CVE Raporunu Göster (%d CVE / %d Konteyner)%b\n' "$C_CYAN" "${CTR_CVE_COUNT:-0}" "${CTR_TOTAL_COUNT:-0}" "$C_RESET"
     printf '  %b[0] Çıkış%b\n' "$C_DARKGRAY" "$C_RESET"
     printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
 
     local choice trimmed
     while true; do
-        printf '  %bSeçiminiz (0-6): %b' "$C_CYAN" "$C_RESET"
+        printf '  %bSeçiminiz (0-7): %b' "$C_CYAN" "$C_RESET"
         if ! IFS= read -r choice; then
             MENU_CHOICE="0"
             return 0
         fi
         trimmed="$(trim_str "$choice")"
         case "$trimmed" in
-            0|1|2|3|4|5|6)
+            0|1|2|3|4|5|6|7)
                 MENU_CHOICE="$trimmed"
                 return 0
                 ;;
             *)
-                printf '  %bLütfen 0 ile 6 arasında geçerli bir seçenek girin.%b\n' "$C_RED" "$C_RESET"
+                printf '  %bLütfen 0 ile 7 arasında geçerli bir seçenek girin.%b\n' "$C_RED" "$C_RESET"
                 ;;
         esac
     done
@@ -483,6 +536,15 @@ emit_json_report() {
     printf '    "ExposureCount": %d,\n' "${SVC_EXPOSURE_COUNT:-0}"
     printf '    "MissingThirdPartyFindings": %d,\n' "${SVC_MISSING_FINDINGS:-0}"
     printf '    "Error": "%s"\n' "$(json_escape "${SVC_SCAN_ERROR:-}")"
+    printf '  },\n'
+    printf '  "ContainerReport": {\n'
+    printf '    "Runtimes": "%s",\n' "$(json_escape "${CTR_RUNTIMES_FOUND:-}")"
+    printf '    "Scanner": "%s",\n' "$(json_escape "${CTR_SCANNER_ENGINE:-}")"
+    printf '    "TotalContainers": %d,\n' "${CTR_TOTAL_COUNT:-0}"
+    printf '    "UniqueImages": %d,\n' "${CTR_UNIQUE_IMAGES:-0}"
+    printf '    "CveCount": %d,\n' "${CTR_CVE_COUNT:-0}"
+    printf '    "CriticalCount": %d,\n' "${CTR_CRIT_COUNT:-0}"
+    printf '    "ImportantCount": %d\n' "${CTR_IMP_COUNT:-0}"
     printf '  },\n'
     printf '  "ElapsedSeconds": %s\n' "$elapsed_sec"
     printf '}\n'
@@ -649,7 +711,39 @@ write_linux_execution_log() {
         fi
 
         printf '\n%s\n' "$dash"
-        printf '6. UYARILAR VE NOTLAR\n'
+        printf '6. KONTEYNER VE KUBERNETES CVE TARAMASI\n'
+        printf '%s\n' "$dash"
+        local ctr_f="${SK_WORKDIR}/containers.tsv"
+        local ctr_cf="${SK_WORKDIR}/container_cves.tsv"
+        if [[ "${OPT_SKIP_CONTAINERS:-0}" -eq 1 ]]; then
+            printf 'Durum              : Atlandı (--skip-containers)\n'
+        elif (( ${CTR_TOTAL_COUNT:-0} == 0 )); then
+            printf 'Çalışan konteyner veya Kubernetes podu tespit edilmedi.\n'
+        else
+            printf 'Ortamlar           : %s | Tarayıcı: %s\n' "${CTR_RUNTIMES_FOUND:--}" "${CTR_SCANNER_ENGINE:--}"
+            printf 'Konteyner / İmaj   : %d konteyner (%d benzersiz imaj) | CVE: %d (Critical: %d, Important: %d)\n' \
+                "${CTR_TOTAL_COUNT:-0}" "${CTR_UNIQUE_IMAGES:-0}" "${CTR_CVE_COUNT:-0}" "${CTR_CRIT_COUNT:-0}" "${CTR_IMP_COUNT:-0}"
+            if [[ -s "$ctr_f" ]]; then
+                printf '\n[Konteyner Envanteri]\n'
+                local l_rt l_cid l_cn l_im l_st l_os l_pc l_nt
+                while IFS=$'\t' read -r l_rt l_cid l_cn l_im l_st l_os l_pc l_nt; do
+                    [[ -z "$l_im" ]] && continue
+                    printf '* [%s] %s | İmaj: %s | %s\n' "$l_rt" "$l_cn" "$l_im" "$l_nt"
+                done < "$ctr_f"
+            fi
+            if [[ -s "$ctr_cf" ]]; then
+                printf '\n[Konteyner CVE Bulguları]\n'
+                local c_rt c_cn c_im c_cve c_sev c_pkg c_in c_fx c_sc c_rm
+                while IFS=$'\t' read -r c_rt c_cn c_im c_cve c_sev c_pkg c_in c_fx c_sc c_rm; do
+                    [[ -z "$c_cve" ]] && continue
+                    printf '* %s (%s) | [%s] %s | Paket: %s %s -> %s | %s\n' \
+                        "$c_cve" "$c_sev" "$c_rt" "$c_im" "$c_pkg" "$c_in" "$c_fx" "$c_rm"
+                done < "$ctr_cf"
+            fi
+        fi
+
+        printf '\n%s\n' "$dash"
+        printf '7. UYARILAR VE NOTLAR\n'
         printf '%s\n' "$dash"
         if [[ -s "$warn_file" ]]; then
             local w_line
