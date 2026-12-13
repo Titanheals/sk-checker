@@ -310,6 +310,17 @@ main() {
         fi
     fi
 
+    # Eşzamanlı çalışma / cron çakışmasını önle (çalışan örnek varsa temiz şekilde atla)
+    if ! acquire_sk_instance_lock; then
+        if [[ "$OPT_JSON" -eq 1 ]]; then
+            printf '{"status":"skipped","reason":"already_running","holderPid":"%s"}\n' "${SK_LOCK_HOLDER_PID:-}"
+        elif [[ "$is_interactive" -eq 1 ]]; then
+            printf '  %b[UYARI] Başka bir Sk-Checker (Linux) işlemi halihazırda çalışıyor%s. Çakışmayı önlemek için bu çalıştırma atlandı.%b\n\n' \
+                "$C_YELLOW" "${SK_LOCK_HOLDER_PID:+ (PID: $SK_LOCK_HOLDER_PID)}" "$C_RESET"
+        fi
+        exit 0
+    fi
+
     local start_ts end_ts elapsed_sec
     start_ts="$(date +%s)"
 

@@ -290,6 +290,90 @@ if ($isInteractiveOutput) {
 }
 
 # ==============================================================================
+# CAKISMA ONLEYICI TEKIL ORNEK KILIDI (Global Kernel Mutex - SYSTEM + Admin)
+# ==============================================================================
+$script:skInstanceMutex = $null
+$script:skInstanceLockOwned = $false
+
+function Enter-SkInstanceLock {
+    param([string]$MutexName = 'Global\Sk-Checker-Instance-Lock')
+    try {
+        $sec = New-Object System.Security.AccessControl.MutexSecurity
+        $sysSid = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::LocalSystemSid, $null)
+        $admSid = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null)
+        $usrSid = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::AuthenticatedUserSid, $null)
+        foreach ($sid in @($sysSid, $admSid, $usrSid)) {
+            $rule = New-Object System.Security.AccessControl.MutexAccessRule(
+                $sid,
+                [System.Security.AccessControl.MutexRights]::FullControl,
+                [System.Security.AccessControl.AccessControlType]::Allow
+            )
+            $sec.AddAccessRule($rule)
+        }
+        $createdNew = $false
+        $mtx = New-Object System.Threading.Mutex($false, $MutexName, [ref]$createdNew, $sec)
+    }
+    catch [System.UnauthorizedAccessException] {
+        return $false
+    }
+    catch {
+        try {
+            $mtx = New-Object System.Threading.Mutex($false, $MutexName)
+        }
+        catch [System.UnauthorizedAccessException] {
+            return $false
+        }
+        catch {
+            return $true
+        }
+    }
+
+    $script:skInstanceMutex = $mtx
+    try {
+        $acquired = $mtx.WaitOne(0, $false)
+        if ($acquired) {
+            $script:skInstanceLockOwned = $true
+            return $true
+        }
+        $mtx.Dispose()
+        $script:skInstanceMutex = $null
+        return $false
+    }
+    catch [System.Threading.AbandonedMutexException] {
+        # Onceki surec beklenmedik sekilde sonlanmis -> kilit artik bizde
+        $script:skInstanceLockOwned = $true
+        return $true
+    }
+}
+
+function Exit-SkInstanceLock {
+    if ($script:skInstanceLockOwned -and $null -ne $script:skInstanceMutex) {
+        try { $script:skInstanceMutex.ReleaseMutex() } catch { }
+        $script:skInstanceLockOwned = $false
+    }
+    if ($null -ne $script:skInstanceMutex) {
+        try { $script:skInstanceMutex.Dispose() } catch { }
+        $script:skInstanceMutex = $null
+    }
+}
+
+if (-not $runRemoteMode) {
+    if (-not (Enter-SkInstanceLock)) {
+        if ($Json) {
+            ([PSCustomObject]@{ Status = 'Skipped'; Reason = 'AlreadyRunning' } | ConvertTo-Json -Compress)
+        }
+        elseif ($isInteractiveOutput) {
+            Write-Host '  [UYARI] Baska bir Sk-Checker (Windows) islemi halihazirda calisiyor. Cakismayi onlemek icin bu calistirma atlandi.' -ForegroundColor Yellow
+            Write-Host ''
+        }
+        exit 0
+    }
+    $null = Register-EngineEvent -SourceIdentifier ([System.Management.Automation.PsEngineEvent]::Exiting) -Action {
+        try { Exit-SkInstanceLock } catch { }
+    }
+}
+
+# ==============================================================================
 # UZAK BİLGİSAYAR TARAMA MODU (REMOTE / ÇOKLU IP - WinRM)
 # ==============================================================================
 if ($runRemoteMode) {
@@ -927,6 +1011,7 @@ if ($script:pendingRebootRequired -and -not $DownloadOnly -and -not $NoRestart -
     }
 }
 
+Exit-SkInstanceLock
 if ($cveError -or $serviceError) {
     exit 2
 }

@@ -408,7 +408,84 @@ init_workdir() {
     : > "${SK_WORKDIR}/nvd_errors.txt"
 }
 
+# Çakışma önleyici tekil örnek kilidi (flock öncelikli, yoksa atomik mkdir + PID kontrolü)
+SK_LOCK_HELD=0
+SK_LOCK_METHOD=""
+SK_LOCK_PATH=""
+SK_LOCK_HOLDER_PID=""
+
+acquire_sk_instance_lock() {
+    local lock_file=""
+    if is_root && [[ -d /run && -w /run ]]; then
+        lock_file="/run/sk-checker.lock"
+    elif [[ -n "${SK_ROOT_DIR:-}" && -d "${SK_ROOT_DIR}" && -w "${SK_ROOT_DIR}" ]]; then
+        mkdir -p "${SK_ROOT_DIR}/cache" 2>/dev/null || true
+        lock_file="${SK_ROOT_DIR}/cache/sk-checker.lock"
+    else
+        lock_file="${TMPDIR:-/tmp}/sk-checker-$(id -u 2>/dev/null || echo 0).lock"
+    fi
+    SK_LOCK_PATH="$lock_file"
+    SK_LOCK_HOLDER_PID=""
+
+    if has_cmd flock; then
+        # Dosya açma hatası (ör. farklı sahip) durumunda /tmp yedeğine geç
+        if ! exec 9>"$lock_file" 2>/dev/null; then
+            lock_file="${TMPDIR:-/tmp}/sk-checker-$(id -u 2>/dev/null || echo 0).lock"
+            SK_LOCK_PATH="$lock_file"
+            exec 9>"$lock_file" 2>/dev/null || return 0
+        fi
+        if flock -n 9; then
+            SK_LOCK_HELD=1
+            SK_LOCK_METHOD="flock"
+            printf '%s\n' "$$" >&9 2>/dev/null || true
+            return 0
+        else
+            SK_LOCK_HOLDER_PID="$(head -n 1 "$lock_file" 2>/dev/null | tr -dc '0-9' || true)"
+            exec 9>&- 2>/dev/null || true
+            return 1
+        fi
+    fi
+
+    # flock yoksa atomik mkdir + canlı PID kontrolü (stale-lock temizlemeli)
+    local lock_dir="${lock_file}.d"
+    SK_LOCK_PATH="$lock_dir"
+    if mkdir "$lock_dir" 2>/dev/null; then
+        SK_LOCK_HELD=1
+        SK_LOCK_METHOD="mkdir"
+        printf '%s\n' "$$" > "${lock_dir}/pid" 2>/dev/null || true
+        return 0
+    fi
+
+    local old_pid=""
+    old_pid="$(head -n 1 "${lock_dir}/pid" 2>/dev/null | tr -dc '0-9' || true)"
+    if [[ -n "$old_pid" ]] && ! kill -0 "$old_pid" 2>/dev/null; then
+        # Eski süreç ölmüş -> bayat kilidi temizle ve bir kez daha dene
+        rm -rf -- "$lock_dir" 2>/dev/null || true
+        if mkdir "$lock_dir" 2>/dev/null; then
+            SK_LOCK_HELD=1
+            SK_LOCK_METHOD="mkdir"
+            printf '%s\n' "$$" > "${lock_dir}/pid" 2>/dev/null || true
+            return 0
+        fi
+    fi
+
+    SK_LOCK_HOLDER_PID="$old_pid"
+    return 1
+}
+
+release_sk_instance_lock() {
+    if [[ "${SK_LOCK_HELD:-0}" -eq 1 ]]; then
+        if [[ "${SK_LOCK_METHOD:-}" == "flock" ]]; then
+            exec 9>&- 2>/dev/null || true
+        elif [[ "${SK_LOCK_METHOD:-}" == "mkdir" && -n "${SK_LOCK_PATH:-}" && -d "${SK_LOCK_PATH}" ]]; then
+            rm -rf -- "${SK_LOCK_PATH}" 2>/dev/null || true
+        fi
+        SK_LOCK_HELD=0
+    fi
+}
+
 cleanup_workdir() {
+    release_sk_instance_lock
     if [[ -n "${SK_WORKDIR:-}" && -d "${SK_WORKDIR}" ]]; then
         rm -rf -- "${SK_WORKDIR}"
     fi
