@@ -246,8 +246,14 @@ if ($ScheduledRun) {
     $Yes = $true
     $SkipMenu = $true
     $NoRestart = $true
-    if (-not $SkipUpdatePrompt) { $AutoInstall = $true }
-    if (-not $SkipContainers) { $AutoUpdateContainers = $true }
+    if (-not $SkipUpdatePrompt) {
+        $AutoInstall = $true
+        if (-not $SkipContainers) { $AutoUpdateContainers = $true }
+    }
+    else {
+        $AutoInstall = $false
+        $AutoUpdateContainers = $false
+    }
 }
 
 $isInteractiveOutput = (-not $Json) -and (-not $Raw) -and (-not $ScheduledRun)
@@ -681,6 +687,7 @@ function Save-LocalExecutionLog {
             -PendingRebootItems @($script:pendingRebootKbs) `
             -UpdateReasons $script:appliedUpdateReasons `
             -ContainerReasons $script:appliedContainerReasons `
+            -ScanOnly ([bool]$SkipUpdatePrompt) `
             -Silent $Silent
     }
 }

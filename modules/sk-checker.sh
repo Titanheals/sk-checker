@@ -148,14 +148,14 @@ parse_args() {
             --min-kernel)
                 shift; OPT_MIN_KERNEL="${1:-}" ;;
             --skip-menu)            OPT_SKIP_MENU=1 ;;
-            --skip-update-prompt)   OPT_SKIP_UPDATE_PROMPT=1 ;;
+            --skip-update-prompt|--scan-only) OPT_SKIP_UPDATE_PROMPT=1 ;;
             --auto-install)             OPT_AUTO_INSTALL=1 ;;
             --auto-update-containers)   OPT_AUTO_UPDATE_CONTAINERS=1 ;;
             --download-only)            OPT_DOWNLOAD_ONLY=1 ;;
             --what-if|--what-if-install) OPT_WHAT_IF=1 ;;
             --no-restart)           OPT_NO_RESTART=1 ;;
             --schedule)             OPT_SCHEDULE=1 ;;
-            --scheduled-run)        OPT_SCHEDULED_RUN=1; OPT_YES=1; OPT_SKIP_MENU=1; OPT_AUTO_INSTALL=1; OPT_AUTO_UPDATE_CONTAINERS=1 ;;
+            --scheduled-run)        OPT_SCHEDULED_RUN=1; OPT_YES=1; OPT_SKIP_MENU=1 ;;
             --send-mail)            OPT_SEND_MAIL=1 ;;
             --json)                 OPT_JSON=1 ;;
             -v|--verbose)           OPT_VERBOSE=1 ;;
@@ -170,6 +170,16 @@ parse_args() {
         esac
         shift
     done
+
+    if [[ "$OPT_SCHEDULED_RUN" -eq 1 ]]; then
+        if [[ "$OPT_SKIP_UPDATE_PROMPT" -eq 1 ]]; then
+            OPT_AUTO_INSTALL=0
+            OPT_AUTO_UPDATE_CONTAINERS=0
+        else
+            OPT_AUTO_INSTALL=1
+            [[ "$OPT_SKIP_CONTAINERS" -eq 0 ]] && OPT_AUTO_UPDATE_CONTAINERS=1
+        fi
+    fi
 }
 
 # Modülleri yükle

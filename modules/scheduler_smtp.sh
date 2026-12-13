@@ -82,6 +82,11 @@ load_smtp_config() {
         esac
     done < "$conf"
     [[ -z "$MAIL_PROVIDER" ]] && MAIL_PROVIDER="smtp"
+    local mode_tag="Tarama + Güncelleme"
+    if [[ "$matched" == *"--skip-update-prompt"* || "$matched" == *"--scan-only"* ]]; then
+        mode_tag="Sadece Tarama"
+    fi
+    SK_ACTIVE_CRON_SUMMARY="${SK_ACTIVE_CRON_SUMMARY} | Mod: ${mode_tag}"
     return 0
 }
 
@@ -123,6 +128,11 @@ save_smtp_config() {
         } > "$conf"
     ) || return 1
     chmod 600 "$conf" 2>/dev/null || true
+    local mode_tag="Tarama + Güncelleme"
+    if [[ "$matched" == *"--skip-update-prompt"* || "$matched" == *"--scan-only"* ]]; then
+        mode_tag="Sadece Tarama"
+    fi
+    SK_ACTIVE_CRON_SUMMARY="${SK_ACTIVE_CRON_SUMMARY} | Mod: ${mode_tag}"
     return 0
 }
 
@@ -1009,13 +1019,19 @@ build_cron_expression() {
 install_linux_cron_job() {
     local cron_expr="$1"
     local with_mail="${2:-0}"
+    local task_mode="${3:-scan_update}"
 
     local bash_bin
     bash_bin="$(command -v bash 2>/dev/null || echo '/usr/bin/env bash')"
     local mail_flag=""
     [[ "$with_mail" -eq 1 ]] && mail_flag=" --send-mail"
 
-    local cron_line="${cron_expr} ${bash_bin} \"${SK_ROOT_DIR}/modules/sk-checker.sh\" -y --skip-menu --scheduled-run --auto-install --auto-update-containers${mail_flag} >/dev/null 2>&1 ${SK_CRON_MARKER}"
+    local mode_flags="--auto-install --auto-update-containers"
+    if [[ "$task_mode" == "scan_only" ]]; then
+        mode_flags="--skip-update-prompt"
+    fi
+
+    local cron_line="${cron_expr} ${bash_bin} \"${SK_ROOT_DIR}/modules/sk-checker.sh\" -y --skip-menu --scheduled-run ${mode_flags}${mail_flag} >/dev/null 2>&1 ${SK_CRON_MARKER}"
 
     if ! has_cmd crontab; then
         printf '  %b[UYARI] Sistemde crontab komutu bulunamadı. Aşağıdaki satırı cron yapınıza manuel ekleyin:%b\n' "$C_YELLOW" "$C_RESET"
@@ -1094,6 +1110,11 @@ get_linux_active_cron_job() {
     else
         SK_ACTIVE_CRON_SUMMARY="${f1} ${f2} ${f3} ${f4} ${f5}"
     fi
+    local mode_tag="Tarama + Güncelleme"
+    if [[ "$matched" == *"--skip-update-prompt"* || "$matched" == *"--scan-only"* ]]; then
+        mode_tag="Sadece Tarama"
+    fi
+    SK_ACTIVE_CRON_SUMMARY="${SK_ACTIVE_CRON_SUMMARY} | Mod: ${mode_tag}"
     return 0
 }
 
@@ -1239,6 +1260,26 @@ run_linux_schedule_wizard() {
         printf '\n'
     fi
 
+    # Görev çalışma modu seçimi (Tarama + Güncelleme önerilen, veya Sadece Tarama)
+    local task_mode="scan_update"
+    local task_mode_label="Tarama ve Otomatik Güncelleme (Önerilen)"
+    printf '  %bGÖREV ÇALIŞMA MODUNU SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
+    printf '  %b[1] Tarama ve Otomatik Güncelleme (Önerilen)  (CVE tarar, günceller, doğrular ve raporlar)%b\n' "$C_GREEN" "$C_RESET"
+    printf '  %b[2] Sadece Tarama ve Raporlama                (Güncelleme yapmaz, yalnızca tarar ve rapor/mail gönderir)%b\n\n' "$C_WHITE" "$C_RESET"
+    while true; do
+        local tm_ch=""
+        printf '  %bMod seçiminiz (1-2) [1]: %b' "$C_YELLOW" "$C_RESET"
+        IFS= read -r tm_ch || return 0
+        tm_ch="$(trim_str "$tm_ch")"
+        [[ -z "$tm_ch" ]] && tm_ch="1"
+        case "$tm_ch" in
+            1) task_mode="scan_update"; task_mode_label="Tarama ve Otomatik Güncelleme (Önerilen)"; break ;;
+            2) task_mode="scan_only";   task_mode_label="Sadece Tarama ve Raporlama"; break ;;
+            *) printf '  %bLütfen 1 veya 2 girin.%b\n' "$C_RED" "$C_RESET" ;;
+        esac
+    done
+    printf '\n'
+
     # E-posta (SMTP / Graph) kurulum ve doğrulama sorusu (mevcut doğrulanmış ayar varsa doğrudan kullanım öner)
     load_smtp_config || true
     if is_mail_config_active; then
@@ -1261,7 +1302,7 @@ run_linux_schedule_wizard() {
     local mail_flag_on=0
     is_mail_config_active && mail_flag_on=1
 
-    if install_linux_cron_job "$cron_expr" "$mail_flag_on"; then
+    if install_linux_cron_job "$cron_expr" "$mail_flag_on" "$task_mode"; then
         printf '%b%s%b\n' "$C_GREEN" "$line" "$C_RESET"
         if [[ "$is_modify" -eq 1 ]]; then
             printf '%b             ZAMANLANMIŞ GÖREV BAŞARIYLA GÜNCELLENDİ (CRONTAB)          %b\n' "$C_WHITE" "$C_RESET"
@@ -1274,7 +1315,11 @@ run_linux_schedule_wizard() {
         else
             printf '  %bSıklık / Saat   : %s - %s:%s (%s)%b\n' "$C_WHITE" "$freq_label" "$hh" "$mm" "$cron_expr" "$C_RESET"
         fi
-        printf '  %bOtomatik Mod    : Tam Otomatik (Tarama + Paket/Konteyner Güncelleme + Servis Doğrulama + Yeniden Tarama)%b\n' "$C_GREEN" "$C_RESET"
+        if [[ "$task_mode" == "scan_only" ]]; then
+            printf '  %bGörev Modu      : %s (Paket/konteyner güncellemesi yapılmaz)%b\n' "$C_CYAN" "$task_mode_label" "$C_RESET"
+        else
+            printf '  %bGörev Modu      : %s (Tarama + Paket/Konteyner Güncelleme + Doğrulama + Yeniden Tarama)%b\n' "$C_GREEN" "$task_mode_label" "$C_RESET"
+        fi
         printf '  %bLog Klasörü     : %s%b\n' "$C_CYAN" "${SK_LOG_DIR:-${SK_ROOT_DIR}/logs}" "$C_RESET"
         if is_mail_config_active; then
             if [[ "${MAIL_PROVIDER:-smtp}" == "graph" ]]; then
@@ -1371,6 +1416,8 @@ send_linux_report_email_if_enabled() {
     if (( total_updated == 0 )); then
         if (( total_failed == 0 && rem_cves == 0 && needs_manual_restart == 0 )); then
             subject="[Sk-Checker Linux] ${host_name} - Sisteminiz Güncel (${ts_now})"
+        elif [[ "${OPT_SKIP_UPDATE_PROMPT:-0}" -eq 1 ]]; then
+            subject="[Sk-Checker Linux] ${rst_tag}${host_name} - Tarama Raporu (${rem_cves} CVE) | ${ts_now}"
         else
             subject="[Sk-Checker Linux] ${rst_tag}${host_name} - Güncelleme Yapılmadı (${ts_now})"
         fi

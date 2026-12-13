@@ -1135,6 +1135,7 @@ function Register-SkScheduledTask {
         [Parameter()][int]$DayOfWeek = 1,
         [Parameter()][int]$DayOfMonth = 1,
         [Parameter()][bool]$WithMail = $false,
+        [Parameter()][ValidateSet('ScanAndUpdate', 'ScanOnly')][string]$TaskMode = 'ScanAndUpdate',
         [Parameter()][string]$TaskName = 'Sk-Checker-Scheduled-Scan',
         [Parameter()][switch]$NoElevate
     )
@@ -1142,7 +1143,13 @@ function Register-SkScheduledTask {
     $psExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $scriptPath = Join-Path -Path $RootDir -ChildPath 'modules\sk-checker.ps1'
     $mailArg = if ($WithMail) { ' -SendMail' } else { '' }
-    $psArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`" -Yes -SkipMenu -ScheduledRun -AutoInstall -AutoUpdateContainers -NoRestart$mailArg"
+    $modeArgs = if ($TaskMode -eq 'ScanOnly') {
+        '-Yes -SkipMenu -ScheduledRun -SkipUpdatePrompt'
+    }
+    else {
+        '-Yes -SkipMenu -ScheduledRun -AutoInstall -AutoUpdateContainers -NoRestart'
+    }
+    $psArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`" $modeArgs$mailArg"
 
     # Eski CurrentUser DPAPI ile kaydedilmiş smtp.json varsa LocalMachine DPAPI'ye (LMDPAPI:) otomatik yükselt
     # ki NT AUTHORITY\SYSTEM görevi şifreyi sorunsuz çözebilsin
@@ -1193,7 +1200,7 @@ try {
     `$raw = [System.IO.File]::ReadAllText('$modPathEsc', [System.Text.Encoding]::UTF8)
     `$mod = New-Module -Name 'SchedulerSmtp' -ScriptBlock ([scriptblock]::Create(`$raw))
     `$null = Import-Module -ModuleInfo `$mod -Force -Global -Verbose:`$false
-    `$r = Register-SkScheduledTask -RootDir '$rootEsc' -Frequency '$Frequency' -Hour $Hour -Minute $Minute -DayOfWeek $DayOfWeek -DayOfMonth $DayOfMonth -WithMail $withMailLit -TaskName '$taskEsc' -NoElevate
+    `$r = Register-SkScheduledTask -RootDir '$rootEsc' -Frequency '$Frequency' -Hour $Hour -Minute $Minute -DayOfWeek $DayOfWeek -DayOfMonth $DayOfMonth -WithMail $withMailLit -TaskMode '$TaskMode' -TaskName '$taskEsc' -NoElevate
     `$json = `$r | ConvertTo-Json -Depth 4
     [System.IO.File]::WriteAllText('$resEsc', `$json, [System.Text.Encoding]::UTF8)
 }
@@ -1477,11 +1484,24 @@ function Get-SkScheduledTaskStatus {
         }
         catch { }
 
+        $modeTag = 'Tarama + Güncelleme'
+        try {
+            $acts = $task.Definition.Actions
+            if ($acts -and $acts.Count -gt 0) {
+                $aArgs = [string]$acts.Item(1).Arguments
+                if ($aArgs -match '-SkipUpdatePrompt') {
+                    $modeTag = 'Sadece Tarama'
+                }
+            }
+        }
+        catch { }
+
         return [PSCustomObject]@{
             Exists  = $true
             Enabled = [bool]$task.Enabled
-            Summary = if ($runAsLabel) { "$summary [$runAsLabel]" } else { $summary }
+            Summary = if ($runAsLabel) { "$summary | Mod: $modeTag [$runAsLabel]" } else { "$summary | Mod: $modeTag" }
             RunAs   = $runAsLabel
+            Mode    = $modeTag
         }
     }
     catch {
@@ -1505,7 +1525,28 @@ function Invoke-WindowsScheduleWizard {
     $isModify = $false
 
     while ($true) {
-        $existingSmtp = Get-SkSmtpConfig -RootDir $RootDir
+        # Görev çalışma modu seçimi (Tarama + Güncelleme önerilen, veya Sadece Tarama)
+    $taskMode = 'ScanAndUpdate'
+    $taskModeLabel = 'Tarama ve Otomatik Güncelleme (Önerilen)'
+    Write-Host '  GÖREV ÇALIŞMA MODUNU SEÇİN:' -ForegroundColor Yellow
+    Write-Host '  [1] Tarama ve Otomatik Güncelleme (Önerilen)  (CVE tarar, günceller, doğrular ve raporlar)' -ForegroundColor Green
+    Write-Host '  [2] Sadece Tarama ve Raporlama                (Güncelleme yapmaz, yalnızca tarar ve rapor/mail gönderir)' -ForegroundColor White
+    Write-Host ''
+    while ($true) {
+        Write-Host '  Mod seçiminiz (1-2) [1]: ' -NoNewline -ForegroundColor Yellow
+        $tmAns = Read-Host
+        if ($null -eq $tmAns) { return }
+        $tmTrim = $tmAns.Trim()
+        if ([string]::IsNullOrWhiteSpace($tmTrim)) { $tmTrim = '1' }
+        switch ($tmTrim) {
+            '1' { $taskMode = 'ScanAndUpdate'; $taskModeLabel = 'Tarama ve Otomatik Güncelleme (Önerilen)'; break }
+            '2' { $taskMode = 'ScanOnly';      $taskModeLabel = 'Sadece Tarama ve Raporlama'; break }
+            default { Write-Host '  Lütfen 1 veya 2 girin.' -ForegroundColor Red }
+        }
+        if ($tmTrim -in @('1', '2')) { Write-Host ''; break }
+    }
+
+    $existingSmtp = Get-SkSmtpConfig -RootDir $RootDir
         $taskStatus = Get-SkScheduledTaskStatus
         Write-Host $line -ForegroundColor Cyan
         Write-Host '         ZAMANLANMIŞ GÖREV KURULUMU (WINDOWS TASK SCHEDULER)           ' -ForegroundColor White
@@ -1669,6 +1710,27 @@ function Invoke-WindowsScheduleWizard {
         Write-Host ''
     }
 
+    # Görev çalışma modu seçimi (Tarama + Güncelleme önerilen, veya Sadece Tarama)
+    $taskMode = 'ScanAndUpdate'
+    $taskModeLabel = 'Tarama ve Otomatik Güncelleme (Önerilen)'
+    Write-Host '  GÖREV ÇALIŞMA MODUNU SEÇİN:' -ForegroundColor Yellow
+    Write-Host '  [1] Tarama ve Otomatik Güncelleme (Önerilen)  (CVE tarar, günceller, doğrular ve raporlar)' -ForegroundColor Green
+    Write-Host '  [2] Sadece Tarama ve Raporlama                (Güncelleme yapmaz, yalnızca tarar ve rapor/mail gönderir)' -ForegroundColor White
+    Write-Host ''
+    while ($true) {
+        Write-Host '  Mod seçiminiz (1-2) [1]: ' -NoNewline -ForegroundColor Yellow
+        $tmAns = Read-Host
+        if ($null -eq $tmAns) { return }
+        $tmTrim = $tmAns.Trim()
+        if ([string]::IsNullOrWhiteSpace($tmTrim)) { $tmTrim = '1' }
+        switch ($tmTrim) {
+            '1' { $taskMode = 'ScanAndUpdate'; $taskModeLabel = 'Tarama ve Otomatik Güncelleme (Önerilen)'; break }
+            '2' { $taskMode = 'ScanOnly';      $taskModeLabel = 'Sadece Tarama ve Raporlama'; break }
+            default { Write-Host '  Lütfen 1 veya 2 girin.' -ForegroundColor Red }
+        }
+        if ($tmTrim -in @('1', '2')) { Write-Host ''; break }
+    }
+
     $existingSmtp = Get-SkSmtpConfig -RootDir $RootDir
     $smtpRes = $null
     if (Test-SkMailConfigActive -Config $existingSmtp) {
@@ -1705,7 +1767,8 @@ function Invoke-WindowsScheduleWizard {
         -Minute $mm `
         -DayOfWeek $dow `
         -DayOfMonth $dom `
-        -WithMail ([bool]$smtpRes.Enabled)
+        -WithMail ([bool]$smtpRes.Enabled) `
+        -TaskMode $taskMode
 
     if ($regRes.Success) {
         $timeFmt = '{0:D2}:{1:D2}' -f $hh, $mm
@@ -1725,7 +1788,12 @@ function Invoke-WindowsScheduleWizard {
         else {
             Write-Host ("  Sıklık / Saat   : {0} - {1}" -f $freqLabel, $timeFmt) -ForegroundColor White
         }
-        Write-Host '  Otomatik Mod    : Tam Otomatik (Tarama + KB/Servis/Konteyner Güncelleme + Doğrulama + Yeniden Tarama)' -ForegroundColor Green
+        if ($taskMode -eq 'ScanOnly') {
+            Write-Host ("  Görev Modu      : {0} (KB/servis/konteyner güncellemesi yapılmaz)" -f $taskModeLabel) -ForegroundColor Cyan
+        }
+        else {
+            Write-Host ("  Görev Modu      : {0} (Tarama + KB/Servis/Konteyner Güncelleme + Doğrulama + Yeniden Tarama)" -f $taskModeLabel) -ForegroundColor Green
+        }
         Write-Host ("  Log Klasörü     : {0}" -f (Join-Path -Path $RootDir -ChildPath 'logs')) -ForegroundColor Cyan
         if ($smtpRes.Enabled) {
             if ($smtpRes.Provider -eq 'graph') {
@@ -1770,6 +1838,7 @@ function Send-WindowsReportEmailIfEnabled {
         [Parameter()][string[]]$PendingRebootItems = @(),
         [Parameter()][hashtable]$UpdateReasons = @{},
         [Parameter()][hashtable]$ContainerReasons = @{},
+        [Parameter()][bool]$ScanOnly = $false,
         [Parameter()][bool]$Silent = $false
     )
 
@@ -1836,6 +1905,9 @@ function Send-WindowsReportEmailIfEnabled {
     if ($totalUpdated -eq 0) {
         if ($totalFailed -eq 0 -and $remCves -eq 0 -and -not $anyReboot) {
             $subject = "[Sk-Checker Windows] $($env:COMPUTERNAME) - Sisteminiz Güncel ($tsNow)"
+        }
+        elseif ($ScanOnly) {
+            $subject = "[Sk-Checker Windows] $rstPrefix$($env:COMPUTERNAME) - Tarama Raporu ($remCves CVE) | $tsNow"
         }
         else {
             $subject = "[Sk-Checker Windows] $rstPrefix$($env:COMPUTERNAME) - Güncelleme Yapılmadı ($tsNow)"
