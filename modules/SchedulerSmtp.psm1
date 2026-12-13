@@ -1266,26 +1266,46 @@ catch {
         $svc.Connect()
         $rootFolder = $svc.GetFolder('\')
 
+        # Eski görev (ör. InteractiveToken / 0x800710e0) varsa önce durdurup tamamen silerek temiz SYSTEM görevi oluştur
+        try {
+            $oldTask = $rootFolder.GetTask($TaskName)
+            if ($null -ne $oldTask) {
+                try { $oldTask.Stop(0) } catch { }
+            }
+            $rootFolder.DeleteTask($TaskName, 0)
+        }
+        catch { }
+
         $taskDef = $svc.NewTask(0)
         $taskDef.RegistrationInfo.Description = 'Sk-Checker (Windows) Tam Otomatik Zamanlanmis CVE, Guncelleme ve Konteyner Gorevi (NT AUTHORITY\SYSTEM)'
         $taskDef.RegistrationInfo.Author = 'NT AUTHORITY\SYSTEM'
 
+        # 0x800710e0 (operator refused) önlemleri: tüm güç/boşta/ağ/çakışma kısıtlamalarını kapat
+        $taskDef.Settings.Compatibility = 2 # TASK_COMPATIBILITY_V2 (Windows Vista/Server 2008/10/11/2022+)
         $taskDef.Settings.Enabled = $true
         $taskDef.Settings.Hidden = $false
         $taskDef.Settings.StartWhenAvailable = $true
         $taskDef.Settings.AllowDemandStart = $true
-        $taskDef.Settings.MultipleInstances = 2 # TASK_INSTANCES_IGNORE_NEW
+        $taskDef.Settings.AllowHardTerminate = $true
+        $taskDef.Settings.MultipleInstances = 3 # TASK_INSTANCES_STOP_EXISTING (önceki çalışma takıldıysa 0x800710e0 yerine durdurup yeniden başlat)
         $taskDef.Settings.DisallowStartIfOnBatteries = $false
         $taskDef.Settings.StopIfGoingOnBatteries = $false
-        $taskDef.Settings.ExecutionTimeLimit = 'PT2H'
+        $taskDef.Settings.RunOnlyIfIdle = $false
+        $taskDef.Settings.IdleSettings.StopOnIdleEnd = $false
+        $taskDef.Settings.IdleSettings.RestartOnIdle = $false
+        $taskDef.Settings.RunOnlyIfNetworkAvailable = $false
+        $taskDef.Settings.WakeToRun = $false
+        $taskDef.Settings.ExecutionTimeLimit = 'PT1H'
 
-        # NT AUTHORITY\SYSTEM + Yüksek Yetki (Run whether user is logged on or not + Highest privileges)
+        # NT AUTHORITY\SYSTEM + Yüksek Yetki (Oturum açılmadan da Session 0'da çalışır, parola gerektirmez)
+        $taskDef.Principal.Id = 'Author'
         $taskDef.Principal.UserId = 'NT AUTHORITY\SYSTEM'
         $taskDef.Principal.LogonType = 5 # TASK_LOGON_SERVICE_ACCOUNT
         $taskDef.Principal.RunLevel = 1  # TASK_RUNLEVEL_HIGHEST
 
         if ($Frequency -eq 'Every10Minutes') {
             $trigger = $taskDef.Triggers.Create(2) # TASK_TRIGGER_DAILY + 10 dakikalık tekrar
+            $trigger.Enabled = $true
             $trigger.DaysInterval = 1
             $trigger.StartBoundary = (Get-Date).AddMinutes(1).ToString('yyyy-MM-ddTHH:mm:ss')
             $trigger.Repetition.Interval = 'PT10M'
@@ -1294,11 +1314,13 @@ catch {
         }
         elseif ($Frequency -eq 'Daily') {
             $trigger = $taskDef.Triggers.Create(2) # TASK_TRIGGER_DAILY
+            $trigger.Enabled = $true
             $trigger.DaysInterval = 1
             $trigger.StartBoundary = $startDt
         }
         elseif ($Frequency -eq 'Weekly') {
             $trigger = $taskDef.Triggers.Create(3) # TASK_TRIGGER_WEEKLY
+            $trigger.Enabled = $true
             $trigger.WeeksInterval = 1
             # Task Scheduler DaysOfWeek bitmask: Sun=1, Mon=2, Tue=4, Wed=8, Thu=16, Fri=32, Sat=64
             $dowMask = switch ($DayOfWeek) {
@@ -1316,23 +1338,26 @@ catch {
         }
         else {
             $trigger = $taskDef.Triggers.Create(4) # TASK_TRIGGER_MONTHLY
+            $trigger.Enabled = $true
             $trigger.MonthsOfYear = 4095 # Tüm 12 ay (0xFFF)
             $trigger.DaysOfMonth = [int][Math]::Pow(2, ($DayOfMonth - 1))
             $trigger.StartBoundary = $startDt
         }
 
+        $workDir = $RootDir.TrimEnd('\')
+        if ($workDir -match '^[A-Za-z]:$') { $workDir = "$workDir\" }
         $action = $taskDef.Actions.Create(0) # TASK_ACTION_EXEC
         $action.Path = $psExe
         $action.Arguments = $psArgs
-        $action.WorkingDirectory = $RootDir
+        $action.WorkingDirectory = $workDir
 
-        # TASK_CREATE_OR_UPDATE = 6, userId = 'SYSTEM', password = $null, logonType = 5 (TASK_LOGON_SERVICE_ACCOUNT)
-        $null = $rootFolder.RegisterTaskDefinition($TaskName, $taskDef, 6, 'SYSTEM', $null, 5)
+        # TASK_CREATE_OR_UPDATE = 6, userId = 'NT AUTHORITY\SYSTEM', password = $null, logonType = 5 (TASK_LOGON_SERVICE_ACCOUNT)
+        $null = $rootFolder.RegisterTaskDefinition($TaskName, $taskDef, 6, 'NT AUTHORITY\SYSTEM', $null, 5)
 
         return [PSCustomObject]@{
             Success  = $true
             TaskName = $TaskName
-            RunAs    = 'NT AUTHORITY\SYSTEM (En Yüksek Yetki)'
+            RunAs    = 'NT AUTHORITY\SYSTEM (En Yüksek Yetki / Oturum Açılmadan Çalışır)'
             Command  = "`"$psExe`" $psArgs"
             Error    = $null
         }
@@ -1434,9 +1459,14 @@ function Get-SkScheduledTaskStatus {
         try {
             $pUid = [string]$task.Definition.Principal.UserId
             $pLvl = [int]$task.Definition.Principal.RunLevel
+            $pLogon = [int]$task.Definition.Principal.LogonType
             $lvlTxt = if ($pLvl -eq 1) { 'Yüksek Yetki' } else { 'Standart Yetki' }
             if ($pUid -in @('S-1-5-18', 'SYSTEM', 'NT AUTHORITY\SYSTEM')) {
-                $runAsLabel = "NT AUTHORITY\SYSTEM | $lvlTxt"
+                $runAsLabel = "NT AUTHORITY\SYSTEM | $lvlTxt | Oturum Kapalıyken Çalışır"
+            }
+            elseif ($pLogon -eq 3) {
+                $who = if (-not [string]::IsNullOrWhiteSpace($pUid)) { $pUid } else { 'Kullanıcı' }
+                $runAsLabel = "$who | $lvlTxt | UYARI: Sadece Oturum Açıkken (Güncelleyin)"
             }
             elseif (-not [string]::IsNullOrWhiteSpace($pUid)) {
                 $runAsLabel = "$pUid | $lvlTxt"
