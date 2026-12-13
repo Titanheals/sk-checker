@@ -67,17 +67,22 @@ skchecker/
 - **Canlı Doğrulama & Güvenli Saklama**: Bilgiler canlı test e-postası gönderilerek doğrulanmadan kaydedilmez.
   - Linux: `config/smtp.conf` (`chmod 600`), `cron` ortamında UTF-8 Türkçe karakter koruması (`PYTHONUTF8=1`).
   - Windows: `config\smtp.json` gizli anahtarları **`DataProtectionScope.LocalMachine` (`LMDPAPI:`)** ile şifrelenir ve dosya NTFS ACL'si yalnızca `NT AUTHORITY\SYSTEM` ve `BUILTIN\Administrators` okuyacak şekilde sıkılaştırılır.
-- **Akıllı İçerik ve Outlook/OWA Uyumlu Format**:
-  - Güncelleme yapılmadıysa yalnızca tarih/saat ile kısa **"Sisteminiz güncel. Herhangi bir güncelleme yapılmadı."** bilgisi gönderilir.
-  - Güncelleme yapıldıysa güncellenen paket/KB/servis/konteyner listesi, neden güncellendiği (CVE kodları ve önem derecesi), servis/konteyner sağlık doğrulaması ve gerekiyorsa **`[RESTART GEREKLİ]`** manuel uyarısı gönderilir.
-  - Başlık bloğunda `Ana Makine`, `IP`, `OS` ve `Tarih / Saat` ayrı satırlarda yer alır; `.log` dosyası ek olarak gönderilmez (yalnızca yerel `logs/` yolu belirtilir).
-  - Outlook / OWA'nın düz metin satır sonlarını birleştirmemesi için e-postalar HTML `<pre>` gövdesiyle gönderilir. Gönderim durumu ayrıca `.log` dosyasına `[E-POSTA GÖNDERİMİ]` satırı olarak kaydedilir.
+- **Log Raporu Biçiminde E-Posta ve Outlook/OWA Uyumlu Format**:
+  - E-posta gövdesi doğrudan oluşturulan `.log` raporunun tam içeriğidir (`[E-POSTA GÖNDERİMİ]` satırı hariç tutulur; `.log` dosyası ek olarak gönderilmez, yalnızca sunucudaki `logs/` dizininde saklanır).
+  - Rapor başlığında `Ana Makine`, `IP` ve `OS` ayrı satırlarda yer alır; Linux raporlarında uzun olabilen `7. REPODAN ÇEKİLEMEYEN ÖĞELER` bölümü en alta yerleştirilmiştir.
+  - Konu satırı duruma göre akıllı olarak belirlenir (`Sisteminiz Güncel`, `Güncelleme Yapıldı (...)`, `Tarama Raporu (X CVE)` veya restart gerekiyorsa **`[RESTART GEREKLİ]`**).
+  - Outlook / OWA'nın düz metin satır sonlarını birleştirmemesi için e-postalar HTML `<pre>` gövdesiyle gönderilir. Gönderim sonucu yalnızca yerel `.log` dosyasına `[E-POSTA GÖNDERİMİ]` satırı olarak eklenir.
 
-### 2. Tam Otomatik Zamanlanmış Görev & Manuel Restart Politikası
+### 2. Tam Otomatik Zamanlanmış Görev, Çakışma Kilidi & Manuel Restart Politikası
 - **Sıklık Seçenekleri**: Günlük, Haftalık, Aylık ve **10 Dakikada Bir (Test)**.
-- **Aktif Görev Yönetimi**: Kurulu görev varsa menüde doğrudan **`[1] Mevcut Zamanlanmış Görevi Değiştir / Güncelle`**, `[2] E-Posta / SMTP Ayarlarını Yönet` ve `[3] Mevcut Zamanlanmış Görevi Kaldır` seçenekleri çıkar.
-- **Tam Otomatik Akış (`--scheduled-run` / `-ScheduledRun`)**: Onay beklemeden tarama → OS/servis/konteyner güncelleme → servis/konteyner sağlık doğrulaması → güncelleme yapıldıysa otomatik yeniden tarama → `logs/` kaydı → e-posta gönderimi adımlarını yürütür.
-- **Restart Her Koşulda Manueldir**: Zamanlanmış görevlerde makine yeniden başlatması (`reboot` / `Restart-Computer`) **asla** otomatik yapılmaz; güncelleme restart gerektiriyorsa e-posta konusuna `[RESTART GEREKLİ]` eklenir ve gövdede manuel yeniden başlatma uyarısı gösterilir.
+- **Görev Çalışma Modları**: Kurulum sırasında iki moddan biri seçilebilir:
+  - **`[1] Tarama ve Otomatik Güncelleme (Önerilen)`**: Onay beklemeden tarama → OS/servis/konteyner güncelleme → sağlık doğrulaması → güncelleme yapıldıysa otomatik yeniden tarama → `logs/` + e-posta gönderimi.
+  - **`[2] Sadece Tarama ve Raporlama`** (`--skip-update-prompt` / `-SkipUpdatePrompt`): Hiçbir güncelleme uygulamadan yalnızca tarar, `logs/` raporu oluşturur ve e-posta ile bildirir.
+- **Aktif Görev Yönetimi**: Kurulu görev varsa menüde aktif mod/hesap özetiyle birlikte **`[1] Mevcut Zamanlanmış Görevi Değiştir / Güncelle`**, `[2] E-Posta / SMTP Ayarlarını Yönet` ve `[3] Mevcut Zamanlanmış Görevi Kaldır` seçenekleri çıkar.
+- **Çakışma Önleyici Tekil Örnek Kilidi**:
+  - **Linux**: Çekirdek tabanlı `flock -n` (yoksa atomik `mkdir` + canlı PID ile bayat kilit temizleme) sayesinde bir görev çalışırken gelen yeni tetik çakışma yaratmadan temizce atlanır (`exit 0`).
+  - **Windows**: Task Scheduler `MultipleInstances = Queue` (`1`) ayarına ek olarak makine-geneli **`Global\Sk-Checker-Instance-Lock`** çekirdek `Mutex`'i (`SYSTEM`, `Administrators` ve kullanıcılar arasında ortak) eşzamanlı çalışma çakışmalarını (`1618` / `0x800710e0` / çift mail) önler.
+- **Restart Her Koşulda Manueldir**: Restart gerektiren güncellemeler `/NoRestart` (Windows) / reboot olmadan (Linux) yüklenir; makine **asla** otomatik yeniden başlatılmaz. Güncelleme sonrası veya bekleyen sistem restart'ı (`CBS\RebootPending` / `WindowsUpdate\RebootRequired` / `/var/run/reboot-required`) varsa e-posta konusuna `[RESTART GEREKLİ]` ve gövdenin en üstüne manuel yeniden başlatma uyarısı eklenir.
 
 ### 3. Konteyner & Kubernetes CVE Denetimi ve Sıfır Veri Kayıplı Güncelleme
 - Çalışan **Docker**, **Podman**, **containerd (`crictl` - Linux)** ve **Kubernetes (`kubectl`)** konteyner/podlarını tespit eder.
@@ -171,7 +176,9 @@ sudo ./start.cmd -y --skip-menu --json
    - Microsoft ve 3. parti Windows servislerini tarar; Microsoft servislerini MSRC ile, 3. parti servisleri NIST NVD API v2.0 sürüm aralığı karşılaştırmasıyla denetler.
 
 4. **Otomatik KB ve 3. Parti Servis Güncelleme** (`modules/CatalogUpdater.psm1`):
-   - Eksik KB paketlerini Microsoft Update Catalog üzerinden indirip kurabilir, desteklenen 3. parti servisleri güncelleyebilir ve etkilenen servislerin çalışma durumunu doğrulayabilir (`-WhatIfInstall`, `-DownloadOnly`, `-NoRestart` destekli).
+   - **1. Öncelik — Windows Update Agent (`Microsoft.Update.Session` COM)**: Hedeflenen CVE KB'sini doğrudan Windows Update / WSUS üzerinden **Windows Server 2025 / 24H2 Checkpoint** bağımlılıklarıyla birlikte `NT AUTHORITY\SYSTEM` altında otomatik restart etmeden kurar.
+   - **2. Yedek — Microsoft Update Catalog + DISM**: WUA'da bulunamayan paketleri Catalog'dan indirir (`Hotpatch` filtresiyle), çoklu 24H2 Checkpoint `.msu` paketlerini klasör bazlı `dism.exe /Online /Add-Package /PackagePath:"<klasör>" /Quiet /NoRestart` ile kurar; `1618` (başka kurulum devam ediyor) durumunda otomatik bekleyip tekrar dener.
+   - Desteklenen 3. parti servisleri `winget` ile günceller (`-WhatIfInstall`, `-DownloadOnly`, `-NoRestart` destekli).
 
 5. **Etkileşimli Menü ve Manuel Yeniden Tarama**:
    - Tek seferlik çalıştırmada `[1]`–`[7]` arası güncelleme ve rapor seçeneklerine ek olarak **`[8] Sistemi Tekrar Tara`** seçeneği yer alır (zamanlanmış görevde güncelleme sonrası otomatik yeniden tarama yapılır).
@@ -182,7 +189,7 @@ sudo ./start.cmd -y --skip-menu --json
    - Kullanıcı adı ve şifreyi maskeli olarak ister; uzak makinelere dosya kopyalamadan modülleri bellekte yükleyerek OS, CVE, servis ve konteyner taramasını gerçekleştirir.
 
 7. **Windows Task Scheduler (`NT AUTHORITY\SYSTEM`) & Otomatik UAC Yükseltme** (`modules/SchedulerSmtp.psm1`):
-   - Görevi (`Sk-Checker-Scheduled-Scan`) doğrudan **`NT AUTHORITY\SYSTEM`** hesabı ve **En Yüksek Yetki (`HighestAvailable`)** ile kaydeder; böylece **oturum kapalıyken de** sorunsuz tetiklenir.
+   - Eski görevi temizleyip (`Sk-Checker-Scheduled-Scan`) doğrudan **`NT AUTHORITY\SYSTEM`** hesabı (`TASK_LOGON_SERVICE_ACCOUNT`), **En Yüksek Yetki (`HighestAvailable`)** ve güç/boşta/ağ kısıtları kapalı (`0x800710e0` önlemli) + `MultipleInstances = Queue` ile kaydeder; **oturum açılmadan da** Session 0'da sorunsuz çalışır.
    - Kurulum veya kaldırma standart (yönetici olmayan) bir konsoldan başlatılırsa otomatik olarak Yönetici (**UAC / `RunAs`**) onayı ister.
    - Görev arka planda çalışırken beklenmeyen bir hata oluşursa `logs\sk-checker-windows-error-*.log` dosyasına ayrıntılı hata kaydı yazar.
 
