@@ -868,20 +868,33 @@ function Show-RemoteHostDetailMenu {
     $ctrCves = if ($hostCtrRep) { $hostCtrRep.TotalCves } else { 0 }
     $ctrCnt = if ($hostCtrRep) { $hostCtrRep.TotalContainers } else { 0 }
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $line = '=' * 72
     while ($true) {
         Write-Host $line -ForegroundColor Cyan
-        Write-Host ("  DETAY MENÜSÜ -> {0} ({1})" -f $HostResult.Target, $HostResult.ComputerName) -ForegroundColor White
-        Write-Host $line -ForegroundColor Cyan
-        Write-Host ("  [1] Windows CVE ve KB Detaylarını Göster ({0} Eksik / {1} Yamalı)" -f $missingCves, $patchedCves) -ForegroundColor White
-        Write-Host ("  [2] Eksik Servis CVE ve Maruziyet Raporunu Göster ({0} Eksik)" -f $svcMissing) -ForegroundColor White
-        Write-Host ("  [3] 3. Parti Servis Envanterini Listele ({0} Ürün)" -f $tpTotal) -ForegroundColor White
-        Write-Host ("  [4] Yamalı (Güncel) Windows CVE Listesini Göster ({0} CVE)" -f $patchedCves) -ForegroundColor White
-        Write-Host ("  [5] Konteyner / Kubernetes CVE Raporunu Göster ({0} CVE / {1} Konteyner)" -f $ctrCves, $ctrCnt) -ForegroundColor Cyan
-        Write-Host '  [0] Uzak Bilgisayar Listesine Dön' -ForegroundColor DarkGray
+        if ($isEn) {
+            Write-Host ("  DETAIL MENU -> {0} ({1})" -f $HostResult.Target, $HostResult.ComputerName) -ForegroundColor White
+            Write-Host $line -ForegroundColor Cyan
+            Write-Host ("  [1] Show Windows CVE & KB Details ({0} Missing / {1} Patched)" -f $missingCves, $patchedCves) -ForegroundColor White
+            Write-Host ("  [2] Show Service CVE & Exposure Report ({0} Missing)" -f $svcMissing) -ForegroundColor White
+            Write-Host ("  [3] List 3rd-Party Service Inventory ({0} Products)" -f $tpTotal) -ForegroundColor White
+            Write-Host ("  [4] Show Patched (Up-to-Date) Windows CVEs ({0} CVEs)" -f $patchedCves) -ForegroundColor White
+            Write-Host ("  [5] Show Container / Kubernetes CVE Report ({0} CVEs / {1} Containers)" -f $ctrCves, $ctrCnt) -ForegroundColor Cyan
+            Write-Host '  [0] Back to Remote Server List' -ForegroundColor DarkGray
+        }
+        else {
+            Write-Host ("  DETAY MENÜSÜ -> {0} ({1})" -f $HostResult.Target, $HostResult.ComputerName) -ForegroundColor White
+            Write-Host $line -ForegroundColor Cyan
+            Write-Host ("  [1] Windows CVE ve KB Detaylarını Göster ({0} Eksik / {1} Yamalı)" -f $missingCves, $patchedCves) -ForegroundColor White
+            Write-Host ("  [2] Eksik Servis CVE ve Maruziyet Raporunu Göster ({0} Eksik)" -f $svcMissing) -ForegroundColor White
+            Write-Host ("  [3] 3. Parti Servis Envanterini Listele ({0} Ürün)" -f $tpTotal) -ForegroundColor White
+            Write-Host ("  [4] Yamalı (Güncel) Windows CVE Listesini Göster ({0} CVE)" -f $patchedCves) -ForegroundColor White
+            Write-Host ("  [5] Konteyner / Kubernetes CVE Raporunu Göster ({0} CVE / {1} Konteyner)" -f $ctrCves, $ctrCnt) -ForegroundColor Cyan
+            Write-Host '  [0] Uzak Bilgisayar Listesine Dön' -ForegroundColor DarkGray
+        }
         Write-Host $line -ForegroundColor Cyan
 
-        Write-Host '  Seçiminiz (0-5): ' -NoNewline -ForegroundColor Cyan
+        Write-Host $(if ($isEn) { '  Your choice (0-5): ' } else { '  Seçiminiz (0-5): ' }) -NoNewline -ForegroundColor Cyan
         $ch = Read-Host
         if ($null -eq $ch) { return }
         switch ($ch.Trim()) {
@@ -952,25 +965,26 @@ function Show-RemoteInteractiveMenu {
         return
     }
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $line = '=' * 72
     while ($true) {
         Write-Host $line -ForegroundColor Cyan
-        Write-Host '               SK CHECKER - UZAK SUNUCU SEÇİM MENÜSÜ                   ' -ForegroundColor White
+        Write-Host $(if ($isEn) { '               SK CHECKER - REMOTE SERVER SELECTION MENU                ' } else { '               SK CHECKER - UZAK SUNUCU SEÇİM MENÜSÜ                   ' }) -ForegroundColor White
         Write-Host $line -ForegroundColor Cyan
 
         for ($i = 0; $i -lt $connected.Count; $i++) {
             $item = $connected[$i]
             $num = $i + 1
-            $osCve = if ($item.CveReport) { "$($item.CveReport.MissingCveCount) OS CVE" } else { 'OS CVE yok' }
-            $svcCve = if ($item.ServiceCveReport) { "$($item.ServiceCveReport.TotalMissingFindings) Servis CVE" } else { 'Servis yok' }
+            $osCve = if ($item.CveReport) { "$($item.CveReport.MissingCveCount) OS CVE" } else { if ($isEn) { 'No OS CVE' } else { 'OS CVE yok' } }
+            $svcCve = if ($item.ServiceCveReport) { "$($item.ServiceCveReport.TotalMissingFindings) " + $(if ($isEn) { 'Service CVE' } else { 'Servis CVE' }) } else { if ($isEn) { 'No Services' } else { 'Servis yok' } }
             $rowColor = if (($item.CveReport -and $item.CveReport.MissingCveCount -gt 0) -or ($item.ServiceCveReport -and $item.ServiceCveReport.TotalMissingFindings -gt 0)) { 'Yellow' } else { 'Green' }
             Write-Host ("  [{0}] {1,-16} ({2})  ->  {3}, {4}" -f $num, $item.Target, $item.ComputerName, $osCve, $svcCve) -ForegroundColor $rowColor
         }
-        Write-Host '  [R] Çoklu Makine Özet Tablosunu Tekrar Göster' -ForegroundColor White
-        Write-Host '  [0] Çıkış' -ForegroundColor DarkGray
+        Write-Host $(if ($isEn) { '  [R] Show Multi-Host Summary Table Again' } else { '  [R] Çoklu Makine Özet Tablosunu Tekrar Göster' }) -ForegroundColor White
+        Write-Host $(if ($isEn) { '  [0] Exit' } else { '  [0] Çıkış' }) -ForegroundColor DarkGray
         Write-Host $line -ForegroundColor Cyan
 
-        Write-Host ("  Detay incelemek için seçim (0-{0} veya R): " -f $connected.Count) -NoNewline -ForegroundColor Cyan
+        Write-Host $(if ($isEn) { "  Select host for details (0-{0} or R): " -f $connected.Count } else { "  Detay incelemek için seçim (0-{0} veya R): " -f $connected.Count }) -NoNewline -ForegroundColor Cyan
         $choice = Read-Host
         if ($null -eq $choice) { return }
 

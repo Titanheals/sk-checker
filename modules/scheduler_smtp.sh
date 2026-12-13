@@ -82,11 +82,6 @@ load_smtp_config() {
         esac
     done < "$conf"
     [[ -z "$MAIL_PROVIDER" ]] && MAIL_PROVIDER="smtp"
-    local mode_tag="Tarama + Güncelleme"
-    if [[ "$matched" == *"--skip-update-prompt"* || "$matched" == *"--scan-only"* ]]; then
-        mode_tag="Sadece Tarama"
-    fi
-    SK_ACTIVE_CRON_SUMMARY="${SK_ACTIVE_CRON_SUMMARY} | Mod: ${mode_tag}"
     return 0
 }
 
@@ -128,11 +123,6 @@ save_smtp_config() {
         } > "$conf"
     ) || return 1
     chmod 600 "$conf" 2>/dev/null || true
-    local mode_tag="Tarama + Güncelleme"
-    if [[ "$matched" == *"--skip-update-prompt"* || "$matched" == *"--scan-only"* ]]; then
-        mode_tag="Sadece Tarama"
-    fi
-    SK_ACTIVE_CRON_SUMMARY="${SK_ACTIVE_CRON_SUMMARY} | Mod: ${mode_tag}"
     return 0
 }
 
@@ -613,16 +603,30 @@ prompt_and_verify_smtp() {
             printf '\n  %b[*] Microsoft Graph OAuth2 token ve Mail.Send bağlantısı doğrulanıyor (%s)...%b\n' "$C_CYAN" "$SMTP_FROM" "$C_RESET"
             local g_body="${SK_WORKDIR}/graph_test_body.txt"
             local g_err="${SK_WORKDIR}/graph_test.err"
-            {
-                printf 'Sk-Checker (Linux) Microsoft Graph API Doğrulama Testi\n\n'
-                printf 'Ana Makine : %s\n' "$(hostname 2>/dev/null || echo unknown)"
-                printf 'IP         : %s\n' "$(get_linux_host_ip)"
-                printf 'OS         : %s\n' "$(get_linux_os_label)"
-                printf 'Tarih      : %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
-                printf 'Durum      : OAuth2 kimlik doğrulaması ve e-posta gönderimi başarıyla tamamlandı.\n'
-            } > "$g_body"
+            local g_subj=""
+            if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                g_subj="[Sk-Checker] Microsoft Graph Verification Test ($(hostname 2>/dev/null || echo Linux))"
+                {
+                    printf 'Sk-Checker (Linux) Microsoft Graph API Verification Test\n\n'
+                    printf 'Hostname : %s\n' "$(hostname 2>/dev/null || echo unknown)"
+                    printf 'IP       : %s\n' "$(get_linux_host_ip)"
+                    printf 'OS       : %s\n' "$(get_linux_os_label)"
+                    printf 'Date     : %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
+                    printf 'Status   : OAuth2 authentication and email delivery succeeded.\n'
+                } > "$g_body"
+            else
+                g_subj="[Sk-Checker] Microsoft Graph Doğrulama Testi ($(hostname 2>/dev/null || echo Linux))"
+                {
+                    printf 'Sk-Checker (Linux) Microsoft Graph API Doğrulama Testi\n\n'
+                    printf 'Ana Makine : %s\n' "$(hostname 2>/dev/null || echo unknown)"
+                    printf 'IP         : %s\n' "$(get_linux_host_ip)"
+                    printf 'OS         : %s\n' "$(get_linux_os_label)"
+                    printf 'Tarih      : %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
+                    printf 'Durum      : OAuth2 kimlik doğrulaması ve e-posta gönderimi başarıyla tamamlandı.\n'
+                } > "$g_body"
+            fi
 
-            if send_graph_email "[Sk-Checker] Microsoft Graph Doğrulama Testi ($(hostname 2>/dev/null || echo Linux))" "$g_body" "" "$g_err"; then
+            if send_graph_email "$g_subj" "$g_body" "" "$g_err"; then
                 SMTP_ENABLED=1
                 save_smtp_config || true
                 printf '  %b[OK] Microsoft Graph doğrulaması başarılı! Test e-postası gönderildi ve ayarlar kaydedildi.%b\n\n' "$C_GREEN" "$C_RESET"
@@ -700,16 +704,30 @@ prompt_and_verify_smtp() {
         printf '\n  %b[*] SMTP bağlantısı ve kimlik bilgileri doğrulanıyor (%s:%s)...%b\n' "$C_CYAN" "$SMTP_HOST" "$SMTP_PORT" "$C_RESET"
         local test_body="${SK_WORKDIR}/smtp_test_body.txt"
         local test_err="${SK_WORKDIR}/smtp_test.err"
-        {
-            printf 'Sk-Checker (Linux) SMTP Doğrulama Testi\n\n'
-            printf 'Ana Makine : %s\n' "$(hostname 2>/dev/null || echo unknown)"
-            printf 'IP         : %s\n' "$(get_linux_host_ip)"
-            printf 'OS         : %s\n' "$(get_linux_os_label)"
-            printf 'Tarih      : %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
-            printf 'Durum      : SMTP bağlantısı ve kimlik doğrulaması başarıyla tamamlandı.\n'
-        } > "$test_body"
+        local s_subj=""
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            s_subj="[Sk-Checker] SMTP Verification Test ($(hostname 2>/dev/null || echo Linux))"
+            {
+                printf 'Sk-Checker (Linux) SMTP Verification Test\n\n'
+                printf 'Hostname : %s\n' "$(hostname 2>/dev/null || echo unknown)"
+                printf 'IP       : %s\n' "$(get_linux_host_ip)"
+                printf 'OS       : %s\n' "$(get_linux_os_label)"
+                printf 'Date     : %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
+                printf 'Status   : SMTP connection and authentication succeeded.\n'
+            } > "$test_body"
+        else
+            s_subj="[Sk-Checker] SMTP Doğrulama Testi ($(hostname 2>/dev/null || echo Linux))"
+            {
+                printf 'Sk-Checker (Linux) SMTP Doğrulama Testi\n\n'
+                printf 'Ana Makine : %s\n' "$(hostname 2>/dev/null || echo unknown)"
+                printf 'IP         : %s\n' "$(get_linux_host_ip)"
+                printf 'OS         : %s\n' "$(get_linux_os_label)"
+                printf 'Tarih      : %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
+                printf 'Durum      : SMTP bağlantısı ve kimlik doğrulaması başarıyla tamamlandı.\n'
+            } > "$test_body"
+        fi
 
-        if send_smtp_email "[Sk-Checker] SMTP Doğrulama Testi ($(hostname 2>/dev/null || echo Linux))" "$test_body" "" "$test_err"; then
+        if send_smtp_email "$s_subj" "$test_body" "" "$test_err"; then
             SMTP_ENABLED=1
             save_smtp_config || true
             printf '  %b[OK] SMTP doğrulaması başarılı! Test e-postası gönderildi ve ayarlar kaydedildi.%b\n\n' "$C_GREEN" "$C_RESET"
@@ -853,20 +871,36 @@ run_linux_recipients_menu() {
         IFS="$old_ifs"
 
         printf '\n%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-        printf '%b                    E-POSTA ALICI LİSTESİ YÖNETİMİ                      %b\n' "$C_WHITE" "$C_RESET"
-        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-        printf '  %bKayıtlı Alıcılar (%d):%b\n' "$C_GRAY" "${#cur_list[@]}" "$C_RESET"
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            printf '%b                   EMAIL RECIPIENT LIST MANAGEMENT                      %b\n' "$C_WHITE" "$C_RESET"
+            printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+            printf '  %bSaved Recipients (%d):%b\n' "$C_GRAY" "${#cur_list[@]}" "$C_RESET"
+        else
+            printf '%b                    E-POSTA ALICI LİSTESİ YÖNETİMİ                      %b\n' "$C_WHITE" "$C_RESET"
+            printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+            printf '  %bKayıtlı Alıcılar (%d):%b\n' "$C_GRAY" "${#cur_list[@]}" "$C_RESET"
+        fi
         local i
         for (( i = 0; i < ${#cur_list[@]}; i++ )); do
             printf '    %b%d.%b %s\n' "$C_GREEN" "$(( i + 1 ))" "$C_RESET" "${cur_list[$i]}"
         done
         printf '%b%s%b\n' "$C_DARKGRAY" "  --------------------------------------------------------------------" "$C_RESET"
-        printf '  %b[1] Alıcı Ekle (tekli veya virgülle çoklu)%b\n' "$C_WHITE" "$C_RESET"
-        printf '  %b[2] Alıcı Çıkar (numara veya e-posta adresiyle)%b\n' "$C_YELLOW" "$C_RESET"
-        printf '  %b[0] E-Posta Menüsüne Dön%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            printf '  %b[1] Add Recipient (single or comma-separated)%b\n' "$C_WHITE" "$C_RESET"
+            printf '  %b[2] Remove Recipient (by number or email address)%b\n' "$C_YELLOW" "$C_RESET"
+            printf '  %b[0] Back to Email Menu%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        else
+            printf '  %b[1] Alıcı Ekle (tekli veya virgülle çoklu)%b\n' "$C_WHITE" "$C_RESET"
+            printf '  %b[2] Alıcı Çıkar (numara veya e-posta adresiyle)%b\n' "$C_YELLOW" "$C_RESET"
+            printf '  %b[0] E-Posta Menüsüne Dön%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        fi
 
         local rc_ch=""
-        printf '  %bSeçiminiz (0-2): %b' "$C_YELLOW" "$C_RESET"
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            printf '  %bYour choice (0-2): %b' "$C_YELLOW" "$C_RESET"
+        else
+            printf '  %bSeçiminiz (0-2): %b' "$C_YELLOW" "$C_RESET"
+        fi
         IFS= read -r rc_ch || return 0
         rc_ch="$(trim_str "$rc_ch")"
         case "$rc_ch" in
@@ -900,30 +934,62 @@ run_linux_smtp_menu() {
     while true; do
         load_smtp_config || true
         printf '\n%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-        printf '%b              E-POSTA AYARLARI MENÜSÜ (SMTP / MS GRAPH)                 %b\n' "$C_WHITE" "$C_RESET"
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            printf '%b               EMAIL SETTINGS MENU (SMTP / MS GRAPH)                    %b\n' "$C_WHITE" "$C_RESET"
+        else
+            printf '%b              E-POSTA AYARLARI MENÜSÜ (SMTP / MS GRAPH)                 %b\n' "$C_WHITE" "$C_RESET"
+        fi
         printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
         if is_mail_config_active; then
             if [[ "${MAIL_PROVIDER:-smtp}" == "graph" ]]; then
-                printf '  %bDurum     : %bAktif (Microsoft Graph API - Doğrulanmış)%b\n' "$C_GRAY" "$C_GREEN" "$C_RESET"
-                printf '  %bTenant    : %s  |  Client ID: %s%b\n' "$C_WHITE" "$GRAPH_TENANT_ID" "$GRAPH_CLIENT_ID" "$C_RESET"
-                printf '  %bGönderici : %s  |  Alıcı: %s%b\n' "$C_WHITE" "${SMTP_FROM:--}" "${SMTP_TO:--}" "$C_RESET"
+                if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                    printf '  %bStatus    : %bActive (Microsoft Graph API - Verified)%b\n' "$C_GRAY" "$C_GREEN" "$C_RESET"
+                    printf '  %bTenant    : %s  |  Client ID: %s%b\n' "$C_WHITE" "$GRAPH_TENANT_ID" "$GRAPH_CLIENT_ID" "$C_RESET"
+                    printf '  %bSender    : %s  |  To: %s%b\n' "$C_WHITE" "${SMTP_FROM:--}" "${SMTP_TO:--}" "$C_RESET"
+                else
+                    printf '  %bDurum     : %bAktif (Microsoft Graph API - Doğrulanmış)%b\n' "$C_GRAY" "$C_GREEN" "$C_RESET"
+                    printf '  %bTenant    : %s  |  Client ID: %s%b\n' "$C_WHITE" "$GRAPH_TENANT_ID" "$GRAPH_CLIENT_ID" "$C_RESET"
+                    printf '  %bGönderici : %s  |  Alıcı: %s%b\n' "$C_WHITE" "${SMTP_FROM:--}" "${SMTP_TO:--}" "$C_RESET"
+                fi
             else
-                printf '  %bDurum     : %bAktif (Klasik SMTP - Doğrulanmış)%b\n' "$C_GRAY" "$C_GREEN" "$C_RESET"
-                printf '  %bSunucu    : %s:%s (TLS/SSL: %s)%b\n' "$C_WHITE" "$SMTP_HOST" "${SMTP_PORT:-587}" "$( [[ "${SMTP_TLS:-1}" -eq 1 ]] && echo 'Açık' || echo 'Kapalı' )" "$C_RESET"
-                printf '  %bGönderici : %s  |  Alıcı: %s%b\n' "$C_WHITE" "${SMTP_FROM:--}" "${SMTP_TO:--}" "$C_RESET"
+                if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                    printf '  %bStatus    : %bActive (Classic SMTP - Verified)%b\n' "$C_GRAY" "$C_GREEN" "$C_RESET"
+                    printf '  %bServer    : %s:%s (TLS/SSL: %s)%b\n' "$C_WHITE" "$SMTP_HOST" "${SMTP_PORT:-587}" "$( [[ "${SMTP_TLS:-1}" -eq 1 ]] && echo 'On' || echo 'Off' )" "$C_RESET"
+                    printf '  %bSender    : %s  |  To: %s%b\n' "$C_WHITE" "${SMTP_FROM:--}" "${SMTP_TO:--}" "$C_RESET"
+                else
+                    printf '  %bDurum     : %bAktif (Klasik SMTP - Doğrulanmış)%b\n' "$C_GRAY" "$C_GREEN" "$C_RESET"
+                    printf '  %bSunucu    : %s:%s (TLS/SSL: %s)%b\n' "$C_WHITE" "$SMTP_HOST" "${SMTP_PORT:-587}" "$( [[ "${SMTP_TLS:-1}" -eq 1 ]] && echo 'Açık' || echo 'Kapalı' )" "$C_RESET"
+                    printf '  %bGönderici : %s  |  Alıcı: %s%b\n' "$C_WHITE" "${SMTP_FROM:--}" "${SMTP_TO:--}" "$C_RESET"
+                fi
             fi
         else
-            printf '  %bDurum     : %bKapalı (Raporlar yalnızca .log dosyasına yazılır)%b\n' "$C_GRAY" "$C_YELLOW" "$C_RESET"
+            if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                printf '  %bStatus    : %bDisabled (Reports are written only to .log files)%b\n' "$C_GRAY" "$C_YELLOW" "$C_RESET"
+            else
+                printf '  %bDurum     : %bKapalı (Raporlar yalnızca .log dosyasına yazılır)%b\n' "$C_GRAY" "$C_YELLOW" "$C_RESET"
+            fi
         fi
         printf '%b%s%b\n' "$C_DARKGRAY" "  --------------------------------------------------------------------" "$C_RESET"
-        printf '  %b[1] E-Posta Ayarı Gir / Değiştir (SMTP veya Microsoft Graph)%b\n' "$C_WHITE" "$C_RESET"
-        printf '  %b[2] Alıcı Ekle / Çıkar (Alıcı Listesini Yönet)%b\n' "$C_GREEN" "$C_RESET"
-        printf '  %b[3] Mevcut Ayarlarla Test E-Postası Gönder%b\n' "$C_CYAN" "$C_RESET"
-        printf '  %b[4] E-Posta Ayarlarını Kaldır / Devre Dışı Bırak%b\n' "$C_YELLOW" "$C_RESET"
-        printf '  %b[0] Zamanlanmış Görev Menüsüne Dön%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            printf '  %b[1] Configure / Update Email Settings (SMTP or Microsoft Graph)%b\n' "$C_WHITE" "$C_RESET"
+            printf '  %b[2] Add / Remove Recipients (Manage Recipient List)%b\n' "$C_GREEN" "$C_RESET"
+            printf '  %b[3] Send Test Email with Current Settings%b\n' "$C_CYAN" "$C_RESET"
+            printf '  %b[4] Remove / Disable Email Settings%b\n' "$C_YELLOW" "$C_RESET"
+            printf '  %b[0] Back to Scheduled Task Menu%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        else
+            printf '  %b[1] E-Posta Ayarı Gir / Değiştir (SMTP veya Microsoft Graph)%b\n' "$C_WHITE" "$C_RESET"
+            printf '  %b[2] Alıcı Ekle / Çıkar (Alıcı Listesini Yönet)%b\n' "$C_GREEN" "$C_RESET"
+            printf '  %b[3] Mevcut Ayarlarla Test E-Postası Gönder%b\n' "$C_CYAN" "$C_RESET"
+            printf '  %b[4] E-Posta Ayarlarını Kaldır / Devre Dışı Bırak%b\n' "$C_YELLOW" "$C_RESET"
+            printf '  %b[0] Zamanlanmış Görev Menüsüne Dön%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        fi
 
         local sc=""
-        printf '  %bSeçiminiz (0-4): %b' "$C_YELLOW" "$C_RESET"
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            printf '  %bYour choice (0-4): %b' "$C_YELLOW" "$C_RESET"
+        else
+            printf '  %bSeçiminiz (0-4): %b' "$C_YELLOW" "$C_RESET"
+        fi
         IFS= read -r sc || return 0
         sc="$(trim_str "$sc")"
         case "$sc" in
@@ -946,15 +1012,29 @@ run_linux_smtp_menu() {
                     fi
                     local tb="${SK_WORKDIR}/smtp_manual_test.txt"
                     local te="${SK_WORKDIR}/smtp_manual_test.err"
-                    {
-                        printf 'Sk-Checker (Linux) Manuel E-Posta Testi\n\n'
-                        printf 'Ana Makine : %s\n' "$(hostname 2>/dev/null || echo unknown)"
-                        printf 'IP         : %s\n' "$(get_linux_host_ip)"
-                        printf 'OS         : %s\n' "$(get_linux_os_label)"
-                        printf 'Tarih      : %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
-                        printf 'Durum      : Mevcut e-posta yapılandırması sorunsuz çalışıyor.\n'
-                    } > "$tb"
-                    if send_smtp_email "[Sk-Checker] Manuel E-Posta Testi ($(hostname 2>/dev/null || echo Linux))" "$tb" "" "$te"; then
+                    local m_subj=""
+                    if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                        m_subj="[Sk-Checker] Manual Email Test ($(hostname 2>/dev/null || echo Linux))"
+                        {
+                            printf 'Sk-Checker (Linux) Manual Email Test\n\n'
+                            printf 'Hostname : %s\n' "$(hostname 2>/dev/null || echo unknown)"
+                            printf 'IP       : %s\n' "$(get_linux_host_ip)"
+                            printf 'OS       : %s\n' "$(get_linux_os_label)"
+                            printf 'Date     : %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
+                            printf 'Status   : Current email configuration is working properly.\n'
+                        } > "$tb"
+                    else
+                        m_subj="[Sk-Checker] Manuel E-Posta Testi ($(hostname 2>/dev/null || echo Linux))"
+                        {
+                            printf 'Sk-Checker (Linux) Manuel E-Posta Testi\n\n'
+                            printf 'Ana Makine : %s\n' "$(hostname 2>/dev/null || echo unknown)"
+                            printf 'IP         : %s\n' "$(get_linux_host_ip)"
+                            printf 'OS         : %s\n' "$(get_linux_os_label)"
+                            printf 'Tarih      : %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
+                            printf 'Durum      : Mevcut e-posta yapılandırması sorunsuz çalışıyor.\n'
+                        } > "$tb"
+                    fi
+                    if send_smtp_email "$m_subj" "$tb" "" "$te"; then
                         printf '  %b[OK] Test e-postası başarıyla gönderildi: %s%b\n' "$C_GREEN" "$SMTP_TO" "$C_RESET"
                     else
                         local em
@@ -1131,45 +1211,82 @@ run_linux_schedule_wizard() {
         fi
 
         printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-        printf '%b            ZAMANLANMIŞ GÖREV KURULUMU (LINUX CRONTAB)                  %b\n' "$C_WHITE" "$C_RESET"
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            printf '%b              SCHEDULED TASK SETUP (LINUX CRONTAB)                      %b\n' "$C_WHITE" "$C_RESET"
+        else
+            printf '%b            ZAMANLANMIŞ GÖREV KURULUMU (LINUX CRONTAB)                  %b\n' "$C_WHITE" "$C_RESET"
+        fi
         printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
         if [[ "$has_active_job" -eq 1 ]]; then
-            printf '  %bMevcut Görev: %bAktif -> %s%b\n' "$C_GRAY" "$C_GREEN" "$SK_ACTIVE_CRON_SUMMARY" "$C_RESET"
+            if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                printf '  %bActive Task : %bActive -> %s%b\n' "$C_GRAY" "$C_GREEN" "$SK_ACTIVE_CRON_SUMMARY" "$C_RESET"
+            else
+                printf '  %bMevcut Görev: %bAktif -> %s%b\n' "$C_GRAY" "$C_GREEN" "$SK_ACTIVE_CRON_SUMMARY" "$C_RESET"
+            fi
         else
-            printf '  %bMevcut Görev: %bKurulu zamanlanmış görev yok%b\n' "$C_GRAY" "$C_DARKGRAY" "$C_RESET"
+            if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                printf '  %bActive Task : %bNo scheduled task installed%b\n' "$C_GRAY" "$C_DARKGRAY" "$C_RESET"
+            else
+                printf '  %bMevcut Görev: %bKurulu zamanlanmış görev yok%b\n' "$C_GRAY" "$C_DARKGRAY" "$C_RESET"
+            fi
         fi
         if is_mail_config_active; then
             if [[ "${MAIL_PROVIDER:-smtp}" == "graph" ]]; then
-                printf '  %bMevcut Mail : %bAktif (Microsoft Graph) -> %s (%s)%b\n\n' "$C_GRAY" "$C_GREEN" "$SMTP_TO" "$SMTP_FROM" "$C_RESET"
+                printf '  %bEmail       : %bActive (Microsoft Graph) -> %s (%s)%b\n\n' "$C_GRAY" "$C_GREEN" "$SMTP_TO" "$SMTP_FROM" "$C_RESET"
             else
-                printf '  %bMevcut Mail : %bAktif (SMTP) -> %s (%s:%s)%b\n\n' "$C_GRAY" "$C_GREEN" "$SMTP_TO" "$SMTP_HOST" "$SMTP_PORT" "$C_RESET"
+                printf '  %bEmail       : %bActive (SMTP) -> %s (%s:%s)%b\n\n' "$C_GRAY" "$C_GREEN" "$SMTP_TO" "$SMTP_HOST" "$SMTP_PORT" "$C_RESET"
             fi
         else
-            printf '  %bMevcut Mail : %bKapalı (yalnızca .log dosyası yazılır)%b\n\n' "$C_GRAY" "$C_YELLOW" "$C_RESET"
+            if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                printf '  %bEmail       : %bDisabled (logs only)%b\n\n' "$C_GRAY" "$C_YELLOW" "$C_RESET"
+            else
+                printf '  %bMevcut Mail : %bKapalı (yalnızca .log dosyası yazılır)%b\n\n' "$C_GRAY" "$C_YELLOW" "$C_RESET"
+            fi
         fi
 
         if [[ "$has_active_job" -eq 1 ]]; then
-            printf '  %bİŞLEM SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
-            printf '  %b[1] Mevcut Zamanlanmış Görevi Değiştir / Güncelle%b\n' "$C_GREEN" "$C_RESET"
-            printf '  %b[2] E-Posta / SMTP Ayarlarını Yönet (SMTP & Microsoft Graph)%b\n' "$C_CYAN" "$C_RESET"
-            printf '  %b[3] Mevcut Zamanlanmış Görevi Kaldır%b\n' "$C_YELLOW" "$C_RESET"
-            printf '  %b[0] İptal / Çıkış%b\n\n' "$C_DARKGRAY" "$C_RESET"
-
-            printf '  %bSeçiminiz (0-3): %b' "$C_YELLOW" "$C_RESET"
+            if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                printf '  %bSELECT ACTION:%b\n' "$C_YELLOW" "$C_RESET"
+                printf '  %b[1] Modify / Update Existing Scheduled Task%b\n' "$C_GREEN" "$C_RESET"
+                printf '  %b[2] Manage Email / SMTP Settings (SMTP & Microsoft Graph)%b\n' "$C_CYAN" "$C_RESET"
+                printf '  %b[3] Remove Existing Scheduled Task%b\n' "$C_YELLOW" "$C_RESET"
+                printf '  %b[0] Cancel / Exit%b\n\n' "$C_DARKGRAY" "$C_RESET"
+                printf '  %bYour choice (0-3): %b' "$C_YELLOW" "$C_RESET"
+            else
+                printf '  %bİŞLEM SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
+                printf '  %b[1] Mevcut Zamanlanmış Görevi Değiştir / Güncelle%b\n' "$C_GREEN" "$C_RESET"
+                printf '  %b[2] E-Posta / SMTP Ayarlarını Yönet (SMTP & Microsoft Graph)%b\n' "$C_CYAN" "$C_RESET"
+                printf '  %b[3] Mevcut Zamanlanmış Görevi Kaldır%b\n' "$C_YELLOW" "$C_RESET"
+                printf '  %b[0] İptal / Çıkış%b\n\n' "$C_DARKGRAY" "$C_RESET"
+                printf '  %bSeçiminiz (0-3): %b' "$C_YELLOW" "$C_RESET"
+            fi
             IFS= read -r ch || return 0
             ch="$(trim_str "$ch")"
             case "$ch" in
                 1)
                     is_modify=1
-                    printf '\n  %bYENİ ÇALIŞMA SIKLIĞINI SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
-                    printf '  %b[1] Günlük Görev             (Her gün belirlenen saatte)%b\n' "$C_WHITE" "$C_RESET"
-                    printf '  %b[2] Haftalık Görev           (Haftanın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
-                    printf '  %b[3] Aylık Görev              (Ayın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
-                    printf '  %b[4] 10 Dakikada Bir (Test)   (Her 10 dakikada bir otomatik çalışır)%b\n' "$C_GREEN" "$C_RESET"
-                    printf '  %b[0] Geri Dön%b\n\n' "$C_DARKGRAY" "$C_RESET"
+                    if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                        printf '\n  %bSELECT NEW SCHEDULE FREQUENCY:%b\n' "$C_YELLOW" "$C_RESET"
+                        printf '  %b[1] Daily Task               (Every day at specified time)%b\n' "$C_WHITE" "$C_RESET"
+                        printf '  %b[2] Weekly Task              (On selected weekday and time)%b\n' "$C_WHITE" "$C_RESET"
+                        printf '  %b[3] Monthly Task             (On selected day of month and time)%b\n' "$C_WHITE" "$C_RESET"
+                        printf '  %b[4] Every 10 Minutes (Test)  (Runs automatically every 10 minutes)%b\n' "$C_GREEN" "$C_RESET"
+                        printf '  %b[0] Go Back%b\n\n' "$C_DARKGRAY" "$C_RESET"
+                    else
+                        printf '\n  %bYENİ ÇALIŞMA SIKLIĞINI SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
+                        printf '  %b[1] Günlük Görev             (Her gün belirlenen saatte)%b\n' "$C_WHITE" "$C_RESET"
+                        printf '  %b[2] Haftalık Görev           (Haftanın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
+                        printf '  %b[3] Aylık Görev              (Ayın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
+                        printf '  %b[4] 10 Dakikada Bir (Test)   (Her 10 dakikada bir otomatik çalışır)%b\n' "$C_GREEN" "$C_RESET"
+                        printf '  %b[0] Geri Dön%b\n\n' "$C_DARKGRAY" "$C_RESET"
+                    fi
                     local mch=""
                     while true; do
-                        printf '  %bYeni sıklık seçiminiz (0-4): %b' "$C_YELLOW" "$C_RESET"
+                        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                            printf '  %bNew frequency choice (0-4): %b' "$C_YELLOW" "$C_RESET"
+                        else
+                            printf '  %bYeni sıklık seçiminiz (0-4): %b' "$C_YELLOW" "$C_RESET"
+                        fi
                         IFS= read -r mch || return 0
                         mch="$(trim_str "$mch")"
                         case "$mch" in
@@ -1178,7 +1295,7 @@ run_linux_schedule_wizard() {
                             3) freq="monthly";  freq_label="Aylık";                      break ;;
                             4) freq="every10m"; freq_label="Her 10 Dakikada Bir (Test)"; break ;;
                             0) freq=""; break ;;
-                            *) printf '  %bLütfen 0 ile 4 arasında bir değer girin.%b\n' "$C_RED" "$C_RESET" ;;
+                            *) printf '  %bLütfen 0 ile 4 arasında bir değer girin / Please enter 0-4.%b\n' "$C_RED" "$C_RESET" ;;
                         esac
                     done
                     [[ -n "$freq" ]] && break
@@ -1187,19 +1304,29 @@ run_linux_schedule_wizard() {
                     ;;
                 2) run_linux_smtp_menu; continue ;;
                 3) remove_linux_cron_job; continue ;;
-                0) printf '\n  %b[BİLGİ] Görev kurulumundan çıkıldı.%b\n\n' "$C_YELLOW" "$C_RESET"; return 0 ;;
-                *) printf '  %bLütfen 0 ile 3 arasında bir değer girin.%b\n\n' "$C_RED" "$C_RESET" ;;
+                0) printf '\n  %b[INFO] Exited task setup.%b\n\n' "$C_YELLOW" "$C_RESET"; return 0 ;;
+                *) printf '  %bLütfen 0-3 arasında bir değer girin / Please enter 0-3.%b\n\n' "$C_RED" "$C_RESET" ;;
             esac
         else
-            printf '  %bİŞLEM SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
-            printf '  %b[1] Günlük Görev Kur         (Her gün belirlenen saatte)%b\n' "$C_WHITE" "$C_RESET"
-            printf '  %b[2] Haftalık Görev Kur       (Haftanın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
-            printf '  %b[3] Aylık Görev Kur          (Ayın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
-            printf '  %b[4] 10 Dakikada Bir (Test)   (Her 10 dakikada bir otomatik çalışır)%b\n' "$C_GREEN" "$C_RESET"
-            printf '  %b[5] E-Posta / SMTP Ayarlarını Yönet (SMTP & Microsoft Graph)%b\n' "$C_CYAN" "$C_RESET"
-            printf '  %b[0] İptal / Çıkış%b\n\n' "$C_DARKGRAY" "$C_RESET"
-
-            printf '  %bSeçiminiz (0-5): %b' "$C_YELLOW" "$C_RESET"
+            if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                printf '  %bSELECT ACTION:%b\n' "$C_YELLOW" "$C_RESET"
+                printf '  %b[1] Setup Daily Task         (Every day at specified time)%b\n' "$C_WHITE" "$C_RESET"
+                printf '  %b[2] Setup Weekly Task        (On selected weekday and time)%b\n' "$C_WHITE" "$C_RESET"
+                printf '  %b[3] Setup Monthly Task       (On selected day of month and time)%b\n' "$C_WHITE" "$C_RESET"
+                printf '  %b[4] Every 10 Minutes (Test)  (Runs automatically every 10 minutes)%b\n' "$C_GREEN" "$C_RESET"
+                printf '  %b[5] Manage Email / SMTP Settings (SMTP & Microsoft Graph)%b\n' "$C_CYAN" "$C_RESET"
+                printf '  %b[0] Cancel / Exit%b\n\n' "$C_DARKGRAY" "$C_RESET"
+                printf '  %bYour choice (0-5): %b' "$C_YELLOW" "$C_RESET"
+            else
+                printf '  %bİŞLEM SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
+                printf '  %b[1] Günlük Görev Kur         (Her gün belirlenen saatte)%b\n' "$C_WHITE" "$C_RESET"
+                printf '  %b[2] Haftalık Görev Kur       (Haftanın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
+                printf '  %b[3] Aylık Görev Kur          (Ayın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
+                printf '  %b[4] 10 Dakikada Bir (Test)   (Her 10 dakikada bir otomatik çalışır)%b\n' "$C_GREEN" "$C_RESET"
+                printf '  %b[5] E-Posta / SMTP Ayarlarını Yönet (SMTP & Microsoft Graph)%b\n' "$C_CYAN" "$C_RESET"
+                printf '  %b[0] İptal / Çıkış%b\n\n' "$C_DARKGRAY" "$C_RESET"
+                printf '  %bSeçiminiz (0-5): %b' "$C_YELLOW" "$C_RESET"
+            fi
             IFS= read -r ch || return 0
             ch="$(trim_str "$ch")"
             case "$ch" in
@@ -1263,19 +1390,38 @@ run_linux_schedule_wizard() {
     # Görev çalışma modu seçimi (Tarama + Güncelleme önerilen, veya Sadece Tarama)
     local task_mode="scan_update"
     local task_mode_label="Tarama ve Otomatik Güncelleme (Önerilen)"
-    printf '  %bGÖREV ÇALIŞMA MODUNU SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
-    printf '  %b[1] Tarama ve Otomatik Güncelleme (Önerilen)  (CVE tarar, günceller, doğrular ve raporlar)%b\n' "$C_GREEN" "$C_RESET"
-    printf '  %b[2] Sadece Tarama ve Raporlama                (Güncelleme yapmaz, yalnızca tarar ve rapor/mail gönderir)%b\n\n' "$C_WHITE" "$C_RESET"
+    if [[ "${SK_LANG:-tr}" == "en" ]]; then
+        task_mode_label="Scan & Automatic Update (Recommended)"
+        printf '  %bSELECT TASK MODE:%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b[1] Scan & Automatic Update (Recommended)  (Scans CVEs, updates, verifies & reports)%b\n' "$C_GREEN" "$C_RESET"
+        printf '  %b[2] Scan & Report Only                     (No updates applied, scans & reports only)%b\n\n' "$C_WHITE" "$C_RESET"
+    else
+        printf '  %bGÖREV ÇALIŞMA MODUNU SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b[1] Tarama ve Otomatik Güncelleme (Önerilen)  (CVE tarar, günceller, doğrular ve raporlar)%b\n' "$C_GREEN" "$C_RESET"
+        printf '  %b[2] Sadece Tarama ve Raporlama                (Güncelleme yapmaz, yalnızca tarar ve rapor/mail gönderir)%b\n\n' "$C_WHITE" "$C_RESET"
+    fi
     while true; do
         local tm_ch=""
-        printf '  %bMod seçiminiz (1-2) [1]: %b' "$C_YELLOW" "$C_RESET"
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            printf '  %bMode choice (1-2) [1]: %b' "$C_YELLOW" "$C_RESET"
+        else
+            printf '  %bMod seçiminiz (1-2) [1]: %b' "$C_YELLOW" "$C_RESET"
+        fi
         IFS= read -r tm_ch || return 0
         tm_ch="$(trim_str "$tm_ch")"
         [[ -z "$tm_ch" ]] && tm_ch="1"
         case "$tm_ch" in
-            1) task_mode="scan_update"; task_mode_label="Tarama ve Otomatik Güncelleme (Önerilen)"; break ;;
-            2) task_mode="scan_only";   task_mode_label="Sadece Tarama ve Raporlama"; break ;;
-            *) printf '  %bLütfen 1 veya 2 girin.%b\n' "$C_RED" "$C_RESET" ;;
+            1)
+                task_mode="scan_update"
+                if [[ "${SK_LANG:-tr}" == "en" ]]; then task_mode_label="Scan & Automatic Update (Recommended)"; else task_mode_label="Tarama ve Otomatik Güncelleme (Önerilen)"; fi
+                break
+                ;;
+            2)
+                task_mode="scan_only"
+                if [[ "${SK_LANG:-tr}" == "en" ]]; then task_mode_label="Scan & Report Only"; else task_mode_label="Sadece Tarama ve Raporlama"; fi
+                break
+                ;;
+            *) printf '  %bLütfen 1 veya 2 girin / Please enter 1 or 2.%b\n' "$C_RED" "$C_RESET" ;;
         esac
     done
     printf '\n'
@@ -1410,42 +1556,81 @@ send_linux_report_email_if_enabled() {
     local body_file="${SK_WORKDIR}/mail_report_body.txt"
     local err_file="${SK_WORKDIR}/mail_report.err"
     local attach_to_send=""
+    local is_en_mail=0
+    [[ "${SK_LANG:-tr}" == "en" ]] && is_en_mail=1
     local rst_tag=""
-    [[ "$needs_manual_restart" -eq 1 ]] && rst_tag="[RESTART GEREKLİ] "
+    if [[ "$needs_manual_restart" -eq 1 ]]; then
+        if [[ "$is_en_mail" -eq 1 ]]; then rst_tag="[RESTART REQUIRED] "; else rst_tag="[RESTART GEREKLİ] "; fi
+    fi
 
     if (( total_updated == 0 )); then
         if (( total_failed == 0 && rem_cves == 0 && needs_manual_restart == 0 )); then
-            subject="[Sk-Checker Linux] ${host_name} - Sisteminiz Güncel (${ts_now})"
+            if [[ "$is_en_mail" -eq 1 ]]; then
+                subject="[Sk-Checker Linux] ${host_name} - System Up to Date (${ts_now})"
+            else
+                subject="[Sk-Checker Linux] ${host_name} - Sisteminiz Güncel (${ts_now})"
+            fi
         elif [[ "${OPT_SKIP_UPDATE_PROMPT:-0}" -eq 1 ]]; then
-            subject="[Sk-Checker Linux] ${rst_tag}${host_name} - Tarama Raporu (${rem_cves} CVE) | ${ts_now}"
+            if [[ "$is_en_mail" -eq 1 ]]; then
+                subject="[Sk-Checker Linux] ${rst_tag}${host_name} - Scan Report (${rem_cves} CVEs) | ${ts_now}"
+            else
+                subject="[Sk-Checker Linux] ${rst_tag}${host_name} - Tarama Raporu (${rem_cves} CVE) | ${ts_now}"
+            fi
         else
-            subject="[Sk-Checker Linux] ${rst_tag}${host_name} - Güncelleme Yapılmadı (${ts_now})"
+            if [[ "$is_en_mail" -eq 1 ]]; then
+                subject="[Sk-Checker Linux] ${rst_tag}${host_name} - No Updates Applied (${ts_now})"
+            else
+                subject="[Sk-Checker Linux] ${rst_tag}${host_name} - Güncelleme Yapılmadı (${ts_now})"
+            fi
         fi
     else
-        subject="[Sk-Checker Linux] ${rst_tag}${host_name} - Güncelleme Yapıldı (${pkg_ok} Paket, ${ctr_ok} Konteyner) | ${ts_now}"
+        if [[ "$is_en_mail" -eq 1 ]]; then
+            subject="[Sk-Checker Linux] ${rst_tag}${host_name} - Updates Applied (${pkg_ok} Packages, ${ctr_ok} Containers) | ${ts_now}"
+        else
+            subject="[Sk-Checker Linux] ${rst_tag}${host_name} - Güncelleme Yapıldı (${pkg_ok} Paket, ${ctr_ok} Konteyner) | ${ts_now}"
+        fi
     fi
 
     # E-posta gövdesi doğrudan .log dosyasının içeriğidir ([E-POSTA GÖNDERİMİ] satırı hariç, dosya eki eklenmez)
     {
         if [[ "$needs_manual_restart" -eq 1 ]]; then
-            printf '*** [UYARI] YENİDEN BAŞLATMA (RESTART) GEREKLİ - MANUEL YAPILMALIDIR ***\n'
-            printf 'Güvenlik gereği otomatik sistem yeniden başlatması yapılmamıştır.\n'
-            if (( ${#reboot_items[@]} > 0 )); then
-                local IFS=', '
-                printf 'Restart gerektiren güncellemeler : %s\n' "${reboot_items[*]}"
-                unset IFS
+            if [[ "$is_en_mail" -eq 1 ]]; then
+                printf '*** [WARNING] SYSTEM RESTART REQUIRED - MANUAL ACTION NEEDED ***\n'
+                printf 'For safety, automatic system reboot was not performed.\n'
+                if (( ${#reboot_items[@]} > 0 )); then
+                    local IFS=', '
+                    printf 'Updates requiring restart    : %s\n' "${reboot_items[*]}"
+                    unset IFS
+                fi
+                if [[ "${SYS_REBOOT_PENDING:-0}" -eq 1 ]]; then
+                    printf 'System status                : Pending reboot due to kernel/library update.\n'
+                fi
+                if (( ${#manual_ssh_svcs[@]} > 0 )); then
+                    local IFS=', '
+                    printf 'SSH service requiring restart: %s\n' "${manual_ssh_svcs[*]}"
+                    unset IFS
+                fi
+                printf 'Please restart the system manually during an appropriate maintenance window.\n\n'
+            else
+                printf '*** [UYARI] YENİDEN BAŞLATMA (RESTART) GEREKLİ - MANUEL YAPILMALIDIR ***\n'
+                printf 'Güvenlik gereği otomatik sistem yeniden başlatması yapılmamıştır.\n'
+                if (( ${#reboot_items[@]} > 0 )); then
+                    local IFS=', '
+                    printf 'Restart gerektiren güncellemeler : %s\n' "${reboot_items[*]}"
+                    unset IFS
+                fi
+                if [[ "${SYS_REBOOT_PENDING:-0}" -eq 1 ]]; then
+                    printf 'Sistem durumu                    : Linux çekirdek/kütüphane güncellemesi nedeniyle reboot bekliyor.\n'
+                fi
+                if (( ${#manual_ssh_svcs[@]} > 0 )); then
+                    local IFS=', '
+                    printf 'Manuel restart gereken SSH servisi: %s\n' "${manual_ssh_svcs[*]}"
+                    unset IFS
+                fi
+                printf 'Lütfen uygun bakım penceresinde yeniden başlatmayı manuel olarak gerçekleştirin.\n\n'
             fi
-            if [[ "${SYS_REBOOT_PENDING:-0}" -eq 1 ]]; then
-                printf 'Sistem durumu                    : Linux çekirdek/kütüphane güncellemesi nedeniyle reboot bekliyor.\n'
-            fi
-            if (( ${#manual_ssh_svcs[@]} > 0 )); then
-                local IFS=', '
-                printf 'Manuel restart gereken SSH servisi: %s\n' "${manual_ssh_svcs[*]}"
-                unset IFS
-            fi
-            printf 'Lütfen uygun bakım penceresinde yeniden başlatmayı manuel olarak gerçekleştirin.\n\n'
         fi
-        awk '!/^[[:space:]]*\[E-POSTA GÖNDERİMİ\]/' "$log_path" 2>/dev/null
+        awk '!/^[[:space:]]*\[(E-POSTA GÖNDERİMİ|EMAIL DELIVERY)\]/' "$log_path" 2>/dev/null
     } > "$body_file"
 
     if send_smtp_email "$subject" "$body_file" "$attach_to_send" "$err_file"; then

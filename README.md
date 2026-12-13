@@ -1,3 +1,5 @@
+**Dil / Language:** **Türkçe** | [English](README.en.md)
+
 # Sk Checker v2.2 (Linux & Windows)
 
 **Sk Checker**, hem **Linux** hem de **Windows** sistemler için güvenlik açığı (CVE), işletim sistemi ve 3. parti servis güncellemesi, konteyner/Kubernetes denetimi, otomatik zamanlanmış görev ve SMTP / Microsoft Graph API e-posta raporlaması sunan **tek depolu (monorepo), çapraz platform** bir CLI aracıdır.
@@ -52,12 +54,19 @@ skchecker/
 │   └── ConsoleUI.psm1              # Windows yeşil banner, etkileşimli menü ve logs/ raporu
 ├── .gitattributes                  # .sh ve start.cmd için LF, .ps1/.psm1 için CRLF koruması
 ├── .gitignore                      # cache/, downloads/, config/ ve *.log hariç tutar
-└── README.md
+├── README.md                       # Türkçe dokümantasyon
+└── README.en.md                    # İngilizce dokümantasyon (English documentation)
 ```
 
 ---
 
 ## Ortak Özellikler (Linux & Windows)
+
+### 0. Çoklu Dil Desteği (Türkçe & English)
+- İlk açılışta dil seçimi (`[1] Türkçe`, `[2] English`) sorulur ve tercih **`config/lang.conf`** dosyasına kaydedilir.
+- Sonraki açılışlarda aktif dil doğrudan gösterilir ve başlangıç menüsündeki **`[3] Dil Değiştir / Change Language`** seçeneğiyle istenildiği zaman değiştirilebilir.
+- Seçilen dil tüm etkileşimli menülere, `.log` raporlarına ve zamanlanmış görev e-posta bildirimlerine (konu, restart uyarısı ve rapor gövdesi) otomatik uygulanır.
+- Komut satırından oturum bazlı geçersiz kılınabilir: Linux'ta `--lang en` / `--lang tr`, Windows'ta `-Language en` / `-Language tr`.
 
 ### 1. Akıllı E-Posta Raporlama (Klasik SMTP & Microsoft Graph API)
 - **Çift Sağlayıcı Desteği**:

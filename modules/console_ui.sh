@@ -3,6 +3,65 @@
 # Sk Checker (Linux) - Konsol Arayüzü ve Etkileşimli Menü (modules/console_ui.sh)
 # ==============================================================================
 
+is_en() {
+    [[ "${SK_LANG:-tr}" == "en" ]]
+}
+
+lang_config_path() {
+    printf '%s/config/lang.conf' "${SK_ROOT_DIR:-.}"
+}
+
+load_linux_lang_config() {
+    local cfg
+    cfg="$(lang_config_path)"
+    if [[ -r "$cfg" ]]; then
+        local val=""
+        val="$(head -n 1 "$cfg" 2>/dev/null | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]' || true)"
+        if [[ "$val" == "en" || "$val" == "tr" ]]; then
+            SK_LANG="$val"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+save_linux_lang_config() {
+    local cfg
+    cfg="$(lang_config_path)"
+    mkdir -p "$(dirname "$cfg")" 2>/dev/null || true
+    printf '%s\n' "${SK_LANG:-tr}" > "$cfg" 2>/dev/null || true
+}
+
+select_linux_language() {
+    local line="========================================================================"
+    local cur_lbl="Türkçe (TR)"
+    is_en && cur_lbl="English (EN)"
+    printf '\n%b%s%b\n' "$C_GREEN" "$line" "$C_RESET"
+    printf '%b                     SK-CHECKER  |  DİL / LANGUAGE                      %b\n' "$C_WHITE" "$C_RESET"
+    printf '%b%s%b\n' "$C_GREEN" "$line" "$C_RESET"
+    printf '  %bMevcut Dil / Current Language : %b%s%b\n' "$C_GRAY" "$C_CYAN" "$cur_lbl" "$C_RESET"
+    printf '  %b[1] Türkçe%b\n' "$C_WHITE" "$C_RESET"
+    printf '  %b[2] English%b\n' "$C_CYAN" "$C_RESET"
+    printf '%b%s%b\n' "$C_GREEN" "$line" "$C_RESET"
+
+    local def_num="1"
+    is_en && def_num="2"
+    local lch=""
+    while true; do
+        printf '  %bSeçiminiz / Choice (1-2) [%s]: %b' "$C_YELLOW" "$def_num" "$C_RESET"
+        if ! IFS= read -r lch; then
+            return 0
+        fi
+        lch="$(trim_str "$lch")"
+        [[ -z "$lch" ]] && lch="$def_num"
+        case "$lch" in
+            1|tr|TR) SK_LANG="tr"; save_linux_lang_config; return 0 ;;
+            2|en|EN) SK_LANG="en"; save_linux_lang_config; return 0 ;;
+            *) printf '  %bLütfen 1 veya 2 girin / Please enter 1 or 2.%b\n' "$C_RED" "$C_RESET" ;;
+        esac
+    done
+}
+
 show_banner() {
     local version="${1:-2.2}"
     local line="========================================================================"
@@ -14,27 +73,43 @@ show_banner() {
     printf '%b%s%b\n' "$C_GREEN" '  \___ \| '\'' /   _____  | |   | |_| |  _|| |   | '\'' /|  _| | |_) |' "$C_RESET"
     printf '%b%s%b\n' "$C_GREEN" '   ___) | . \  |_____| | |___|  _  | |__| |___| . \| |___|  _ < ' "$C_RESET"
     printf '%b%s%b\n' "$C_GREEN" '  |____/|_|\_\          \____|_| |_|_____\____|_|\_\_____|_| \_\' "$C_RESET"
-    printf '%b  Linux Güvenlik, Distro Repo CVE ve Servis Denetim Aracı  |  v%s%b\n' "$C_WHITE" "$version" "$C_RESET"
-    printf '%b%s%b\n\n' "$C_GREEN" "$line" "$C_RESET"
-
-    printf '  %bBU ARAÇ NE İŞE YARAR?%b\n' "$C_YELLOW" "$C_RESET"
-    printf '  %b- Linux dağıtımını, çekirdek (kernel) sürümünü ve paket yöneticisini%b\n' "$C_GRAY" "$C_RESET"
-    printf '  %b  (apt/dnf/yum/zypper/pacman/apk/xbps/portage/rpm-ostree) tespit eder.%b\n' "$C_GRAY" "$C_RESET"
-    printf '  %b- Yalnızca gerçek CVE kodu (CVE-YYYY-NNNNN) tespit edilen paket ve servisleri%b\n' "$C_GRAY" "$C_RESET"
-    printf '  %b  distro reposundan hedefli günceller (genel sistem güncellemesi yapmaz).%b\n' "$C_GRAY" "$C_RESET"
-    printf '  %b- Repodan çekilemeyen öğeleri (yerel paketler, kilitli/kept-back paketler,%b\n' "$C_GRAY" "$C_RESET"
-    printf '  %b  AUR/Snap/Flatpak, repo dışı servisler ve yamasız CVE'\''ler) ayrı listeler.%b\n' "$C_GRAY" "$C_RESET"
-    printf '  %b- Sistemdeki servisleri tarayarak maruziyet ve NIST NVD v2.0 analizi yapar.%b\n\n' "$C_GRAY" "$C_RESET"
+    if is_en; then
+        printf '%b  Linux Security, Distro Repo CVE & Service Audit Tool  |  v%s%b\n' "$C_WHITE" "$version" "$C_RESET"
+        printf '%b%s%b\n\n' "$C_GREEN" "$line" "$C_RESET"
+        printf '  %bWHAT DOES THIS TOOL DO?%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b- Detects Linux distro, kernel version, and package manager%b\n' "$C_GRAY" "$C_RESET"
+        printf '  %b  (apt/dnf/yum/zypper/pacman/apk/xbps/portage/rpm-ostree).%b\n' "$C_GRAY" "$C_RESET"
+        printf '  %b- Updates only packages and services with confirmed CVE IDs%b\n' "$C_GRAY" "$C_RESET"
+        printf '  %b  from distro repos (never performs full blind upgrades).%b\n' "$C_GRAY" "$C_RESET"
+        printf '  %b- Separately lists non-repo items (local/held/Snap/Flatpak/AUR).%b\n' "$C_GRAY" "$C_RESET"
+        printf '  %b- Audits services (NVD API v2.0) and containers/Kubernetes (OSV.dev).%b\n\n' "$C_GRAY" "$C_RESET"
+    else
+        printf '%b  Linux Güvenlik, Distro Repo CVE ve Servis Denetim Aracı  |  v%s%b\n' "$C_WHITE" "$version" "$C_RESET"
+        printf '%b%s%b\n\n' "$C_GREEN" "$line" "$C_RESET"
+        printf '  %bBU ARAÇ NE İŞE YARAR?%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b- Linux dağıtımını, çekirdek (kernel) sürümünü ve paket yöneticisini%b\n' "$C_GRAY" "$C_RESET"
+        printf '  %b  (apt/dnf/yum/zypper/pacman/apk/xbps/portage/rpm-ostree) tespit eder.%b\n' "$C_GRAY" "$C_RESET"
+        printf '  %b- Yalnızca gerçek CVE kodu (CVE-YYYY-NNNNN) tespit edilen paket ve servisleri%b\n' "$C_GRAY" "$C_RESET"
+        printf '  %b  distro reposundan hedefli günceller (genel sistem güncellemesi yapmaz).%b\n' "$C_GRAY" "$C_RESET"
+        printf '  %b- Repodan çekilemeyen öğeleri (yerel paketler, kilitli/kept-back paketler,%b\n' "$C_GRAY" "$C_RESET"
+        printf '  %b  AUR/Snap/Flatpak, repo dışı servisler ve yamasız CVE'\''ler) ayrı listeler.%b\n' "$C_GRAY" "$C_RESET"
+        printf '  %b- Sistemdeki servisleri tarayarak maruziyet ve NIST NVD v2.0 analizi yapar.%b\n\n' "$C_GRAY" "$C_RESET"
+    fi
     printf '%b%s%b\n\n' "$C_GREEN" "$line" "$C_RESET"
 }
 
 confirm_yes_no() {
     local prompt="$1"
-    local cancel_msg="${2:-İşlem kullanıcı tarafından iptal edildi.}"
+    local cancel_msg="${2:-}"
+    if [[ -z "$cancel_msg" ]]; then
+        if is_en; then cancel_msg="Operation cancelled by user."; else cancel_msg="İşlem kullanıcı tarafından iptal edildi."; fi
+    fi
+    local yn_hint="(E/H)"
+    is_en && yn_hint="(Y/N)"
     local answer trimmed upper
 
     while true; do
-        printf '  %b%s (E/H): %b' "$C_YELLOW" "$prompt" "$C_RESET"
+        printf '  %b%s %s: %b' "$C_YELLOW" "$prompt" "$yn_hint" "$C_RESET"
         if ! IFS= read -r answer; then
             return 1
         fi
@@ -46,25 +121,48 @@ confirm_yes_no() {
                 return 0
                 ;;
             H|HAYIR|HAYİR|N|NO)
-                printf '\n  %b[BİLGİ] %s%b\n\n' "$C_YELLOW" "$cancel_msg" "$C_RESET"
+                if is_en; then
+                    printf '\n  %b[INFO] %s%b\n\n' "$C_YELLOW" "$cancel_msg" "$C_RESET"
+                else
+                    printf '\n  %b[BİLGİ] %s%b\n\n' "$C_YELLOW" "$cancel_msg" "$C_RESET"
+                fi
                 return 1
                 ;;
             *)
-                printf '  %bLütfen yalnızca E (Evet) veya H (Hayır) girin.%b\n' "$C_RED" "$C_RESET"
+                if is_en; then
+                    printf '  %bPlease enter Y (Yes) or N (No).%b\n' "$C_RED" "$C_RESET"
+                else
+                    printf '  %bLütfen yalnızca E (Evet) veya H (Hayır) girin.%b\n' "$C_RED" "$C_RESET"
+                fi
                 ;;
         esac
     done
 }
 
 select_linux_run_mode() {
-    printf '  %bÇALIŞMA TÜRÜ SEÇİN:%b\n' "$C_YELLOW" "$C_RESET" >&2
-    printf '  %b[1] Tek Seferlik Çalıştır%b\n' "$C_WHITE" "$C_RESET" >&2
-    printf '  %b[2] Zamanlanmış Görev Olarak Kur (Crontab + İsteğe Bağlı SMTP)%b\n' "$C_CYAN" "$C_RESET" >&2
-    printf '  %b[0] Çıkış%b\n\n' "$C_DARKGRAY" "$C_RESET" >&2
+    if is_en; then
+        printf '  %bActive Language : %bEnglish (EN)%b\n\n' "$C_GRAY" "$C_CYAN" "$C_RESET" >&2
+        printf '  %bSELECT RUN MODE:%b\n' "$C_YELLOW" "$C_RESET" >&2
+        printf '  %b[1] One-Time Run%b\n' "$C_WHITE" "$C_RESET" >&2
+        printf '  %b[2] Setup Scheduled Task (Crontab + Optional Email/Graph)%b\n' "$C_CYAN" "$C_RESET" >&2
+        printf '  %b[3] Change Language / Dil Değiştir (Türkçe <-> English)%b\n' "$C_GREEN" "$C_RESET" >&2
+        printf '  %b[0] Exit%b\n\n' "$C_DARKGRAY" "$C_RESET" >&2
+    else
+        printf '  %bAktif Dil       : %bTürkçe (TR)%b\n\n' "$C_GRAY" "$C_CYAN" "$C_RESET" >&2
+        printf '  %bÇALIŞMA TÜRÜ SEÇİN:%b\n' "$C_YELLOW" "$C_RESET" >&2
+        printf '  %b[1] Tek Seferlik Çalıştır%b\n' "$C_WHITE" "$C_RESET" >&2
+        printf '  %b[2] Zamanlanmış Görev Olarak Kur (Crontab + İsteğe Bağlı E-Posta)%b\n' "$C_CYAN" "$C_RESET" >&2
+        printf '  %b[3] Dil Değiştir / Change Language (Türkçe <-> English)%b\n' "$C_GREEN" "$C_RESET" >&2
+        printf '  %b[0] Çıkış%b\n\n' "$C_DARKGRAY" "$C_RESET" >&2
+    fi
 
     local choice trimmed
     while true; do
-        printf '  %bSeçiminiz (0-2): %b' "$C_YELLOW" "$C_RESET" >&2
+        if is_en; then
+            printf '  %bYour choice (0-3): %b' "$C_YELLOW" "$C_RESET" >&2
+        else
+            printf '  %bSeçiminiz (0-3): %b' "$C_YELLOW" "$C_RESET" >&2
+        fi
         if ! IFS= read -r choice; then
             printf 'exit'
             return 0
@@ -81,13 +179,26 @@ select_linux_run_mode() {
                 printf 'schedule'
                 return 0
                 ;;
+            3)
+                printf '\n' >&2
+                printf 'lang'
+                return 0
+                ;;
             0)
-                printf '\n  %b[BİLGİ] İşlem kullanıcı tarafından iptal edildi.%b\n\n' "$C_YELLOW" "$C_RESET" >&2
+                if is_en; then
+                    printf '\n  %b[INFO] Operation cancelled by user.%b\n\n' "$C_YELLOW" "$C_RESET" >&2
+                else
+                    printf '\n  %b[BİLGİ] İşlem kullanıcı tarafından iptal edildi.%b\n\n' "$C_YELLOW" "$C_RESET" >&2
+                fi
                 printf 'exit'
                 return 0
                 ;;
             *)
-                printf '  %bLütfen 0, 1 veya 2 girin.%b\n' "$C_RED" "$C_RESET" >&2
+                if is_en; then
+                    printf '  %bPlease enter 0, 1, 2, or 3.%b\n' "$C_RED" "$C_RESET" >&2
+                else
+                    printf '  %bLütfen 0, 1, 2 veya 3 girin.%b\n' "$C_RED" "$C_RESET" >&2
+                fi
                 ;;
         esac
     done
@@ -99,12 +210,21 @@ write_step() {
     local phase="$3"
     local msg=""
 
-    case "$phase" in
-        System)     msg="Linux dağıtımı, çekirdek sürümü ve paket yöneticisi tespit ediliyor..." ;;
-        OsCve)      msg="Distro depolarından CVE/güncelleme ve repo-dışı öğeler taranıyor..." ;;
-        Services)   msg="Makinedeki servisler, paket sahipliği ve servis CVE durumları inceleniyor..." ;;
-        Containers) msg="Çalışan Docker/Podman/containerd ve Kubernetes konteynerleri taranıyor..." ;;
-    esac
+    if is_en; then
+        case "$phase" in
+            System)     msg="Detecting Linux distribution, kernel version, and package manager..." ;;
+            OsCve)      msg="Scanning distro repos for CVEs/updates and non-repo items..." ;;
+            Services)   msg="Auditing local services, package ownership, and service CVEs..." ;;
+            Containers) msg="Scanning running Docker/Podman/containerd and Kubernetes containers..." ;;
+        esac
+    else
+        case "$phase" in
+            System)     msg="Linux dağıtımı, çekirdek sürümü ve paket yöneticisi tespit ediliyor..." ;;
+            OsCve)      msg="Distro depolarından CVE/güncelleme ve repo-dışı öğeler taranıyor..." ;;
+            Services)   msg="Makinedeki servisler, paket sahipliği ve servis CVE durumları inceleniyor..." ;;
+            Containers) msg="Çalışan Docker/Podman/containerd ve Kubernetes konteynerleri taranıyor..." ;;
+        esac
+    fi
     printf '  %b[%d/%d] %s%b\n' "$C_CYAN" "$step_num" "$total" "$msg" "$C_RESET"
 }
 
@@ -431,23 +551,42 @@ show_interactive_menu() {
 
     local line="========================================================================"
     printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-    printf '%b                         SK CHECKER - İŞLEM MENÜSÜ                      %b\n' "$C_WHITE" "$C_RESET"
-    printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-    printf '  %b[1] Tüm CVE Güncellemelerini Yap (%d Paket, %d Konteyner CVE - %s)%b\n' "$C_YELLOW" "$tgt_cnt" "${CTR_CVE_COUNT:-0}" "$SYS_PKG_MANAGER" "$C_RESET"
-    printf '  %b[2] Eksik CVE ve Hedef Paket Detaylarını Göster (%d CVE / %d Paket)%b\n' "$C_WHITE" "$cve_cnt" "$tgt_cnt" "$C_RESET"
-    printf '  %b[3] Repodan Çekilemeyenleri Listele (%d Öğe: Yerel / Kilitli / Repo Dışı)%b\n' "$C_YELLOW" "$nr_cnt" "$C_RESET"
-    printf '  %b[4] Eksik Servis CVE ve Maruziyet Raporunu Göster (%d Risk)%b\n' "$C_WHITE" "$svc_risk" "$C_RESET"
-    printf '  %b[5] 3. Parti ve Uygulama Servis Envanterini Listele (%d Ürün)%b\n' "$C_WHITE" "$tp_cnt" "$C_RESET"
-    printf '  %b[6] Güncellenecek CVE Paket Listesini Göster (%d Paket)%b\n' "$C_WHITE" "$tgt_cnt" "$C_RESET"
-    printf '  %b[7] Konteyner / Kubernetes CVE Raporunu Göster (%d CVE / %d Konteyner)%b\n' "$C_CYAN" "${CTR_CVE_COUNT:-0}" "${CTR_TOTAL_COUNT:-0}" "$C_RESET"
-    printf '  %b[8] CVE Bulunan Konteynerleri Güncelle (Compose / K8s Rollout / Podman)%b\n' "$C_YELLOW" "$C_RESET"
-    printf '  %b[9] Sistemi Tekrar Tara (Güncel CVE / Servis / Konteyner)%b\n' "$C_GREEN" "$C_RESET"
-    printf '  %b[0] Çıkış%b\n' "$C_DARKGRAY" "$C_RESET"
+    if is_en; then
+        printf '%b                        SK CHECKER - ACTION MENU                        %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '  %b[1] Apply All CVE Updates (%d Packages, %d Container CVEs - %s)%b\n' "$C_YELLOW" "$tgt_cnt" "${CTR_CVE_COUNT:-0}" "$SYS_PKG_MANAGER" "$C_RESET"
+        printf '  %b[2] Show Missing CVE & Target Package Details (%d CVEs / %d Packages)%b\n' "$C_WHITE" "$cve_cnt" "$tgt_cnt" "$C_RESET"
+        printf '  %b[3] List Non-Repo / Held Items (%d Items: Local / Held / External)%b\n' "$C_YELLOW" "$nr_cnt" "$C_RESET"
+        printf '  %b[4] Show Service CVE & Exposure Report (%d Risks)%b\n' "$C_WHITE" "$svc_risk" "$C_RESET"
+        printf '  %b[5] List 3rd-Party & Application Service Inventory (%d Products)%b\n' "$C_WHITE" "$tp_cnt" "$C_RESET"
+        printf '  %b[6] Show Updatable CVE Package List (%d Packages)%b\n' "$C_WHITE" "$tgt_cnt" "$C_RESET"
+        printf '  %b[7] Show Container / Kubernetes CVE Report (%d CVEs / %d Containers)%b\n' "$C_CYAN" "${CTR_CVE_COUNT:-0}" "${CTR_TOTAL_COUNT:-0}" "$C_RESET"
+        printf '  %b[8] Update Vulnerable Containers (Compose / K8s Rollout / Podman)%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b[9] Rescan System (Latest CVEs / Services / Containers)%b\n' "$C_GREEN" "$C_RESET"
+        printf '  %b[0] Exit%b\n' "$C_DARKGRAY" "$C_RESET"
+    else
+        printf '%b                         SK CHECKER - İŞLEM MENÜSÜ                      %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '  %b[1] Tüm CVE Güncellemelerini Yap (%d Paket, %d Konteyner CVE - %s)%b\n' "$C_YELLOW" "$tgt_cnt" "${CTR_CVE_COUNT:-0}" "$SYS_PKG_MANAGER" "$C_RESET"
+        printf '  %b[2] Eksik CVE ve Hedef Paket Detaylarını Göster (%d CVE / %d Paket)%b\n' "$C_WHITE" "$cve_cnt" "$tgt_cnt" "$C_RESET"
+        printf '  %b[3] Repodan Çekilemeyenleri Listele (%d Öğe: Yerel / Kilitli / Repo Dışı)%b\n' "$C_YELLOW" "$nr_cnt" "$C_RESET"
+        printf '  %b[4] Eksik Servis CVE ve Maruziyet Raporunu Göster (%d Risk)%b\n' "$C_WHITE" "$svc_risk" "$C_RESET"
+        printf '  %b[5] 3. Parti ve Uygulama Servis Envanterini Listele (%d Ürün)%b\n' "$C_WHITE" "$tp_cnt" "$C_RESET"
+        printf '  %b[6] Güncellenecek CVE Paket Listesini Göster (%d Paket)%b\n' "$C_WHITE" "$tgt_cnt" "$C_RESET"
+        printf '  %b[7] Konteyner / Kubernetes CVE Raporunu Göster (%d CVE / %d Konteyner)%b\n' "$C_CYAN" "${CTR_CVE_COUNT:-0}" "${CTR_TOTAL_COUNT:-0}" "$C_RESET"
+        printf '  %b[8] CVE Bulunan Konteynerleri Güncelle (Compose / K8s Rollout / Podman)%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b[9] Sistemi Tekrar Tara (Güncel CVE / Servis / Konteyner)%b\n' "$C_GREEN" "$C_RESET"
+        printf '  %b[0] Çıkış%b\n' "$C_DARKGRAY" "$C_RESET"
+    fi
     printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
 
     local choice trimmed
     while true; do
-        printf '  %bSeçiminiz (0-9): %b' "$C_CYAN" "$C_RESET"
+        if is_en; then
+            printf '  %bYour choice (0-9): %b' "$C_CYAN" "$C_RESET"
+        else
+            printf '  %bSeçiminiz (0-9): %b' "$C_CYAN" "$C_RESET"
+        fi
         if ! IFS= read -r choice; then
             MENU_CHOICE="0"
             return 0
@@ -459,7 +598,11 @@ show_interactive_menu() {
                 return 0
                 ;;
             *)
-                printf '  %bLütfen 0 ile 9 arasında geçerli bir seçenek girin.%b\n' "$C_RED" "$C_RESET"
+                if is_en; then
+                    printf '  %bPlease enter a valid option between 0 and 9.%b\n' "$C_RED" "$C_RESET"
+                else
+                    printf '  %bLütfen 0 ile 9 arasında geçerli bir seçenek girin.%b\n' "$C_RED" "$C_RESET"
+                fi
                 ;;
         esac
     done
@@ -616,18 +759,33 @@ write_linux_execution_log() {
 
     {
         printf '%s\n' "$line"
-        printf 'SK-CHECKER (LINUX) v%s - İŞLEM RAPORU\n' "${SK_VERSION:-2.2}"
-        printf '%s\n' "$line"
-        printf 'Tarih / Saat       : %s\n' "$ts_human"
-        printf 'Ana Makine         : %s\n' "$host_name"
-        printf 'IP                 : %s\n' "$host_ip"
-        printf 'OS                 : %s (Kernel: %s, Mimari: %s)\n' "${SYS_OS_NAME:-Bilinmiyor}" "${SYS_KERNEL_VERSION:-Bilinmiyor}" "${SYS_ARCH:-Bilinmiyor}"
-        printf 'Paket Yöneticisi   : %s | Init: %s | Root: %s\n' "${SYS_PKG_MANAGER:-unknown}" "${SYS_INIT_SYSTEM:-unknown}" "$( [[ "${SYS_IS_ROOT:-0}" -eq 1 ]] && echo 'Evet' || echo 'Hayır' )"
-        printf 'Tarama Süresi      : %s sn\n' "$elapsed_sec"
-        printf 'Çalışma Modu       : %s\n' "$mode_text"
-        printf '\n%s\n' "$dash"
-        printf '1. DİSTRO REPO GÜNCELLEME VE OS CVE TARAMASI\n'
-        printf '%s\n' "$dash"
+        if is_en; then
+            printf 'SK-CHECKER (LINUX) v%s - EXECUTION REPORT\n' "${SK_VERSION:-2.2}"
+            printf '%s\n' "$line"
+            printf 'Date / Time        : %s\n' "$ts_human"
+            printf 'Hostname           : %s\n' "$host_name"
+            printf 'IP                 : %s\n' "$host_ip"
+            printf 'OS                 : %s (Kernel: %s, Arch: %s)\n' "${SYS_OS_NAME:-Unknown}" "${SYS_KERNEL_VERSION:-Unknown}" "${SYS_ARCH:-Unknown}"
+            printf 'Package Manager    : %s | Init: %s | Root: %s\n' "${SYS_PKG_MANAGER:-unknown}" "${SYS_INIT_SYSTEM:-unknown}" "$( [[ "${SYS_IS_ROOT:-0}" -eq 1 ]] && echo 'Yes' || echo 'No' )"
+            printf 'Scan Duration      : %s s\n' "$elapsed_sec"
+            printf 'Run Mode           : %s\n' "$mode_text"
+            printf '\n%s\n' "$dash"
+            printf '1. DISTRO REPO REFRESH & OS CVE SCAN\n'
+            printf '%s\n' "$dash"
+        else
+            printf 'SK-CHECKER (LINUX) v%s - İŞLEM RAPORU\n' "${SK_VERSION:-2.2}"
+            printf '%s\n' "$line"
+            printf 'Tarih / Saat       : %s\n' "$ts_human"
+            printf 'Ana Makine         : %s\n' "$host_name"
+            printf 'IP                 : %s\n' "$host_ip"
+            printf 'OS                 : %s (Kernel: %s, Mimari: %s)\n' "${SYS_OS_NAME:-Bilinmiyor}" "${SYS_KERNEL_VERSION:-Bilinmiyor}" "${SYS_ARCH:-Bilinmiyor}"
+            printf 'Paket Yöneticisi   : %s | Init: %s | Root: %s\n' "${SYS_PKG_MANAGER:-unknown}" "${SYS_INIT_SYSTEM:-unknown}" "$( [[ "${SYS_IS_ROOT:-0}" -eq 1 ]] && echo 'Evet' || echo 'Hayır' )"
+            printf 'Tarama Süresi      : %s sn\n' "$elapsed_sec"
+            printf 'Çalışma Modu       : %s\n' "$mode_text"
+            printf '\n%s\n' "$dash"
+            printf '1. DİSTRO REPO GÜNCELLEME VE OS CVE TARAMASI\n'
+            printf '%s\n' "$dash"
+        fi
         if [[ "${OPT_SKIP_CVE:-0}" -eq 1 ]]; then
             printf 'Durum              : Atlandı (--skip-cve)\n'
         elif [[ -n "${OS_SCAN_ERROR:-}" ]]; then
@@ -649,7 +807,7 @@ write_linux_execution_log() {
         fi
 
         printf '\n%s\n' "$dash"
-        printf '2. SERVİS ENVANTERİ, MARUZİYET VE 3. PARTİ CVE ANALİZİ\n'
+        if is_en; then printf '2. SERVICE INVENTORY, EXPOSURE & 3RD-PARTY CVE ANALYSIS\n'; else printf '2. SERVİS ENVANTERİ, MARUZİYET VE 3. PARTİ CVE ANALİZİ\n'; fi
         printf '%s\n' "$dash"
         if [[ "${OPT_SKIP_SERVICES:-0}" -eq 1 ]]; then
             printf 'Durum              : Atlandı (--skip-services)\n'
@@ -679,7 +837,7 @@ write_linux_execution_log() {
         fi
 
         printf '\n%s\n' "$dash"
-        printf '3. UYGULANAN PAKET GÜNCELLEMELERİ\n'
+        if is_en; then printf '3. APPLIED PACKAGE UPDATES\n'; else printf '3. UYGULANAN PAKET GÜNCELLEMELERİ\n'; fi
         printf '%s\n' "$dash"
         if [[ "${UPDATE_FLOW_RAN:-0}" -eq 1 && -s "$res_file" ]]; then
             printf 'Kurulan/İndirilen  : %d | Zaten Güncel: %d | Başarısız: %d\n\n' \
@@ -695,7 +853,7 @@ write_linux_execution_log() {
         fi
 
         printf '\n%s\n' "$dash"
-        printf '4. YENİDEN BAŞLATILAN SERVİSLER\n'
+        if is_en; then printf '4. RESTARTED SERVICES\n'; else printf '4. YENİDEN BAŞLATILAN SERVİSLER\n'; fi
         printf '%s\n' "$dash"
         if [[ "${SVC_RESTART_RAN:-0}" -eq 1 ]]; then
             printf 'Yeniden Başlatılan : %d | Atlanan (Kritik): %d | Hata: %d\n' \
@@ -718,7 +876,7 @@ write_linux_execution_log() {
         fi
 
         printf '\n%s\n' "$dash"
-        printf '5. KONTEYNER VE KUBERNETES CVE TARAMASI\n'
+        if is_en; then printf '5. CONTAINER & KUBERNETES CVE SCAN\n'; else printf '5. KONTEYNER VE KUBERNETES CVE TARAMASI\n'; fi
         printf '%s\n' "$dash"
         local ctr_f="${SK_WORKDIR}/containers.tsv"
         local ctr_cf="${SK_WORKDIR}/container_cves.tsv"
@@ -761,7 +919,7 @@ write_linux_execution_log() {
         fi
 
         printf '\n%s\n' "$dash"
-        printf '6. UYARILAR VE NOTLAR\n'
+        if is_en; then printf '6. WARNINGS & NOTES\n'; else printf '6. UYARILAR VE NOTLAR\n'; fi
         printf '%s\n' "$dash"
         if [[ -s "$warn_file" ]]; then
             local w_line
@@ -770,22 +928,26 @@ write_linux_execution_log() {
                 printf '* %s\n' "$w_line"
             done < "$warn_file"
         else
-            printf 'Uyarı yok.\n'
+            if is_en; then printf 'No warnings.\n'; else printf 'Uyarı yok.\n'; fi
         fi
 
         printf '\n%s\n' "$dash"
         local nr_cnt=0
         nr_cnt="$(cat "$nr_file" "$fail_nr" 2>/dev/null | awk -F'\t' 'NF > 0 && !seen[$1 "|" $3]++ { c++ } END { print c+0 }')"
-        printf '7. REPODAN ÇEKİLEMEYEN ÖĞELER (%d adet)\n' "$nr_cnt"
+        if is_en; then
+            printf '7. NON-REPO / HELD ITEMS (%d items)\n' "$nr_cnt"
+        else
+            printf '7. REPODAN ÇEKİLEMEYEN ÖĞELER (%d adet)\n' "$nr_cnt"
+        fi
         printf '%s\n' "$dash"
         if (( nr_cnt > 0 )); then
             local n_name n_ver n_cat n_src n_rsn n_act
             while IFS=$'\t' read -r n_name n_ver n_cat n_src n_rsn n_act; do
                 [[ -z "$n_name" ]] && continue
-                printf '* %s (%s) | %s | %s | Öneri: %s\n' "$n_name" "$n_ver" "$n_cat" "$n_rsn" "$n_act"
+                printf '* %s (%s) | %s | %s | %s: %s\n' "$n_name" "$n_ver" "$n_cat" "$n_rsn" "$( is_en && echo 'Action' || echo 'Öneri' )" "$n_act"
             done < <(cat "$nr_file" "$fail_nr" 2>/dev/null | awk -F'\t' 'NF > 0 && !seen[$1 "|" $3]++')
         else
-            printf 'Repodan çekilemeyen öğe yok.\n'
+            if is_en; then printf 'No non-repo items.\n'; else printf 'Repodan çekilemeyen öğe yok.\n'; fi
         fi
         printf '%s\n' "$line"
     } > "$log_path" 2>/dev/null || {

@@ -169,6 +169,9 @@ param(
     [ValidateRange(10, 600)]
     [int]$RemoteTimeoutSeconds = 90,
 
+    [ValidateSet('tr', 'en')]
+    [string]$Language = 'tr',
+
     [switch]$Schedule,
 
     [switch]$ScheduledRun,
@@ -261,24 +264,48 @@ $isVerbose = $PSBoundParameters.ContainsKey('Verbose')
 $cacheDir = Join-Path -Path $rootDir -ChildPath 'cache'
 $logsDir = Join-Path -Path $rootDir -ChildPath 'logs'
 
+$langExplicit = $PSBoundParameters.ContainsKey('Language')
+$savedLang = Get-SkLangConfig -RootDir $rootDir
+if ($langExplicit) {
+    $env:SK_LANG = $Language.ToLowerInvariant()
+}
+elseif ($savedLang) {
+    $env:SK_LANG = $savedLang
+}
+else {
+    $env:SK_LANG = 'tr'
+}
+
 $runRemoteMode = [bool]($Remote -or ($Targets -and $Targets.Count -gt 0))
 
 if ($Schedule) {
     if ($isInteractiveOutput) {
+        if (-not $langExplicit -and -not $savedLang) {
+            $env:SK_LANG = Select-SkUpdaterLanguage -RootDir $rootDir
+        }
         Show-SkUpdaterBanner -Version '2.2'
     }
     Invoke-WindowsScheduleWizard -RootDir $rootDir
     exit 0
 }
 
-# Giriş banner'ı, çalışma türü (Tek Seferlik / Zamanlanmış Görev) ve sunucu modu seçimi
+# Giris dil secimi (ilk acilista), banner, calisma turu / dil degistirme ve sunucu modu secimi
 if ($isInteractiveOutput) {
-    Show-SkUpdaterBanner -Version '2.2'
-
-    if (-not $runRemoteMode -and -not $Yes) {
+    if (-not $Yes -and -not $langExplicit -and -not $savedLang) {
+        $env:SK_LANG = Select-SkUpdaterLanguage -RootDir $rootDir
+    }
+    while ($true) {
+        Show-SkUpdaterBanner -Version '2.2'
+        if ($runRemoteMode -or $Yes) {
+            break
+        }
         $execType = Select-SkUpdaterExecutionType
         if ($execType -eq 'Exit') {
             exit 0
+        }
+        if ($execType -eq 'ChangeLang') {
+            $env:SK_LANG = Select-SkUpdaterLanguage -RootDir $rootDir
+            continue
         }
         if ($execType -eq 'Schedule') {
             Invoke-WindowsScheduleWizard -RootDir $rootDir
@@ -292,6 +319,7 @@ if ($isInteractiveOutput) {
         if ($selectedMode -eq 'Remote') {
             $runRemoteMode = $true
         }
+        break
     }
 }
 

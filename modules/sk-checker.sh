@@ -69,6 +69,8 @@ OPT_SCHEDULED_RUN=0
 OPT_SEND_MAIL=0
 OPT_JSON=0
 OPT_VERBOSE=0
+SK_LANG="${SK_LANG:-tr}"
+OPT_LANG_SET=0
 
 show_usage() {
     cat <<'EOF'
@@ -104,6 +106,7 @@ SEÇENEKLER:
   --download-only             Güncellemeleri kurmadan yalnızca distro reposundan indirir.
   --what-if                   Test/simülasyon modu (sistemde hiçbir değişiklik yapmaz).
   --no-restart                Kurulum sonrası ilgili servisleri yeniden başlatma işlemini atlar.
+  --lang <tr|en>              Menü dilini belirler (tr: Türkçe, en: English).
   --schedule                  Crontab zamanlanmış görev ve isteğe bağlı SMTP kurulum sihirbazını açar.
   --send-mail                 Tarama tamamlandığında kayıtlı/doğrulanmış SMTP varsa raporu e-posta ile gönderir.
   --json                      Çıktıyı yapılandırılmış JSON formatında döndürür.
@@ -154,6 +157,14 @@ parse_args() {
             --download-only)            OPT_DOWNLOAD_ONLY=1 ;;
             --what-if|--what-if-install) OPT_WHAT_IF=1 ;;
             --no-restart)           OPT_NO_RESTART=1 ;;
+            --lang)
+                shift
+                case "$(printf '%s' "${1:-tr}" | tr '[:upper:]' '[:lower:]')" in
+                    en|english|2) SK_LANG="en" ;;
+                    *)            SK_LANG="tr" ;;
+                esac
+                OPT_LANG_SET=1
+                ;;
             --schedule)             OPT_SCHEDULE=1 ;;
             --scheduled-run)        OPT_SCHEDULED_RUN=1; OPT_YES=1; OPT_SKIP_MENU=1 ;;
             --send-mail)            OPT_SEND_MAIL=1 ;;
@@ -292,17 +303,34 @@ main() {
     local is_interactive=1
     [[ "$OPT_JSON" -eq 1 || "$OPT_SCHEDULED_RUN" -eq 1 ]] && is_interactive=0
 
-    # Doğrudan --schedule ile çağrıldıysa zamanlayıcı sihirbazını aç
+    # Kayıtlı dil tercihini yükle (config/lang.conf; --lang verilmediyse geçerlidir)
+    local has_saved_lang=0
+    if [[ "$OPT_LANG_SET" -eq 0 ]]; then
+        if load_linux_lang_config; then
+            has_saved_lang=1
+        fi
+    fi
+
+    # Doğrudan --schedule ile çağrıldıysa ilk kurulumda dil seçimi + zamanlayıcı sihirbazı
     if [[ "$OPT_SCHEDULE" -eq 1 ]]; then
+        if [[ "$is_interactive" -eq 1 && "$OPT_LANG_SET" -eq 0 && "$has_saved_lang" -eq 0 ]]; then
+            select_linux_language
+        fi
         show_banner "$SK_VERSION"
         run_linux_schedule_wizard
         exit 0
     fi
 
-    # Giriş banner'ı, tek seferlik / zamanlanmış görev seçimi ve başlangıç onayı
+    # Giriş dil seçimi (yalnızca ilk açılışta), banner, çalışma türü / dil değiştirme menüsü ve başlangıç onayı
     if [[ "$is_interactive" -eq 1 ]]; then
-        show_banner "$SK_VERSION"
-        if [[ "$OPT_YES" -eq 0 ]]; then
+        if [[ "$OPT_YES" -eq 0 && "$OPT_LANG_SET" -eq 0 && "$has_saved_lang" -eq 0 ]]; then
+            select_linux_language
+        fi
+        while true; do
+            show_banner "$SK_VERSION"
+            if [[ "$OPT_YES" -eq 1 ]]; then
+                break
+            fi
             local run_mode=""
             run_mode="$(select_linux_run_mode)"
             case "$run_mode" in
@@ -310,14 +338,27 @@ main() {
                     run_linux_schedule_wizard
                     exit 0
                     ;;
+                lang)
+                    select_linux_language
+                    continue
+                    ;;
                 exit)
                     exit 0
                     ;;
+                once)
+                    if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                        if ! confirm_yes_no "Do you want to start the scan?" "Operation cancelled by user."; then
+                            exit 0
+                        fi
+                    else
+                        if ! confirm_yes_no "Taramayı başlatmak istiyor musunuz?" "İşlem kullanıcı tarafından iptal edildi."; then
+                            exit 0
+                        fi
+                    fi
+                    break
+                    ;;
             esac
-            if ! confirm_yes_no "Taramayı başlatmak istiyor musunuz?" "İşlem kullanıcı tarafından iptal edildi."; then
-                exit 0
-            fi
-        fi
+        done
     fi
 
     # Eşzamanlı çalışma / cron çakışmasını önle (çalışan örnek varsa temiz şekilde atla)
