@@ -259,23 +259,25 @@ collect_system_info() {
 
 show_system_info() {
     local priv_text priv_color reboot_text reboot_color tools_text
+    local is_en_sys=0
+    [[ "${SK_LANG:-tr}" == "en" ]] && is_en_sys=1
 
     if [[ "$SYS_IS_ROOT" -eq 1 ]]; then
         priv_text="Root (UID 0)"
         priv_color="$C_GREEN"
     elif [[ "$SYS_HAS_SUDO" -eq 1 ]]; then
-        priv_text="Standart Kullanıcı (sudo mevcut)"
+        if (( is_en_sys == 1 )); then priv_text="Standard User (sudo available)"; else priv_text="Standart Kullanıcı (sudo mevcut)"; fi
         priv_color="$C_YELLOW"
     else
-        priv_text="Standart Kullanıcı (sudo yok)"
+        if (( is_en_sys == 1 )); then priv_text="Standard User (no sudo)"; else priv_text="Standart Kullanıcı (sudo yok)"; fi
         priv_color="$C_RED"
     fi
 
     if [[ "$SYS_REBOOT_PENDING" -eq 1 ]]; then
-        reboot_text="Evet (Bekleyen yeniden başlatma var)"
+        if (( is_en_sys == 1 )); then reboot_text="Yes (Pending reboot required)"; else reboot_text="Evet (Bekleyen yeniden başlatma var)"; fi
         reboot_color="$C_YELLOW"
     else
-        reboot_text="Hayır"
+        if (( is_en_sys == 1 )); then reboot_text="No"; else reboot_text="Hayır"; fi
         reboot_color="$C_GREEN"
     fi
 
@@ -284,24 +286,38 @@ show_system_info() {
     if [[ "$SYS_HAS_JQ" -eq 1 ]]; then
         tools_text="${tools_text}, jq"
     elif [[ "$SYS_HAS_PYTHON3" -eq 1 ]]; then
-        tools_text="${tools_text}, python3 (jq yedeği)"
+        if (( is_en_sys == 1 )); then tools_text="${tools_text}, python3 (jq fallback)"; else tools_text="${tools_text}, python3 (jq yedeği)"; fi
     else
-        tools_text="${tools_text} (temel mod)"
+        if (( is_en_sys == 1 )); then tools_text="${tools_text} (basic mode)"; else tools_text="${tools_text} (temel mod)"; fi
     fi
 
     printf '\n'
     printf '%b============================================================%b\n' "$C_CYAN" "$C_RESET"
-    printf '%b                 Sk Checker - Sistem Bilgisi                %b\n' "$C_WHITE" "$C_RESET"
-    printf '%b============================================================%b\n' "$C_CYAN" "$C_RESET"
-    printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Dağıtım (Distro)" "$C_RESET" "$C_GREEN" "$SYS_OS_NAME" "$C_RESET"
-    printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Sürüm / Kod Adı" "$C_RESET" "$C_WHITE" "$SYS_DISPLAY_VERSION" "$C_RESET"
-    printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Çekirdek (Kernel)" "$C_RESET" "$C_YELLOW" "$SYS_KERNEL_VERSION" "$C_RESET"
-    printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Mimari" "$C_RESET" "$C_WHITE" "$SYS_ARCH" "$C_RESET"
-    printf '  %b%-18s%b: %b%s (Aile: %s)%b\n' "$C_GRAY" "Paket Yöneticisi" "$C_RESET" "$C_CYAN" "$SYS_PKG_MANAGER" "$SYS_DISTRO_FAMILY" "$C_RESET"
-    printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Init Sistemi" "$C_RESET" "$C_WHITE" "$SYS_INIT_SYSTEM" "$C_RESET"
-    printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Yetki Durumu" "$C_RESET" "$priv_color" "$priv_text" "$C_RESET"
-    printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Bekleyen Restart" "$C_RESET" "$reboot_color" "$reboot_text" "$C_RESET"
-    printf '  %b%-18s%b: %bBash %s | %s%b\n' "$C_GRAY" "Çalışma Ortamı" "$C_RESET" "$C_DARKGRAY" "${SYS_BASH_VERSION%%(*}" "$tools_text" "$C_RESET"
+    if (( is_en_sys == 1 )); then
+        printf '%b              Sk Checker - System Information               %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b============================================================%b\n' "$C_CYAN" "$C_RESET"
+        printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Distribution" "$C_RESET" "$C_GREEN" "$SYS_OS_NAME" "$C_RESET"
+        printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Version / Codename" "$C_RESET" "$C_WHITE" "$SYS_DISPLAY_VERSION" "$C_RESET"
+        printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Kernel" "$C_RESET" "$C_YELLOW" "$SYS_KERNEL_VERSION" "$C_RESET"
+        printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Architecture" "$C_RESET" "$C_WHITE" "$SYS_ARCH" "$C_RESET"
+        printf '  %b%-18s%b: %b%s (Family: %s)%b\n' "$C_GRAY" "Package Manager" "$C_RESET" "$C_CYAN" "$SYS_PKG_MANAGER" "$SYS_DISTRO_FAMILY" "$C_RESET"
+        printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Init System" "$C_RESET" "$C_WHITE" "$SYS_INIT_SYSTEM" "$C_RESET"
+        printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Privileges" "$C_RESET" "$priv_color" "$priv_text" "$C_RESET"
+        printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Pending Reboot" "$C_RESET" "$reboot_color" "$reboot_text" "$C_RESET"
+        printf '  %b%-18s%b: %bBash %s | %s%b\n' "$C_GRAY" "Runtime Env" "$C_RESET" "$C_DARKGRAY" "${SYS_BASH_VERSION%%(*}" "$tools_text" "$C_RESET"
+    else
+        printf '%b                 Sk Checker - Sistem Bilgisi                %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b============================================================%b\n' "$C_CYAN" "$C_RESET"
+        printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Dağıtım (Distro)" "$C_RESET" "$C_GREEN" "$SYS_OS_NAME" "$C_RESET"
+        printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Sürüm / Kod Adı" "$C_RESET" "$C_WHITE" "$SYS_DISPLAY_VERSION" "$C_RESET"
+        printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Çekirdek (Kernel)" "$C_RESET" "$C_YELLOW" "$SYS_KERNEL_VERSION" "$C_RESET"
+        printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Mimari" "$C_RESET" "$C_WHITE" "$SYS_ARCH" "$C_RESET"
+        printf '  %b%-18s%b: %b%s (Aile: %s)%b\n' "$C_GRAY" "Paket Yöneticisi" "$C_RESET" "$C_CYAN" "$SYS_PKG_MANAGER" "$SYS_DISTRO_FAMILY" "$C_RESET"
+        printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Init Sistemi" "$C_RESET" "$C_WHITE" "$SYS_INIT_SYSTEM" "$C_RESET"
+        printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Yetki Durumu" "$C_RESET" "$priv_color" "$priv_text" "$C_RESET"
+        printf '  %b%-18s%b: %b%s%b\n' "$C_GRAY" "Bekleyen Restart" "$C_RESET" "$reboot_color" "$reboot_text" "$C_RESET"
+        printf '  %b%-18s%b: %bBash %s | %s%b\n' "$C_GRAY" "Çalışma Ortamı" "$C_RESET" "$C_DARKGRAY" "${SYS_BASH_VERSION%%(*}" "$tools_text" "$C_RESET"
+    fi
     printf '%b============================================================%b\n\n' "$C_CYAN" "$C_RESET"
 }
 
@@ -312,10 +328,18 @@ check_min_kernel() {
     local cmp
     cmp="$(compare_versions "$cur_ver" "$min_ver")"
     if [[ "$cmp" -ge 0 ]]; then
-        printf '  %b[OK] Sistem minimum kernel gereksinimini (%s) karşılıyor. Mevcut: %s%b\n' "$C_GREEN" "$min_ver" "$SYS_KERNEL_VERSION" "$C_RESET"
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            printf '  %b[OK] System meets minimum kernel requirement (%s). Current: %s%b\n' "$C_GREEN" "$min_ver" "$SYS_KERNEL_VERSION" "$C_RESET"
+        else
+            printf '  %b[OK] Sistem minimum kernel gereksinimini (%s) karşılıyor. Mevcut: %s%b\n' "$C_GREEN" "$min_ver" "$SYS_KERNEL_VERSION" "$C_RESET"
+        fi
         return 0
     else
-        printf '  %b[UYARI] Sistem minimum kernel gereksinimini (%s) karşılamıyor. Mevcut: %s%b\n' "$C_RED" "$min_ver" "$SYS_KERNEL_VERSION" "$C_RESET"
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            printf '  %b[WARN] System does not meet minimum kernel requirement (%s). Current: %s%b\n' "$C_RED" "$min_ver" "$SYS_KERNEL_VERSION" "$C_RESET"
+        else
+            printf '  %b[UYARI] Sistem minimum kernel gereksinimini (%s) karşılamıyor. Mevcut: %s%b\n' "$C_RED" "$min_ver" "$SYS_KERNEL_VERSION" "$C_RESET"
+        fi
         return 1
     fi
 }

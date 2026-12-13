@@ -423,9 +423,10 @@ function Show-SkUpdaterCompletionSummary {
         [TimeSpan]$Elapsed
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $line = '=' * 72
     $elapsedText = if ($Elapsed) {
-        '{0:N1} sn' -f $Elapsed.TotalSeconds
+        if ($isEn) { '{0:N1} sec' -f $Elapsed.TotalSeconds } else { '{0:N1} sn' -f $Elapsed.TotalSeconds }
     }
     else {
         '-'
@@ -433,12 +434,23 @@ function Show-SkUpdaterCompletionSummary {
 
     Write-Host ''
     Write-Host $line -ForegroundColor Green
-    Write-Host '             İŞLEM TAMAMLANDI - CVE -> KB ÇÖZÜM ÖZETİ                  ' -ForegroundColor White
+    if ($isEn) {
+        Write-Host '            SCAN COMPLETED - CVE -> KB REMEDIATION SUMMARY              ' -ForegroundColor White
+    }
+    else {
+        Write-Host '             İŞLEM TAMAMLANDI - CVE -> KB ÇÖZÜM ÖZETİ                  ' -ForegroundColor White
+    }
     Write-Host $line -ForegroundColor Green
     if ($VersionInfo) {
-        Write-Host ("  Sistem            : {0} {1} ({2})" -f $VersionInfo.OSName, $VersionInfo.DisplayVersion, $VersionInfo.FullVersion) -ForegroundColor White
+        $sysLbl = if ($isEn) { 'System' } else { 'Sistem' }
+        Write-Host ("  {0,-18}: {1} {2} ({3})" -f $sysLbl, $VersionInfo.OSName, $VersionInfo.DisplayVersion, $VersionInfo.FullVersion) -ForegroundColor White
     }
-    Write-Host ("  Tamamlanma Süresi : {0}" -f $elapsedText) -ForegroundColor DarkGray
+    if ($isEn) {
+        Write-Host ("  Elapsed Time      : {0}" -f $elapsedText) -ForegroundColor DarkGray
+    }
+    else {
+        Write-Host ("  Tamamlanma Süresi : {0}" -f $elapsedText) -ForegroundColor DarkGray
+    }
 
     # 1. İşletim Sistemi CVE -> KB Eşleştirme Özeti
     if ($CveReport) {
@@ -446,10 +458,18 @@ function Show-SkUpdaterCompletionSummary {
         $patchedCves = @($CveReport.Cves | Where-Object { $_.Status -eq 'Yamalı' })
 
         if ($missingCves.Count -gt 0) {
-            Write-Host ("  Windows Durumu    : {0} adet eksik CVE bulundu - ilgili KB güncellemeleri aşağıdadır:" -f $missingCves.Count) -ForegroundColor Red
-            Write-Host ''
-            Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
-            Write-Host ("  {0,-16} {1,-10} {2,-5} {3,-12} {4}" -f 'CVE KODU', 'ÖNEM', 'CVSS', 'ÇÖZÜM KB', 'HEDEF BUILD (FixedBuild)') -ForegroundColor Gray
+            if ($isEn) {
+                Write-Host ("  Windows Status    : {0} missing CVE(s) found - remediation KB updates below:" -f $missingCves.Count) -ForegroundColor Red
+                Write-Host ''
+                Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
+                Write-Host ("  {0,-16} {1,-10} {2,-5} {3,-12} {4}" -f 'CVE ID', 'SEVERITY', 'CVSS', 'FIX KB', 'TARGET BUILD (FixedBuild)') -ForegroundColor Gray
+            }
+            else {
+                Write-Host ("  Windows Durumu    : {0} adet eksik CVE bulundu - ilgili KB güncellemeleri aşağıdadır:" -f $missingCves.Count) -ForegroundColor Red
+                Write-Host ''
+                Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
+                Write-Host ("  {0,-16} {1,-10} {2,-5} {3,-12} {4}" -f 'CVE KODU', 'ÖNEM', 'CVSS', 'ÇÖZÜM KB', 'HEDEF BUILD (FixedBuild)') -ForegroundColor Gray
+            }
             Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
 
             foreach ($cve in $missingCves) {
@@ -468,26 +488,60 @@ function Show-SkUpdaterCompletionSummary {
 
             if ($CveReport.RequiredKbs -and @($CveReport.RequiredKbs).Count -gt 0) {
                 Write-Host ''
-                Write-Host '  Yüklenecek KB Güncellemeleri ve Restart Gereksinimi:' -ForegroundColor Yellow
+                if ($isEn) {
+                    Write-Host '  Required KB Updates and Restart Requirement:' -ForegroundColor Yellow
+                }
+                else {
+                    Write-Host '  Yüklenecek KB Güncellemeleri ve Restart Gereksinimi:' -ForegroundColor Yellow
+                }
                 foreach ($kb in @($CveReport.RequiredKbs)) {
-                    $restartTxt = if ($kb.PSObject.Properties['RestartRequired'] -and $kb.RestartRequired) { $kb.RestartRequired } else { 'Bilinmiyor' }
-                    $restartColor = if ($restartTxt -eq 'Evet') { 'Red' } elseif ($restartTxt -eq 'Muhtemel') { 'Yellow' } else { 'Green' }
-                    Write-Host ("  * {0,-11} ({1} CVE çözer) | Restart: " -f $kb.KB, $kb.CveCount) -NoNewline -ForegroundColor Cyan
+                    $restartRaw = if ($kb.PSObject.Properties['RestartRequired'] -and $kb.RestartRequired) { $kb.RestartRequired } else { 'Bilinmiyor' }
+                    $restartTxt = if ($isEn) {
+                        switch ($restartRaw) {
+                            'Evet'     { 'Yes' }
+                            'Muhtemel' { 'Likely' }
+                            'Hayır'    { 'No' }
+                            default    { 'Unknown' }
+                        }
+                    }
+                    else { $restartRaw }
+                    $restartColor = if ($restartRaw -eq 'Evet') { 'Red' } elseif ($restartRaw -eq 'Muhtemel') { 'Yellow' } else { 'Green' }
+                    if ($isEn) {
+                        Write-Host ("  * {0,-11} (fixes {1} CVE) | Restart: " -f $kb.KB, $kb.CveCount) -NoNewline -ForegroundColor Cyan
+                    }
+                    else {
+                        Write-Host ("  * {0,-11} ({1} CVE çözer) | Restart: " -f $kb.KB, $kb.CveCount) -NoNewline -ForegroundColor Cyan
+                    }
                     Write-Host ("{0,-10}" -f $restartTxt) -NoNewline -ForegroundColor $restartColor
                     Write-Host (" -> {0}" -f $kb.DownloadUrl) -ForegroundColor DarkGray
                 }
             }
         }
         else {
-            Write-Host ("  Windows Durumu    : Eksik güvenlik açığı bulunmadı ({0} CVE güncel/yamalı)." -f $patchedCves.Count) -ForegroundColor Green
+            if ($isEn) {
+                Write-Host ("  Windows Status    : No missing vulnerabilities found ({0} CVEs up-to-date/patched)." -f $patchedCves.Count) -ForegroundColor Green
+            }
+            else {
+                Write-Host ("  Windows Durumu    : Eksik güvenlik açığı bulunmadı ({0} CVE güncel/yamalı)." -f $patchedCves.Count) -ForegroundColor Green
+            }
             if ($CveReport.AllRelatedKbs -and @($CveReport.AllRelatedKbs).Count -gt 0) {
                 $kbList = (@($CveReport.AllRelatedKbs | Select-Object -First 5 | ForEach-Object { $_.KB }) -join ', ')
-                Write-Host ("  Kapsayan KB'ler   : {0}" -f $kbList) -ForegroundColor DarkGray
+                if ($isEn) {
+                    Write-Host ("  Covered KBs       : {0}" -f $kbList) -ForegroundColor DarkGray
+                }
+                else {
+                    Write-Host ("  Kapsayan KB'ler   : {0}" -f $kbList) -ForegroundColor DarkGray
+                }
             }
         }
     }
     else {
-        Write-Host '  Windows Durumu    : OS CVE kontrolü atlandı veya tamamlanamadı.' -ForegroundColor Yellow
+        if ($isEn) {
+            Write-Host '  Windows Status    : OS CVE scan was skipped or could not be completed.' -ForegroundColor Yellow
+        }
+        else {
+            Write-Host '  Windows Durumu    : OS CVE kontrolü atlandı veya tamamlanamadı.' -ForegroundColor Yellow
+        }
     }
 
     # 2. Servis Bazlı Eksik CVE Özeti (varsa)
@@ -495,34 +549,64 @@ function Show-SkUpdaterCompletionSummary {
         $tpFindings = @($ServiceReport.ThirdPartyFindings | Where-Object { $_.Status -eq 'Eksik' })
         if ($tpFindings.Count -gt 0) {
             Write-Host ''
-            Write-Host ("  3. Parti Servisler: {0} adet eksik CVE bulundu:" -f $tpFindings.Count) -ForegroundColor Red
-            Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
-            Write-Host ("  {0,-16} {1,-10} {2,-20} {3}" -f 'CVE KODU', 'ÖNEM', 'SERVİS / ÜRÜN', 'ÖNERİLEN ÇÖZÜM') -ForegroundColor Gray
+            if ($isEn) {
+                Write-Host ("  3rd-Party Services: {0} missing CVE(s) found:" -f $tpFindings.Count) -ForegroundColor Red
+                Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
+                Write-Host ("  {0,-16} {1,-10} {2,-20} {3}" -f 'CVE ID', 'SEVERITY', 'SERVICE / PRODUCT', 'RECOMMENDED ACTION') -ForegroundColor Gray
+            }
+            else {
+                Write-Host ("  3. Parti Servisler: {0} adet eksik CVE bulundu:" -f $tpFindings.Count) -ForegroundColor Red
+                Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
+                Write-Host ("  {0,-16} {1,-10} {2,-20} {3}" -f 'CVE KODU', 'ÖNEM', 'SERVİS / ÜRÜN', 'ÖNERİLEN ÇÖZÜM') -ForegroundColor Gray
+            }
             foreach ($tf in $tpFindings) {
                 $prodShort = if ($tf.Component.Length -gt 19) { $tf.Component.Substring(0, 16) + '...' } else { $tf.Component }
                 Write-Host ("  {0,-16} {1,-10} {2,-20} {3}" -f $tf.CVE, $tf.Severity, $prodShort, $tf.Remediation) -ForegroundColor Yellow
             }
         }
         else {
-            Write-Host ("  Servis Durumu     : Taranan servislerde ek açık tespit edilmedi ({0} Win32 servis incelendi)." -f $ServiceReport.TotalServices) -ForegroundColor Green
+            if ($isEn) {
+                Write-Host ("  Service Status    : No additional vulnerabilities detected in scanned services ({0} Win32 services checked)." -f $ServiceReport.TotalServices) -ForegroundColor Green
+            }
+            else {
+                Write-Host ("  Servis Durumu     : Taranan servislerde ek açık tespit edilmedi ({0} Win32 servis incelendi)." -f $ServiceReport.TotalServices) -ForegroundColor Green
+            }
         }
     }
 
     # 3. Konteyner / Kubernetes CVE Özeti
     if ($ContainerReport) {
         if ($ContainerReport.TotalContainers -eq 0) {
-            Write-Host '  Konteyner / K8s   : Çalışan konteyner/pod tespit edilmedi.' -ForegroundColor DarkGray
+            if ($isEn) {
+                Write-Host '  Containers / K8s  : No running containers or pods detected.' -ForegroundColor DarkGray
+            }
+            else {
+                Write-Host '  Konteyner / K8s   : Çalışan konteyner/pod tespit edilmedi.' -ForegroundColor DarkGray
+            }
         }
         elseif ($ContainerReport.TotalCves -gt 0) {
             $rtTxt = if ($ContainerReport.Runtimes -and @($ContainerReport.Runtimes).Count -gt 0) { $ContainerReport.Runtimes -join ', ' } else { '-' }
-            Write-Host ("  Konteyner / K8s   : {0} CVE tespit edildi ({1} konteyner, {2} imaj | {3} - {4})" -f `
-                    $ContainerReport.TotalCves, $ContainerReport.TotalContainers, $ContainerReport.UniqueImages, $rtTxt, $ContainerReport.Scanner) -ForegroundColor Red
-            Write-Host '                      (Detay ve imaj güncelleme önerileri için menüden [6] seçin.)' -ForegroundColor DarkGray
+            if ($isEn) {
+                Write-Host ("  Containers / K8s  : {0} CVE(s) detected ({1} containers, {2} images | {3} - {4})" -f `
+                        $ContainerReport.TotalCves, $ContainerReport.TotalContainers, $ContainerReport.UniqueImages, $rtTxt, $ContainerReport.Scanner) -ForegroundColor Red
+                Write-Host '                      (Select [6] from the menu for details and image update recommendations.)' -ForegroundColor DarkGray
+            }
+            else {
+                Write-Host ("  Konteyner / K8s   : {0} CVE tespit edildi ({1} konteyner, {2} imaj | {3} - {4})" -f `
+                        $ContainerReport.TotalCves, $ContainerReport.TotalContainers, $ContainerReport.UniqueImages, $rtTxt, $ContainerReport.Scanner) -ForegroundColor Red
+                Write-Host '                      (Detay ve imaj güncelleme önerileri için menüden [6] seçin.)' -ForegroundColor DarkGray
+            }
         }
         else {
             $rtTxt = if ($ContainerReport.Runtimes -and @($ContainerReport.Runtimes).Count -gt 0) { $ContainerReport.Runtimes -join ', ' } else { '-' }
-            Write-Host ("  Konteyner / K8s   : {0} çalışan konteyner ({1} imaj | {2}) tarandı, eksik CVE bulunmadı." -f `
-                    $ContainerReport.TotalContainers, $ContainerReport.UniqueImages, $rtTxt) -ForegroundColor Green
+            if ($isEn) {
+                Write-Host ("  Containers / K8s  : {0} running container(s) ({1} image(s) | {2}) scanned, no missing CVEs found." -f `
+                        $ContainerReport.TotalContainers, $ContainerReport.UniqueImages, $rtTxt) -ForegroundColor Green
+            }
+            else {
+                Write-Host ("  Konteyner / K8s   : {0} çalışan konteyner ({1} imaj | {2}) tarandı, eksik CVE bulunmadı." -f `
+                        $ContainerReport.TotalContainers, $ContainerReport.UniqueImages, $rtTxt) -ForegroundColor Green
+            }
         }
     }
 
@@ -531,8 +615,14 @@ function Show-SkUpdaterCompletionSummary {
 }
 
 function Write-PostUpdateRescanHeader {
+    $isEn = ($env:SK_LANG -eq 'en')
     Write-Host '  ====================================================================' -ForegroundColor Cyan
-    Write-Host '  [*] Güncelleme sonrası doğrulama taraması başlatılıyor...' -ForegroundColor White
+    if ($isEn) {
+        Write-Host '  [*] Starting post-update verification scan...' -ForegroundColor White
+    }
+    else {
+        Write-Host '  [*] Güncelleme sonrası doğrulama taraması başlatılıyor...' -ForegroundColor White
+    }
     Write-Host '  ====================================================================' -ForegroundColor Cyan
 }
 
@@ -543,11 +633,22 @@ function Write-SkUpdaterStep {
         [Parameter(Mandatory = $true)][ValidateSet('System', 'OsCve', 'Services', 'Containers')][string]$Phase
     )
 
-    $msg = switch ($Phase) {
-        'System'     { 'İşletim sistemi ve build sürümü kontrol ediliyor...' }
-        'OsCve'      { 'İşletim sistemi CVE kayıtları ve çözüm KB güncellemeleri taranıyor...' }
-        'Services'   { 'Makine üzerindeki servisler ve servis CVE durumları inceleniyor...' }
-        'Containers' { 'Çalışan Docker/Podman ve Kubernetes konteynerleri taranıyor...' }
+    $isEn = ($env:SK_LANG -eq 'en')
+    $msg = if ($isEn) {
+        switch ($Phase) {
+            'System'     { 'Detecting Windows operating system and build version...' }
+            'OsCve'      { 'Scanning Windows CVE advisories and remediation KB updates...' }
+            'Services'   { 'Auditing local services and service CVE exposure...' }
+            'Containers' { 'Scanning running Docker/Podman and Kubernetes containers...' }
+        }
+    }
+    else {
+        switch ($Phase) {
+            'System'     { 'İşletim sistemi ve build sürümü kontrol ediliyor...' }
+            'OsCve'      { 'İşletim sistemi CVE kayıtları ve çözüm KB güncellemeleri taranıyor...' }
+            'Services'   { 'Makine üzerindeki servisler ve servis CVE durumları inceleniyor...' }
+            'Containers' { 'Çalışan Docker/Podman ve Kubernetes konteynerleri taranıyor...' }
+        }
     }
     Write-Host ("  [{0}/{1}] {2}" -f $StepNumber, $TotalSteps, $msg) -ForegroundColor Cyan
 }
@@ -560,11 +661,14 @@ function Write-SkUpdaterMinBuildStatus {
         [Parameter(Mandatory = $true)][string]$CurrentFullBuild
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     if ($MeetsRequirement) {
-        Write-Host "  [OK] Sistem minimum build gereksinimini ($MinBuild.$MinUbr) karşılıyor." -ForegroundColor Green
+        if ($isEn) { Write-Host "  [OK] System meets minimum build requirement ($MinBuild.$MinUbr)." -ForegroundColor Green }
+        else { Write-Host "  [OK] Sistem minimum build gereksinimini ($MinBuild.$MinUbr) karşılıyor." -ForegroundColor Green }
     }
     else {
-        Write-Host "  [UYARI] Sistem minimum build gereksinimini ($MinBuild.$MinUbr) karşılamıyor. Mevcut: $CurrentFullBuild" -ForegroundColor Red
+        if ($isEn) { Write-Host "  [WARN] System does not meet minimum build requirement ($MinBuild.$MinUbr). Current: $CurrentFullBuild" -ForegroundColor Red }
+        else { Write-Host "  [UYARI] Sistem minimum build gereksinimini ($MinBuild.$MinUbr) karşılamıyor. Mevcut: $CurrentFullBuild" -ForegroundColor Red }
     }
 }
 
@@ -574,16 +678,25 @@ function Write-SkUpdaterError {
         [Parameter(Mandatory = $true)][string]$Message
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     Write-Host ''
     if ($Scope -eq 'OsCve') {
-        Write-Host "  [HATA] İşletim sistemi CVE/KB kontrolü tamamlanamadı: $Message" -ForegroundColor Red
-        Write-Host '         İnternet bağlantınızı kontrol edin veya -OfflineFile ile yerel CVRF JSON kullanın.' -ForegroundColor DarkGray
+        if ($isEn) {
+            Write-Host "  [ERROR] Operating system CVE/KB check failed: $Message" -ForegroundColor Red
+            Write-Host '          Check your internet connection or pass a local CVRF JSON via -OfflineFile.' -ForegroundColor DarkGray
+        }
+        else {
+            Write-Host "  [HATA] İşletim sistemi CVE/KB kontrolü tamamlanamadı: $Message" -ForegroundColor Red
+            Write-Host '         İnternet bağlantınızı kontrol edin veya -OfflineFile ile yerel CVRF JSON kullanın.' -ForegroundColor DarkGray
+        }
     }
     elseif ($Scope -eq 'Containers') {
-        Write-Host "  [HATA] Konteyner / Kubernetes CVE kontrolü tamamlanamadı: $Message" -ForegroundColor Red
+        if ($isEn) { Write-Host "  [ERROR] Container / Kubernetes CVE check failed: $Message" -ForegroundColor Red }
+        else { Write-Host "  [HATA] Konteyner / Kubernetes CVE kontrolü tamamlanamadı: $Message" -ForegroundColor Red }
     }
     else {
-        Write-Host "  [HATA] Servis CVE kontrolü tamamlanamadı: $Message" -ForegroundColor Red
+        if ($isEn) { Write-Host "  [ERROR] Service CVE check failed: $Message" -ForegroundColor Red }
+        else { Write-Host "  [HATA] Servis CVE kontrolü tamamlanamadı: $Message" -ForegroundColor Red }
     }
     Write-Host ''
 }
@@ -1192,7 +1305,8 @@ function Write-SkCheckerLogReport {
     try {
         [System.IO.File]::WriteAllText($logPath, $sb.ToString(), [System.Text.Encoding]::UTF8)
         if (-not $Silent) {
-            Write-Host ("  [LOG] İşlem raporu kaydedildi: {0}" -f $logPath) -ForegroundColor Green
+            if ($isEn) { Write-Host ("  [LOG] Execution report saved: {0}" -f $logPath) -ForegroundColor Green }
+            else { Write-Host ("  [LOG] İşlem raporu kaydedildi: {0}" -f $logPath) -ForegroundColor Green }
             Write-Host ''
         }
         return $logPath
@@ -1203,14 +1317,16 @@ function Write-SkCheckerLogReport {
             $fallbackPath = Join-Path -Path $env:TEMP -ChildPath $fileName
             [System.IO.File]::WriteAllText($fallbackPath, $sb.ToString(), [System.Text.Encoding]::UTF8)
             if (-not $Silent) {
-                Write-Host ("  [LOG] Script dizini yazılamadı; işlem raporu kaydedildi: {0}" -f $fallbackPath) -ForegroundColor Yellow
+                if ($isEn) { Write-Host ("  [LOG] Script directory is not writable; report saved to: {0}" -f $fallbackPath) -ForegroundColor Yellow }
+                else { Write-Host ("  [LOG] Script dizini yazılamadı; işlem raporu kaydedildi: {0}" -f $fallbackPath) -ForegroundColor Yellow }
                 Write-Host ''
             }
             return $fallbackPath
         }
         catch {
             if (-not $Silent) {
-                Write-Host ("  [UYARI] Log dosyası oluşturulamadı: {0}" -f $_.Exception.Message) -ForegroundColor Yellow
+                if ($isEn) { Write-Host ("  [WARN] Failed to create log file: {0}" -f $_.Exception.Message) -ForegroundColor Yellow }
+                else { Write-Host ("  [UYARI] Log dosyası oluşturulamadı: {0}" -f $_.Exception.Message) -ForegroundColor Yellow }
                 Write-Host ''
             }
             return $null

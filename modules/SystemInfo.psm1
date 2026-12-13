@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Get-SafeProperty {
@@ -195,29 +195,55 @@ function Show-WindowsVersionInfo {
     )
 
     process {
+        $isEn = ($env:SK_LANG -eq 'en')
         $installDateText = if ($VersionInfo.InstallDate) {
-            $VersionInfo.InstallDate.ToString('dd.MM.yyyy HH:mm:ss')
+            if ($isEn) {
+                $VersionInfo.InstallDate.ToString('yyyy-MM-dd HH:mm:ss')
+            }
+            else {
+                $VersionInfo.InstallDate.ToString('dd.MM.yyyy HH:mm:ss')
+            }
         }
         else {
-            'Bilinmiyor'
+            if ($isEn) { 'Unknown' } else { 'Bilinmiyor' }
         }
 
         Write-Host ''
         Write-Host '============================================================' -ForegroundColor Cyan
-        Write-Host '                 Sk Updater - Sistem Bilgisi                ' -ForegroundColor White
+        if ($isEn) {
+            Write-Host '              Sk Checker - System Information               ' -ForegroundColor White
+        }
+        else {
+            Write-Host '                 Sk Checker - Sistem Bilgisi                ' -ForegroundColor White
+        }
         Write-Host '============================================================' -ForegroundColor Cyan
 
-        $rows = @(
-            @{ Label = 'İşletim Sistemi'; Value = $VersionInfo.OSName; Color = 'Green' }
-            @{ Label = 'Sürüm (Feature)'; Value = $VersionInfo.DisplayVersion; Color = 'White' }
-            @{ Label = 'Tam Versiyon';    Value = $VersionInfo.FullVersion; Color = 'Yellow' }
-            @{ Label = 'Build / UBR';     Value = "$($VersionInfo.FullBuild) (Build: $($VersionInfo.BuildNumber), UBR: $($VersionInfo.UBR))"; Color = 'Yellow' }
-            @{ Label = 'Sürüm Türü';      Value = "$($VersionInfo.Edition) ($($VersionInfo.InstallationType))"; Color = 'White' }
-            @{ Label = 'Mimari';          Value = $VersionInfo.Architecture; Color = 'White' }
-            @{ Label = 'BuildLabEx';      Value = $VersionInfo.BuildLabEx; Color = 'DarkGray' }
-            @{ Label = 'Kurulum Tarihi';  Value = $installDateText; Color = 'White' }
-            @{ Label = 'PowerShell';      Value = $VersionInfo.PowerShellVersion; Color = 'DarkGray' }
-        )
+        if ($isEn) {
+            $rows = @(
+                @{ Label = 'Operating System'; Value = $VersionInfo.OSName; Color = 'Green' }
+                @{ Label = 'Feature Version';  Value = $VersionInfo.DisplayVersion; Color = 'White' }
+                @{ Label = 'Full Version';     Value = $VersionInfo.FullVersion; Color = 'Yellow' }
+                @{ Label = 'Build / UBR';      Value = "$($VersionInfo.FullBuild) (Build: $($VersionInfo.BuildNumber), UBR: $($VersionInfo.UBR))"; Color = 'Yellow' }
+                @{ Label = 'Edition';          Value = "$($VersionInfo.Edition) ($($VersionInfo.InstallationType))"; Color = 'White' }
+                @{ Label = 'Architecture';     Value = $VersionInfo.Architecture; Color = 'White' }
+                @{ Label = 'BuildLabEx';       Value = $VersionInfo.BuildLabEx; Color = 'DarkGray' }
+                @{ Label = 'Install Date';     Value = $installDateText; Color = 'White' }
+                @{ Label = 'PowerShell';       Value = $VersionInfo.PowerShellVersion; Color = 'DarkGray' }
+            )
+        }
+        else {
+            $rows = @(
+                @{ Label = 'İşletim Sistemi'; Value = $VersionInfo.OSName; Color = 'Green' }
+                @{ Label = 'Sürüm (Feature)'; Value = $VersionInfo.DisplayVersion; Color = 'White' }
+                @{ Label = 'Tam Versiyon';    Value = $VersionInfo.FullVersion; Color = 'Yellow' }
+                @{ Label = 'Build / UBR';     Value = "$($VersionInfo.FullBuild) (Build: $($VersionInfo.BuildNumber), UBR: $($VersionInfo.UBR))"; Color = 'Yellow' }
+                @{ Label = 'Sürüm Türü';      Value = "$($VersionInfo.Edition) ($($VersionInfo.InstallationType))"; Color = 'White' }
+                @{ Label = 'Mimari';          Value = $VersionInfo.Architecture; Color = 'White' }
+                @{ Label = 'BuildLabEx';      Value = $VersionInfo.BuildLabEx; Color = 'DarkGray' }
+                @{ Label = 'Kurulum Tarihi';  Value = $installDateText; Color = 'White' }
+                @{ Label = 'PowerShell';      Value = $VersionInfo.PowerShellVersion; Color = 'DarkGray' }
+            )
+        }
 
         foreach ($row in $rows) {
             Write-Host ("  {0,-18}: " -f $row.Label) -NoNewline -ForegroundColor Gray

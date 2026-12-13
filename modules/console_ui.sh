@@ -232,10 +232,18 @@ write_scan_error() {
     local scope="$1"
     local message="$2"
     printf '\n'
-    if [[ "$scope" == "OsCve" ]]; then
-        printf '  %b[HATA] İşletim sistemi repo/CVE kontrolü tamamlanamadı: %s%b\n' "$C_RED" "$message" "$C_RESET"
+    if is_en; then
+        if [[ "$scope" == "OsCve" ]]; then
+            printf '  %b[ERROR] Operating system repo/CVE check failed: %s%b\n' "$C_RED" "$message" "$C_RESET"
+        else
+            printf '  %b[ERROR] Service CVE check failed: %s%b\n' "$C_RED" "$message" "$C_RESET"
+        fi
     else
-        printf '  %b[HATA] Servis CVE kontrolü tamamlanamadı: %s%b\n' "$C_RED" "$message" "$C_RESET"
+        if [[ "$scope" == "OsCve" ]]; then
+            printf '  %b[HATA] İşletim sistemi repo/CVE kontrolü tamamlanamadı: %s%b\n' "$C_RED" "$message" "$C_RESET"
+        else
+            printf '  %b[HATA] Servis CVE kontrolü tamamlanamadı: %s%b\n' "$C_RED" "$message" "$C_RESET"
+        fi
     fi
     printf '\n'
 }
@@ -258,45 +266,89 @@ show_completion_summary() {
     (( gen_excl < 0 )) && gen_excl=0
 
     printf '\n%b%s%b\n' "$C_GREEN" "$line" "$C_RESET"
-    printf '%b          İŞLEM TAMAMLANDI - DİSTRO REPO & CVE ÇÖZÜM ÖZETİ             %b\n' "$C_WHITE" "$C_RESET"
-    printf '%b%s%b\n' "$C_GREEN" "$line" "$C_RESET"
-    printf '  %bSistem            : %s (Kernel: %s, Repo: %s)%b\n' "$C_WHITE" "$SYS_OS_NAME" "$SYS_KERNEL_VERSION" "$SYS_PKG_MANAGER" "$C_RESET"
-    printf '  %bTamamlanma Süresi : %s sn%b\n' "$C_DARKGRAY" "$elapsed_sec" "$C_RESET"
+    if is_en; then
+        printf '%b          SCAN COMPLETED - DISTRO REPO & CVE REMEDIATION SUMMARY        %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_GREEN" "$line" "$C_RESET"
+        printf '  %bSystem            : %s (Kernel: %s, Repo: %s)%b\n' "$C_WHITE" "$SYS_OS_NAME" "$SYS_KERNEL_VERSION" "$SYS_PKG_MANAGER" "$C_RESET"
+        printf '  %bElapsed Time      : %s sec%b\n' "$C_DARKGRAY" "$elapsed_sec" "$C_RESET"
+    else
+        printf '%b          İŞLEM TAMAMLANDI - DİSTRO REPO & CVE ÇÖZÜM ÖZETİ             %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_GREEN" "$line" "$C_RESET"
+        printf '  %bSistem            : %s (Kernel: %s, Repo: %s)%b\n' "$C_WHITE" "$SYS_OS_NAME" "$SYS_KERNEL_VERSION" "$SYS_PKG_MANAGER" "$C_RESET"
+        printf '  %bTamamlanma Süresi : %s sn%b\n' "$C_DARKGRAY" "$elapsed_sec" "$C_RESET"
+    fi
     if [[ "${OPT_SKIP_CVE:-0}" -eq 0 && -n "${REPO_REFRESH_STATUS:-}" ]]; then
         local ref_c="$C_DARKGRAY"
+        local ref_lbl="$REPO_REFRESH_STATUS"
         [[ "$REPO_REFRESH_STATUS" == "Güncellendi" ]] && ref_c="$C_GREEN"
         [[ "$REPO_REFRESH_STATUS" == "Başarısız" ]] && ref_c="$C_YELLOW"
-        printf '  %bRepo Güncelleme   : %b%s%b%b (%s)%b\n' \
-            "$C_WHITE" "$ref_c" "$REPO_REFRESH_STATUS" "$C_RESET" \
-            "$C_DARKGRAY" "$(truncate_str "${REPO_REFRESH_DETAIL:-$SYS_PKG_MANAGER}" 68)" "$C_RESET"
+        if is_en; then
+            case "$REPO_REFRESH_STATUS" in
+                "Güncellendi") ref_lbl="Updated" ;;
+                "Başarısız")   ref_lbl="Failed" ;;
+                "Atlandı")     ref_lbl="Skipped" ;;
+            esac
+            printf '  %bRepo Refresh      : %b%s%b%b (%s)%b\n' \
+                "$C_WHITE" "$ref_c" "$ref_lbl" "$C_RESET" \
+                "$C_DARKGRAY" "$(truncate_str "${REPO_REFRESH_DETAIL:-$SYS_PKG_MANAGER}" 68)" "$C_RESET"
+        else
+            printf '  %bRepo Güncelleme   : %b%s%b%b (%s)%b\n' \
+                "$C_WHITE" "$ref_c" "$REPO_REFRESH_STATUS" "$C_RESET" \
+                "$C_DARKGRAY" "$(truncate_str "${REPO_REFRESH_DETAIL:-$SYS_PKG_MANAGER}" 68)" "$C_RESET"
+        fi
     fi
 
     # 1. Distro Repo CVE Özeti (Yalnızca CVE kodlu paketler)
     if [[ "${OPT_SKIP_CVE:-0}" -eq 1 || -n "${OS_SCAN_ERROR:-}" ]]; then
-        printf '  %bLinux CVE Durumu  : OS repo/CVE kontrolü atlandı veya tamamlanamadı.%b\n' "$C_YELLOW" "$C_RESET"
-    elif (( cve_cnt > 0 )); then
-        printf '  %bLinux CVE Durumu  : %d adet CVE tespit edildi -> %d hedef paket güncellenecek (%s):%b\n' \
-            "$C_RED" "$cve_cnt" "$tgt_cnt" "$SYS_PKG_MANAGER" "$C_RESET"
-        if (( gen_excl > 0 )); then
-            printf '  %b                    (%d genel paket güncellemesi CVE kodu olmadığı için kapsam dışı bırakıldı.)%b\n' \
-                "$C_DARKGRAY" "$gen_excl" "$C_RESET"
+        if is_en; then
+            printf '  %bLinux CVE Status  : OS repo/CVE scan was skipped or could not be completed.%b\n' "$C_YELLOW" "$C_RESET"
+        else
+            printf '  %bLinux CVE Durumu  : OS repo/CVE kontrolü atlandı veya tamamlanamadı.%b\n' "$C_YELLOW" "$C_RESET"
         fi
-        printf '\n  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
-        printf '  %b%-18s %-10s %-18s %-8s %s%b\n' "$C_GRAY" "CVE KODU" "ÖNEM" "PAKET" "REPO" "HEDEF SÜRÜM" "$C_RESET"
+    elif (( cve_cnt > 0 )); then
+        if is_en; then
+            printf '  %bLinux CVE Status  : %d CVE(s) detected -> %d target package(s) to update (%s):%b\n' \
+                "$C_RED" "$cve_cnt" "$tgt_cnt" "$SYS_PKG_MANAGER" "$C_RESET"
+            if (( gen_excl > 0 )); then
+                printf '  %b                    (%d general package upgrade(s) excluded due to no CVE ID.)%b\n' \
+                    "$C_DARKGRAY" "$gen_excl" "$C_RESET"
+            fi
+            printf '\n  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
+            printf '  %b%-18s %-10s %-18s %-8s %s%b\n' "$C_GRAY" "CVE ID" "SEVERITY" "PACKAGE" "REPO" "TARGET VERSION" "$C_RESET"
+        else
+            printf '  %bLinux CVE Durumu  : %d adet CVE tespit edildi -> %d hedef paket güncellenecek (%s):%b\n' \
+                "$C_RED" "$cve_cnt" "$tgt_cnt" "$SYS_PKG_MANAGER" "$C_RESET"
+            if (( gen_excl > 0 )); then
+                printf '  %b                    (%d genel paket güncellemesi CVE kodu olmadığı için kapsam dışı bırakıldı.)%b\n' \
+                    "$C_DARKGRAY" "$gen_excl" "$C_RESET"
+            fi
+            printf '\n  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
+            printf '  %b%-18s %-10s %-18s %-8s %s%b\n' "$C_GRAY" "CVE KODU" "ÖNEM" "PAKET" "REPO" "HEDEF SÜRÜM" "$C_RESET"
+        fi
         printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
 
         local shown=0
         local cve sev cvss pkg cur fix repo can_pull rst st reason url title
         while IFS=$'\t' read -r cve sev cvss pkg cur fix repo can_pull rst st reason url title; do
             if (( shown >= 15 )); then
-                printf '  %b... ve %d CVE daha (tümü için menüden [2] seçin).%b\n' "$C_DARKGRAY" $(( cve_cnt - shown )) "$C_RESET"
+                if is_en; then
+                    printf '  %b... and %d more CVE(s) (select [2] from the menu for the full list).%b\n' "$C_DARKGRAY" $(( cve_cnt - shown )) "$C_RESET"
+                else
+                    printf '  %b... ve %d CVE daha (tümü için menüden [2] seçin).%b\n' "$C_DARKGRAY" $(( cve_cnt - shown )) "$C_RESET"
+                fi
                 break
             fi
             local sev_c="$C_GRAY"
             [[ "$sev" == "Critical" ]] && sev_c="$C_RED"
             [[ "$sev" == "Important" ]] && sev_c="$C_YELLOW"
-            local r_txt="Mevcut" r_c="$C_GREEN"
-            [[ "$can_pull" -eq 0 ]] && { r_txt="YOK"; r_c="$C_RED"; }
+            local r_txt r_c="$C_GREEN"
+            if is_en; then
+                r_txt="Avail"
+                [[ "$can_pull" -eq 0 ]] && { r_txt="NONE"; r_c="$C_RED"; }
+            else
+                r_txt="Mevcut"
+                [[ "$can_pull" -eq 0 ]] && { r_txt="YOK"; r_c="$C_RED"; }
+            fi
             printf '  %b%-18s%b %b%-10s%b %b%-18s%b %b%-8s%b %b%s%b\n' \
                 "$C_WHITE" "$(truncate_str "$cve" 17)" "$C_RESET" \
                 "$sev_c" "$sev" "$C_RESET" \
@@ -306,26 +358,42 @@ show_completion_summary() {
             shown=$(( shown + 1 ))
         done < "$cve_file"
     else
-        printf '  %bLinux CVE Durumu  : Eksik CVE kodu tespit edilmedi (güncellenecek CVE paketi yok).%b\n' \
-            "$C_GREEN" "$C_RESET"
-        if (( gen_excl > 0 )); then
-            printf '  %b                    (Repodaki %d genel paket güncellemesi CVE kodu olmadığı için atlandı.)%b\n' \
-                "$C_DARKGRAY" "$gen_excl" "$C_RESET"
+        if is_en; then
+            printf '  %bLinux CVE Status  : No missing CVE IDs detected (no CVE packages to update).%b\n' "$C_GREEN" "$C_RESET"
+            if (( gen_excl > 0 )); then
+                printf '  %b                    (%d general repo package upgrade(s) skipped due to no CVE ID.)%b\n' "$C_DARKGRAY" "$gen_excl" "$C_RESET"
+            fi
+        else
+            printf '  %bLinux CVE Durumu  : Eksik CVE kodu tespit edilmedi (güncellenecek CVE paketi yok).%b\n' "$C_GREEN" "$C_RESET"
+            if (( gen_excl > 0 )); then
+                printf '  %b                    (Repodaki %d genel paket güncellemesi CVE kodu olmadığı için atlandı.)%b\n' "$C_DARKGRAY" "$gen_excl" "$C_RESET"
+            fi
         fi
     fi
 
     # 2. Repodan Çekilemeyenler Özeti (Kullanıcının temel talebi!)
     if (( nr_cnt > 0 )); then
-        printf '\n  %bRepodan Çekilemeyenler: %d adet öğe %s depolarından otomatik güncellenemiyor:%b\n' \
-            "$C_YELLOW" "$nr_cnt" "$SYS_PKG_MANAGER" "$C_RESET"
-        printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
-        printf '  %b%-22s %-26s %s%b\n' "$C_GRAY" "ÖĞE / PAKET" "KATEGORİ" "NEDEN" "$C_RESET"
+        if is_en; then
+            printf '\n  %bNon-Repo / Held   : %d item(s) cannot be automatically updated from %s repos:%b\n' \
+                "$C_YELLOW" "$nr_cnt" "$SYS_PKG_MANAGER" "$C_RESET"
+            printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
+            printf '  %b%-22s %-26s %s%b\n' "$C_GRAY" "ITEM / PACKAGE" "CATEGORY" "REASON" "$C_RESET"
+        else
+            printf '\n  %bRepodan Çekilemeyenler: %d adet öğe %s depolarından otomatik güncellenemiyor:%b\n' \
+                "$C_YELLOW" "$nr_cnt" "$SYS_PKG_MANAGER" "$C_RESET"
+            printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
+            printf '  %b%-22s %-26s %s%b\n' "$C_GRAY" "ÖĞE / PAKET" "KATEGORİ" "NEDEN" "$C_RESET"
+        fi
 
         local nr_shown=0
         local n_name n_ver n_cat n_src n_rsn n_act
         while IFS=$'\t' read -r n_name n_ver n_cat n_src n_rsn n_act; do
             if (( nr_shown >= 10 )); then
-                printf '  %b... ve %d öğe daha (tam liste için menüden [3] seçin).%b\n' "$C_DARKGRAY" $(( nr_cnt - nr_shown )) "$C_RESET"
+                if is_en; then
+                    printf '  %b... and %d more item(s) (select [3] from the menu for the full list).%b\n' "$C_DARKGRAY" $(( nr_cnt - nr_shown )) "$C_RESET"
+                else
+                    printf '  %b... ve %d öğe daha (tam liste için menüden [3] seçin).%b\n' "$C_DARKGRAY" $(( nr_cnt - nr_shown )) "$C_RESET"
+                fi
                 break
             fi
             printf '  %b%-22s%b %b%-26s%b %b%s%b\n' \
@@ -335,37 +403,67 @@ show_completion_summary() {
             nr_shown=$(( nr_shown + 1 ))
         done < <(awk -F'\t' '!seen[$1 "|" $3]++' "$nr_file")
     else
-        printf '  %bRepodan Çekilemeyenler: Yok (tüm paket ve servisler distro reposundan yönetiliyor).%b\n' "$C_GREEN" "$C_RESET"
+        if is_en; then
+            printf '  %bNon-Repo / Held   : None (all packages and services are managed by distro repos).%b\n' "$C_GREEN" "$C_RESET"
+        else
+            printf '  %bRepodan Çekilemeyenler: Yok (tüm paket ve servisler distro reposundan yönetiliyor).%b\n' "$C_GREEN" "$C_RESET"
+        fi
     fi
 
     # 3. Servis Bazlı Eksik CVE Özeti
     if [[ "${OPT_SKIP_SERVICES:-0}" -eq 0 && -z "${SVC_SCAN_ERROR:-}" ]]; then
         if (( tp_miss_cnt > 0 )); then
-            printf '\n  %b3. Parti / Daemon : %d adet eksik servis CVE bulundu:%b\n' "$C_RED" "$tp_miss_cnt" "$C_RESET"
-            printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
-            printf '  %b%-16s %-10s %-20s %s%b\n' "$C_GRAY" "CVE KODU" "ÖNEM" "SERVİS / ÜRÜN" "ÖNERİLEN ÇÖZÜM" "$C_RESET"
+            if is_en; then
+                printf '\n  %b3rd-Party / Daemon: %d missing service CVE(s) found:%b\n' "$C_RED" "$tp_miss_cnt" "$C_RESET"
+                printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
+                printf '  %b%-16s %-10s %-20s %s%b\n' "$C_GRAY" "CVE ID" "SEVERITY" "SERVICE / PRODUCT" "RECOMMENDED ACTION" "$C_RESET"
+            else
+                printf '\n  %b3. Parti / Daemon : %d adet eksik servis CVE bulundu:%b\n' "$C_RED" "$tp_miss_cnt" "$C_RESET"
+                printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
+                printf '  %b%-16s %-10s %-20s %s%b\n' "$C_GRAY" "CVE KODU" "ÖNEM" "SERVİS / ÜRÜN" "ÖNERİLEN ÇÖZÜM" "$C_RESET"
+            fi
             local f_cve f_sev f_cvss f_comp f_unit f_st f_ver f_stat f_rem f_rsn f_url f_up f_pkg f_rst f_title
             while IFS=$'\t' read -r f_cve f_sev f_cvss f_comp f_unit f_st f_ver f_stat f_rem f_rsn f_url f_up f_pkg f_rst f_title; do
                 [[ "$f_stat" != "Eksik" ]] && continue
                 printf '  %b%-16s %-10s %-20s %s%b\n' "$C_YELLOW" "$f_cve" "$f_sev" "$(truncate_str "$f_comp" 19)" "$f_rem" "$C_RESET"
             done < "$tp_finds"
         else
-            printf '  %bServis Durumu     : Taranan servislerde ek NVD açığı tespit edilmedi (%d servis, %d repo dışı).%b\n' \
-                "$C_GREEN" "$SVC_TOTAL_COUNT" "$SVC_NON_REPO_COUNT" "$C_RESET"
+            if is_en; then
+                printf '  %bService Status    : No additional NVD vulnerabilities detected (%d services, %d non-repo).%b\n' \
+                    "$C_GREEN" "$SVC_TOTAL_COUNT" "$SVC_NON_REPO_COUNT" "$C_RESET"
+            else
+                printf '  %bServis Durumu     : Taranan servislerde ek NVD açığı tespit edilmedi (%d servis, %d repo dışı).%b\n' \
+                    "$C_GREEN" "$SVC_TOTAL_COUNT" "$SVC_NON_REPO_COUNT" "$C_RESET"
+            fi
         fi
     fi
 
     # 4. Konteyner / Kubernetes CVE Özeti
     if [[ "${OPT_SKIP_CONTAINERS:-0}" -eq 0 ]]; then
         if (( ${CTR_TOTAL_COUNT:-0} == 0 )); then
-            printf '  %bKonteyner / K8s   : Çalışan konteyner/pod tespit edilmedi.%b\n' "$C_DARKGRAY" "$C_RESET"
+            if is_en; then
+                printf '  %bContainers / K8s  : No running containers or pods detected.%b\n' "$C_DARKGRAY" "$C_RESET"
+            else
+                printf '  %bKonteyner / K8s   : Çalışan konteyner/pod tespit edilmedi.%b\n' "$C_DARKGRAY" "$C_RESET"
+            fi
         elif (( ${CTR_CVE_COUNT:-0} > 0 )); then
-            printf '  %bKonteyner / K8s   : %d CVE tespit edildi (%d konteyner, %d imaj | %s - %s)%b\n' \
-                "$C_RED" "$CTR_CVE_COUNT" "$CTR_TOTAL_COUNT" "$CTR_UNIQUE_IMAGES" "${CTR_RUNTIMES_FOUND:--}" "${CTR_SCANNER_ENGINE:--}" "$C_RESET"
-            printf '  %b                    (Detay ve imaj güncelleme önerileri için menüden [7] seçin.)%b\n' "$C_DARKGRAY" "$C_RESET"
+            if is_en; then
+                printf '  %bContainers / K8s  : %d CVE(s) detected (%d containers, %d images | %s - %s)%b\n' \
+                    "$C_RED" "$CTR_CVE_COUNT" "$CTR_TOTAL_COUNT" "$CTR_UNIQUE_IMAGES" "${CTR_RUNTIMES_FOUND:--}" "${CTR_SCANNER_ENGINE:--}" "$C_RESET"
+                printf '  %b                    (Select [7] from the menu for details and image update recommendations.)%b\n' "$C_DARKGRAY" "$C_RESET"
+            else
+                printf '  %bKonteyner / K8s   : %d CVE tespit edildi (%d konteyner, %d imaj | %s - %s)%b\n' \
+                    "$C_RED" "$CTR_CVE_COUNT" "$CTR_TOTAL_COUNT" "$CTR_UNIQUE_IMAGES" "${CTR_RUNTIMES_FOUND:--}" "${CTR_SCANNER_ENGINE:--}" "$C_RESET"
+                printf '  %b                    (Detay ve imaj güncelleme önerileri için menüden [7] seçin.)%b\n' "$C_DARKGRAY" "$C_RESET"
+            fi
         else
-            printf '  %bKonteyner / K8s   : %d çalışan konteyner (%d imaj | %s) tarandı, eksik CVE bulunmadı.%b\n' \
-                "$C_GREEN" "$CTR_TOTAL_COUNT" "$CTR_UNIQUE_IMAGES" "${CTR_RUNTIMES_FOUND:--}" "$C_RESET"
+            if is_en; then
+                printf '  %bContainers / K8s  : %d running container(s) (%d image(s) | %s) scanned, no missing CVEs found.%b\n' \
+                    "$C_GREEN" "$CTR_TOTAL_COUNT" "$CTR_UNIQUE_IMAGES" "${CTR_RUNTIMES_FOUND:--}" "$C_RESET"
+            else
+                printf '  %bKonteyner / K8s   : %d çalışan konteyner (%d imaj | %s) tarandı, eksik CVE bulunmadı.%b\n' \
+                    "$C_GREEN" "$CTR_TOTAL_COUNT" "$CTR_UNIQUE_IMAGES" "${CTR_RUNTIMES_FOUND:--}" "$C_RESET"
+            fi
         fi
     fi
 
@@ -952,14 +1050,22 @@ write_linux_execution_log() {
         printf '%s\n' "$line"
     } > "$log_path" 2>/dev/null || {
         if [[ "${OPT_JSON:-0}" -eq 0 ]]; then
-            printf '  %b[UYARI] Log dosyası yazılamadı: %s%b\n\n' "$C_YELLOW" "$log_path" "$C_RESET"
+            if is_en; then
+                printf '  %b[WARN] Failed to write log file: %s%b\n\n' "$C_YELLOW" "$log_path" "$C_RESET"
+            else
+                printf '  %b[UYARI] Log dosyası yazılamadı: %s%b\n\n' "$C_YELLOW" "$log_path" "$C_RESET"
+            fi
         fi
         return 1
     }
 
     SK_LAST_LOG_PATH="$log_path"
     if [[ "${OPT_JSON:-0}" -eq 0 ]]; then
-        printf '  %b[LOG] İşlem raporu kaydedildi: %s%b\n\n' "$C_GREEN" "$log_path" "$C_RESET"
+        if is_en; then
+            printf '  %b[LOG] Execution report saved: %s%b\n\n' "$C_GREEN" "$log_path" "$C_RESET"
+        else
+            printf '  %b[LOG] İşlem raporu kaydedildi: %s%b\n\n' "$C_GREEN" "$log_path" "$C_RESET"
+        fi
     fi
     return 0
 }

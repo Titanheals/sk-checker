@@ -315,9 +315,11 @@ function Send-SkGraphMail {
     }
     catch { }
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $recipients = @($To -split '[,;]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
     if ($recipients.Count -eq 0) {
-        throw 'En az bir geçerli alıcı e-posta adresi gereklidir.'
+        if ($isEn) { throw 'At least one valid recipient email address is required.' }
+        else { throw 'En az bir geçerli alıcı e-posta adresi gereklidir.' }
     }
 
     $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($ClientSecret)
@@ -358,14 +360,16 @@ function Send-SkGraphMail {
             }
             catch { }
         }
-        throw "Microsoft Graph token hatası: $errDetail"
+        if ($isEn) { throw "Microsoft Graph token error: $errDetail" }
+        else { throw "Microsoft Graph token hatası: $errDetail" }
     }
     finally {
         $plainSecret = ''
     }
 
     if ([string]::IsNullOrWhiteSpace($accessToken)) {
-        throw 'Microsoft Graph access_token alınamadı.'
+        if ($isEn) { throw 'Failed to acquire Microsoft Graph access_token.' }
+        else { throw 'Microsoft Graph access_token alınamadı.' }
     }
 
     $toObjs = @($recipients | ForEach-Object { @{ emailAddress = @{ address = $_ } } })
@@ -423,7 +427,8 @@ function Send-SkGraphMail {
             }
             catch { }
         }
-        throw "Microsoft Graph sendMail hatası: $errDetail"
+        if ($isEn) { throw "Microsoft Graph sendMail error: $errDetail" }
+        else { throw "Microsoft Graph sendMail hatası: $errDetail" }
     }
 }
 
@@ -451,10 +456,12 @@ function Send-SkSmtpMail {
     }
     catch { }
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $fromAddr = if (-not [string]::IsNullOrWhiteSpace($From)) { $From } elseif (-not [string]::IsNullOrWhiteSpace($Username)) { $Username } else { "sk-checker@$($env:COMPUTERNAME).local" }
     $recipients = @($To -split '[,;]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
     if ($recipients.Count -eq 0) {
-        throw 'En az bir geçerli alıcı e-posta adresi gereklidir.'
+        if ($isEn) { throw 'At least one valid recipient email address is required.' }
+        else { throw 'En az bir geçerli alıcı e-posta adresi gereklidir.' }
     }
 
     $mail = New-Object System.Net.Mail.MailMessage
@@ -535,22 +542,38 @@ function Invoke-SmtpSetupWizard {
     $prevTenant = if ($prev -and $prev.GraphTenantId) { $prev.GraphTenantId } else { '' }
     $prevClientId = if ($prev -and $prev.GraphClientId) { $prev.GraphClientId } else { '' }
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $wantsSmtp = [bool]$SkipInitialPrompt
     if (-not $SkipInitialPrompt) {
         while ($true) {
-            Write-Host '  Tarama raporunu e-posta (SMTP / Microsoft Graph) ile göndermek istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow
+            if ($isEn) {
+                Write-Host '  Do you want to send scan reports by email (SMTP / Microsoft Graph)? (Y/N): ' -NoNewline -ForegroundColor Yellow
+            }
+            else {
+                Write-Host '  Tarama raporunu e-posta (SMTP / Microsoft Graph) ile göndermek istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow
+            }
             $ans = Read-Host
             if ($null -eq $ans) { break }
             $up = $ans.Trim().ToUpperInvariant()
             if ($up -in @('E', 'EVET', 'Y', 'YES')) { $wantsSmtp = $true; Write-Host ''; break }
             if ($up -in @('H', 'HAYIR', 'HAYİR', 'N', 'NO')) {
                 Write-Host ''
-                Write-Host '  [BİLGİ] E-posta gönderimi eklenmedi; raporlar betik dizinindeki .log dosyasına yazılmaya devam edecek.' -ForegroundColor Yellow
+                if ($isEn) {
+                    Write-Host '  [INFO] Email delivery was not configured; reports will continue to be written to .log files in the logs folder.' -ForegroundColor Yellow
+                }
+                else {
+                    Write-Host '  [BİLGİ] E-posta gönderimi eklenmedi; raporlar betik dizinindeki .log dosyasına yazılmaya devam edecek.' -ForegroundColor Yellow
+                }
                 Write-Host ''
                 Save-SkSmtpConfig -RootDir $RootDir -Enabled $false
                 return [PSCustomObject]@{ Enabled = $false; Provider = 'smtp'; Host = ''; Port = 0; From = ''; To = '' }
             }
-            Write-Host '  Lütfen yalnızca E (Evet) veya H (Hayır) girin.' -ForegroundColor Red
+            if ($isEn) {
+                Write-Host '  Please enter Y (Yes) or N (No).' -ForegroundColor Red
+            }
+            else {
+                Write-Host '  Lütfen yalnızca E (Evet) veya H (Hayır) girin.' -ForegroundColor Red
+            }
         }
     }
 
@@ -560,14 +583,27 @@ function Invoke-SmtpSetupWizard {
 
     # E-posta sağlayıcı seçimi: Klasik SMTP veya Microsoft Graph API
     $selectedProvider = 'smtp'
-    Write-Host '  E-POSTA GÖNDERİM YÖNTEMİ SEÇİN:' -ForegroundColor Yellow
-    Write-Host '  [1] Klasik SMTP          (Sunucu / Port / TLS / Kullanıcı-Şifre)' -ForegroundColor White
-    Write-Host '  [2] Microsoft Graph API  (Entra ID / M365 - Tenant ID, Client ID, Secret)' -ForegroundColor Cyan
-    Write-Host '  [0] İptal' -ForegroundColor DarkGray
+    if ($isEn) {
+        Write-Host '  SELECT EMAIL DELIVERY METHOD:' -ForegroundColor Yellow
+        Write-Host '  [1] Classic SMTP         (Server / Port / TLS / Username-Password)' -ForegroundColor White
+        Write-Host '  [2] Microsoft Graph API  (Entra ID / M365 - Tenant ID, Client ID, Secret)' -ForegroundColor Cyan
+        Write-Host '  [0] Cancel' -ForegroundColor DarkGray
+    }
+    else {
+        Write-Host '  E-POSTA GÖNDERİM YÖNTEMİ SEÇİN:' -ForegroundColor Yellow
+        Write-Host '  [1] Klasik SMTP          (Sunucu / Port / TLS / Kullanıcı-Şifre)' -ForegroundColor White
+        Write-Host '  [2] Microsoft Graph API  (Entra ID / M365 - Tenant ID, Client ID, Secret)' -ForegroundColor Cyan
+        Write-Host '  [0] İptal' -ForegroundColor DarkGray
+    }
     Write-Host ''
     $defP = if ($prevProv -eq 'graph') { '2' } else { '1' }
     while ($true) {
-        Write-Host ("  Yöntem seçiminiz (0-2) [{0}]: " -f $defP) -NoNewline -ForegroundColor Yellow
+        if ($isEn) {
+            Write-Host ("  Method choice (0-2) [{0}]: " -f $defP) -NoNewline -ForegroundColor Yellow
+        }
+        else {
+            Write-Host ("  Yöntem seçiminiz (0-2) [{0}]: " -f $defP) -NoNewline -ForegroundColor Yellow
+        }
         $pChoice = Read-Host
         if ($null -eq $pChoice) { return [PSCustomObject]@{ Enabled = $false; Provider = 'smtp'; Host = ''; Port = 0; From = ''; To = '' } }
         $pTrim = $pChoice.Trim()
@@ -576,66 +612,84 @@ function Invoke-SmtpSetupWizard {
             '1' { $selectedProvider = 'smtp'; Write-Host ''; break }
             '2' { $selectedProvider = 'graph'; Write-Host ''; break }
             '0' { Write-Host ''; return [PSCustomObject]@{ Enabled = $false; Provider = 'smtp'; Host = ''; Port = 0; From = ''; To = '' } }
-            default { Write-Host '  Lütfen 0, 1 veya 2 girin.' -ForegroundColor Red }
+            default {
+                if ($isEn) { Write-Host '  Please enter 0, 1, or 2.' -ForegroundColor Red }
+                else { Write-Host '  Lütfen 0, 1 veya 2 girin.' -ForegroundColor Red }
+            }
         }
         if ($pTrim -in @('1', '2')) { break }
     }
 
     if ($selectedProvider -eq 'graph') {
         while ($true) {
-            Write-Host '  --- Microsoft Graph API (Mail.Send) Ayarları ---' -ForegroundColor Cyan
-            Write-Host '  [i] Entra ID uygulamasında "Mail.Send" (Application) izni ve Admin Consent gereklidir.' -ForegroundColor DarkGray
+            if ($isEn) {
+                Write-Host '  --- Microsoft Graph API (Mail.Send) Settings ---' -ForegroundColor Cyan
+                Write-Host '  [i] The Entra ID app requires "Mail.Send" (Application) permission with Admin Consent.' -ForegroundColor DarkGray
+            }
+            else {
+                Write-Host '  --- Microsoft Graph API (Mail.Send) Ayarları ---' -ForegroundColor Cyan
+                Write-Host '  [i] Entra ID uygulamasında "Mail.Send" (Application) izni ve Admin Consent gereklidir.' -ForegroundColor DarkGray
+            }
             Write-Host ''
 
-            $tenHint = if ($prevTenant) { $prevTenant } else { 'gerekli' }
+            $tenHint = if ($prevTenant) { $prevTenant } elseif ($isEn) { 'required' } else { 'gerekli' }
             Write-Host ("  Tenant ID (Directory ID) [{0}] : " -f $tenHint) -NoNewline -ForegroundColor Yellow
             $inTen = Read-Host
             if ($null -eq $inTen) { break }
             $gTenant = if ([string]::IsNullOrWhiteSpace($inTen)) { $prevTenant } else { $inTen.Trim() }
             if ([string]::IsNullOrWhiteSpace($gTenant)) {
-                Write-Host '  [HATA] Tenant ID boş bırakılamaz.' -ForegroundColor Red
+                if ($isEn) { Write-Host '  [ERROR] Tenant ID cannot be empty.' -ForegroundColor Red }
+                else { Write-Host '  [HATA] Tenant ID boş bırakılamaz.' -ForegroundColor Red }
                 continue
             }
 
-            $cidHint = if ($prevClientId) { $prevClientId } else { 'gerekli' }
+            $cidHint = if ($prevClientId) { $prevClientId } elseif ($isEn) { 'required' } else { 'gerekli' }
             Write-Host ("  Client ID (Application ID) [{0}] : " -f $cidHint) -NoNewline -ForegroundColor Yellow
             $inCid = Read-Host
             if ($null -eq $inCid) { break }
             $gClientId = if ([string]::IsNullOrWhiteSpace($inCid)) { $prevClientId } else { $inCid.Trim() }
             if ([string]::IsNullOrWhiteSpace($gClientId)) {
-                Write-Host '  [HATA] Client ID boş bırakılamaz.' -ForegroundColor Red
+                if ($isEn) { Write-Host '  [ERROR] Client ID cannot be empty.' -ForegroundColor Red }
+                else { Write-Host '  [HATA] Client ID boş bırakılamaz.' -ForegroundColor Red }
                 continue
             }
 
-            Write-Host '  Client Secret (maskeli) : ' -NoNewline -ForegroundColor Yellow
+            if ($isEn) { Write-Host '  Client Secret (masked) : ' -NoNewline -ForegroundColor Yellow }
+            else { Write-Host '  Client Secret (maskeli) : ' -NoNewline -ForegroundColor Yellow }
             $gSecret = Read-Host -AsSecureString
             if ($null -eq $gSecret -or $gSecret.Length -eq 0) {
-                Write-Host '  [HATA] Client Secret boş bırakılamaz.' -ForegroundColor Red
+                if ($isEn) { Write-Host '  [ERROR] Client Secret cannot be empty.' -ForegroundColor Red }
+                else { Write-Host '  [HATA] Client Secret boş bırakılamaz.' -ForegroundColor Red }
                 continue
             }
 
-            $fromHint = if ($prevFrom) { $prevFrom } else { 'ör. rapor@sirket.com' }
-            Write-Host ("  Gönderici Posta Kutusu (From / UPN) [{0}] : " -f $fromHint) -NoNewline -ForegroundColor Yellow
+            $fromHint = if ($prevFrom) { $prevFrom } elseif ($isEn) { 'e.g. report@company.com' } else { 'ör. rapor@sirket.com' }
+            if ($isEn) { Write-Host ("  Sender Mailbox (From / UPN) [{0}] : " -f $fromHint) -NoNewline -ForegroundColor Yellow }
+            else { Write-Host ("  Gönderici Posta Kutusu (From / UPN) [{0}] : " -f $fromHint) -NoNewline -ForegroundColor Yellow }
             $inFrom = Read-Host
             if ($null -eq $inFrom) { break }
             $gFrom = if ([string]::IsNullOrWhiteSpace($inFrom)) { $prevFrom } else { $inFrom.Trim() }
             if ([string]::IsNullOrWhiteSpace($gFrom)) {
-                Write-Host '  [HATA] Gönderici posta kutusu (From) boş bırakılamaz.' -ForegroundColor Red
+                if ($isEn) { Write-Host '  [ERROR] Sender mailbox (From) cannot be empty.' -ForegroundColor Red }
+                else { Write-Host '  [HATA] Gönderici posta kutusu (From) boş bırakılamaz.' -ForegroundColor Red }
                 continue
             }
 
-            $toHint = if ($prevTo) { $prevTo } else { 'gerekli' }
-            Write-Host ("  Alıcı Adresi (To, çoklu için virgül) [{0}] : " -f $toHint) -NoNewline -ForegroundColor Yellow
+            $toHint = if ($prevTo) { $prevTo } elseif ($isEn) { 'required' } else { 'gerekli' }
+            if ($isEn) { Write-Host ("  Recipient Address (To, comma-separated for multiple) [{0}] : " -f $toHint) -NoNewline -ForegroundColor Yellow }
+            else { Write-Host ("  Alıcı Adresi (To, çoklu için virgül) [{0}] : " -f $toHint) -NoNewline -ForegroundColor Yellow }
             $inTo = Read-Host
             if ($null -eq $inTo) { break }
             $gTo = if ([string]::IsNullOrWhiteSpace($inTo)) { $prevTo } else { $inTo.Trim() }
             if ([string]::IsNullOrWhiteSpace($gTo)) {
-                Write-Host '  [HATA] En az bir alıcı e-posta adresi girilmelidir.' -ForegroundColor Red
+                if ($isEn) { Write-Host '  [ERROR] At least one recipient email address is required.' -ForegroundColor Red }
+                else { Write-Host '  [HATA] En az bir alıcı e-posta adresi girilmelidir.' -ForegroundColor Red }
                 continue
             }
 
             Write-Host ''
-            Write-Host ("  [*] Microsoft Graph OAuth2 token ve Mail.Send bağlantısı doğrulanıyor ({0})..." -f $gFrom) -ForegroundColor Cyan
+            if ($isEn) { Write-Host ("  [*] Verifying Microsoft Graph OAuth2 token and Mail.Send ({0})..." -f $gFrom) -ForegroundColor Cyan }
+            else { Write-Host ("  [*] Microsoft Graph OAuth2 token ve Mail.Send bağlantısı doğrulanıyor ({0})..." -f $gFrom) -ForegroundColor Cyan }
             $hostIp = Get-SkHostIpAddress
             $hostOs = Get-SkHostOsLabel
             $isEnMail = ($env:SK_LANG -eq 'en')
@@ -682,22 +736,26 @@ Durum      : OAuth2 kimlik doğrulaması ve e-posta gönderimi başarıyla tamam
                     -GraphClientId $gClientId `
                     -GraphSecureSecret $gSecret
 
-                Write-Host '  [OK] Microsoft Graph doğrulaması başarılı! Test e-postası gönderildi ve ayarlar DPAPI ile şifrelenerek kaydedildi.' -ForegroundColor Green
+                if ($isEn) { Write-Host '  [OK] Microsoft Graph verification succeeded! Test email sent and settings saved encrypted with DPAPI.' -ForegroundColor Green }
+                else { Write-Host '  [OK] Microsoft Graph doğrulaması başarılı! Test e-postası gönderildi ve ayarlar DPAPI ile şifrelenerek kaydedildi.' -ForegroundColor Green }
                 Write-Host ''
                 return [PSCustomObject]@{ Enabled = $true; Provider = 'graph'; Host = 'graph.microsoft.com'; Port = 443; From = $gFrom; To = $gTo }
             }
             catch {
-                Write-Host ("  [HATA] Microsoft Graph doğrulaması başarısız oldu: {0}" -f $_.Exception.Message) -ForegroundColor Red
+                if ($isEn) { Write-Host ("  [ERROR] Microsoft Graph verification failed: {0}" -f $_.Exception.Message) -ForegroundColor Red }
+                else { Write-Host ("  [HATA] Microsoft Graph doğrulaması başarısız oldu: {0}" -f $_.Exception.Message) -ForegroundColor Red }
                 Write-Host ''
                 $retry = $false
                 while ($true) {
-                    Write-Host '  Microsoft Graph bilgilerini tekrar girmek ister misiniz? (E = Tekrar dene, H = Vazgeç): ' -NoNewline -ForegroundColor Yellow
+                    if ($isEn) { Write-Host '  Do you want to re-enter Microsoft Graph credentials? (Y = Retry, N = Cancel): ' -NoNewline -ForegroundColor Yellow }
+                    else { Write-Host '  Microsoft Graph bilgilerini tekrar girmek ister misiniz? (E = Tekrar dene, H = Vazgeç): ' -NoNewline -ForegroundColor Yellow }
                     $rAns = Read-Host
                     if ($null -eq $rAns) { break }
                     $up = $rAns.Trim().ToUpperInvariant()
                     if ($up -in @('E', 'EVET', 'Y', 'YES')) { $retry = $true; Write-Host ''; break }
                     if ($up -in @('H', 'HAYIR', 'HAYİR', 'N', 'NO')) { $retry = $false; Write-Host ''; break }
-                    Write-Host '  Lütfen E veya H girin.' -ForegroundColor Red
+                    if ($isEn) { Write-Host '  Please enter Y or N.' -ForegroundColor Red }
+                    else { Write-Host '  Lütfen E veya H girin.' -ForegroundColor Red }
                 }
                 if (-not $retry) {
                     return [PSCustomObject]@{ Enabled = $false; Provider = 'graph'; Host = ''; Port = 0; From = ''; To = '' }
@@ -708,71 +766,84 @@ Durum      : OAuth2 kimlik doğrulaması ve e-posta gönderimi başarıyla tamam
     }
 
     while ($true) {
-        Write-Host '  --- Klasik SMTP E-Posta Ayarları ---' -ForegroundColor Cyan
+        if ($isEn) { Write-Host '  --- Classic SMTP Email Settings ---' -ForegroundColor Cyan }
+        else { Write-Host '  --- Klasik SMTP E-Posta Ayarları ---' -ForegroundColor Cyan }
 
-        $hostHint = if ($prevHost) { $prevHost } else { 'ör. smtp.gmail.com' }
-        Write-Host ("  SMTP Sunucusu [{0}] : " -f $hostHint) -NoNewline -ForegroundColor Yellow
+        $hostHint = if ($prevHost) { $prevHost } elseif ($isEn) { 'e.g. smtp.gmail.com' } else { 'ör. smtp.gmail.com' }
+        if ($isEn) { Write-Host ("  SMTP Server [{0}] : " -f $hostHint) -NoNewline -ForegroundColor Yellow }
+        else { Write-Host ("  SMTP Sunucusu [{0}] : " -f $hostHint) -NoNewline -ForegroundColor Yellow }
         $inHost = Read-Host
         if ($null -eq $inHost) { break }
         $smtpHost = if ([string]::IsNullOrWhiteSpace($inHost)) { $prevHost } else { $inHost.Trim() }
         if ([string]::IsNullOrWhiteSpace($smtpHost)) {
-            Write-Host '  [HATA] SMTP sunucusu boş bırakılamaz.' -ForegroundColor Red
+            if ($isEn) { Write-Host '  [ERROR] SMTP server cannot be empty.' -ForegroundColor Red }
+            else { Write-Host '  [HATA] SMTP sunucusu boş bırakılamaz.' -ForegroundColor Red }
             continue
         }
 
-        Write-Host ("  SMTP Portu [{0}] : " -f $prevPort) -NoNewline -ForegroundColor Yellow
+        if ($isEn) { Write-Host ("  SMTP Port [{0}] : " -f $prevPort) -NoNewline -ForegroundColor Yellow }
+        else { Write-Host ("  SMTP Portu [{0}] : " -f $prevPort) -NoNewline -ForegroundColor Yellow }
         $inPort = Read-Host
         if ($null -eq $inPort) { break }
         $inPort = $inPort.Trim()
         $portNum = $prevPort
         if (-not [string]::IsNullOrWhiteSpace($inPort)) {
             if (-not ([int]::TryParse($inPort, [ref]$portNum) -and $portNum -ge 1 -and $portNum -le 65535)) {
-                Write-Host '  [HATA] Geçersiz port numarası.' -ForegroundColor Red
+                if ($isEn) { Write-Host '  [ERROR] Invalid port number.' -ForegroundColor Red }
+                else { Write-Host '  [HATA] Geçersiz port numarası.' -ForegroundColor Red }
                 continue
             }
         }
 
         $useSsl = $true
         while ($true) {
-            Write-Host '  SSL/TLS şifreleme kullanılsın mı? (587 için E önerilir) (E/H): ' -NoNewline -ForegroundColor Yellow
+            if ($isEn) { Write-Host '  Use SSL/TLS encryption? (Y recommended for 587) (Y/N): ' -NoNewline -ForegroundColor Yellow }
+            else { Write-Host '  SSL/TLS şifreleme kullanılsın mı? (587 için E önerilir) (E/H): ' -NoNewline -ForegroundColor Yellow }
             $sslAns = Read-Host
             if ($null -eq $sslAns) { break }
             $up = $sslAns.Trim().ToUpperInvariant()
             if ($up -in @('E', 'EVET', 'Y', 'YES', '')) { $useSsl = $true; break }
             if ($up -in @('H', 'HAYIR', 'HAYİR', 'N', 'NO')) { $useSsl = $false; break }
-            Write-Host '  Lütfen E veya H girin.' -ForegroundColor Red
+            if ($isEn) { Write-Host '  Please enter Y or N.' -ForegroundColor Red }
+            else { Write-Host '  Lütfen E veya H girin.' -ForegroundColor Red }
         }
 
-        $userHint = if ($prevUser) { $prevUser } else { 'boş = kimliksiz' }
-        Write-Host ("  SMTP Kullanıcı Adı [{0}] : " -f $userHint) -NoNewline -ForegroundColor Yellow
+        $userHint = if ($prevUser) { $prevUser } elseif ($isEn) { 'empty = no auth' } else { 'boş = kimliksiz' }
+        if ($isEn) { Write-Host ("  SMTP Username [{0}] : " -f $userHint) -NoNewline -ForegroundColor Yellow }
+        else { Write-Host ("  SMTP Kullanıcı Adı [{0}] : " -f $userHint) -NoNewline -ForegroundColor Yellow }
         $inUser = Read-Host
         if ($null -eq $inUser) { break }
         $smtpUser = if ([string]::IsNullOrWhiteSpace($inUser)) { $prevUser } else { $inUser.Trim() }
 
         $secPass = $null
         if (-not [string]::IsNullOrWhiteSpace($smtpUser)) {
-            Write-Host '  SMTP Şifresi (maskeli) : ' -NoNewline -ForegroundColor Yellow
+            if ($isEn) { Write-Host '  SMTP Password (masked) : ' -NoNewline -ForegroundColor Yellow }
+            else { Write-Host '  SMTP Şifresi (maskeli) : ' -NoNewline -ForegroundColor Yellow }
             $secPass = Read-Host -AsSecureString
         }
 
         $defaultFrom = if ($prevFrom) { $prevFrom } elseif ($smtpUser) { $smtpUser } else { 'sk-checker' }
-        Write-Host ("  Gönderici Adresi (From) [{0}] : " -f $defaultFrom) -NoNewline -ForegroundColor Yellow
+        if ($isEn) { Write-Host ("  Sender Address (From) [{0}] : " -f $defaultFrom) -NoNewline -ForegroundColor Yellow }
+        else { Write-Host ("  Gönderici Adresi (From) [{0}] : " -f $defaultFrom) -NoNewline -ForegroundColor Yellow }
         $inFrom = Read-Host
         if ($null -eq $inFrom) { break }
         $smtpFrom = if ([string]::IsNullOrWhiteSpace($inFrom)) { $defaultFrom } else { $inFrom.Trim() }
 
-        $toHint = if ($prevTo) { $prevTo } else { 'gerekli' }
-        Write-Host ("  Alıcı Adresi (To, çoklu için virgül) [{0}] : " -f $toHint) -NoNewline -ForegroundColor Yellow
+        $toHint = if ($prevTo) { $prevTo } elseif ($isEn) { 'required' } else { 'gerekli' }
+        if ($isEn) { Write-Host ("  Recipient Address (To, comma-separated for multiple) [{0}] : " -f $toHint) -NoNewline -ForegroundColor Yellow }
+        else { Write-Host ("  Alıcı Adresi (To, çoklu için virgül) [{0}] : " -f $toHint) -NoNewline -ForegroundColor Yellow }
         $inTo = Read-Host
         if ($null -eq $inTo) { break }
         $smtpTo = if ([string]::IsNullOrWhiteSpace($inTo)) { $prevTo } else { $inTo.Trim() }
         if ([string]::IsNullOrWhiteSpace($smtpTo)) {
-            Write-Host '  [HATA] En az bir alıcı e-posta adresi girilmelidir.' -ForegroundColor Red
+            if ($isEn) { Write-Host '  [ERROR] At least one recipient email address is required.' -ForegroundColor Red }
+            else { Write-Host '  [HATA] En az bir alıcı e-posta adresi girilmelidir.' -ForegroundColor Red }
             continue
         }
 
         Write-Host ''
-        Write-Host ("  [*] SMTP bağlantısı ve kimlik bilgileri doğrulanıyor ({0}:{1})..." -f $smtpHost, $portNum) -ForegroundColor Cyan
+        if ($isEn) { Write-Host ("  [*] Verifying SMTP connection and credentials ({0}:{1})..." -f $smtpHost, $portNum) -ForegroundColor Cyan }
+        else { Write-Host ("  [*] SMTP bağlantısı ve kimlik bilgileri doğrulanıyor ({0}:{1})..." -f $smtpHost, $portNum) -ForegroundColor Cyan }
         $hostIp = Get-SkHostIpAddress
         $hostOs = Get-SkHostOsLabel
         $isEnMail = ($env:SK_LANG -eq 'en')
@@ -823,22 +894,26 @@ Durum      : SMTP bağlantısı ve kimlik doğrulaması başarıyla tamamlandı.
                 -From $smtpFrom `
                 -To $smtpTo
 
-            Write-Host '  [OK] SMTP doğrulaması başarılı! Test e-postası gönderildi ve ayarlar güvenle kaydedildi.' -ForegroundColor Green
+            if ($isEn) { Write-Host '  [OK] SMTP verification succeeded! Test email sent and settings saved securely.' -ForegroundColor Green }
+            else { Write-Host '  [OK] SMTP doğrulaması başarılı! Test e-postası gönderildi ve ayarlar güvenle kaydedildi.' -ForegroundColor Green }
             Write-Host ''
             return [PSCustomObject]@{ Enabled = $true; Provider = 'smtp'; Host = $smtpHost; Port = $portNum; From = $smtpFrom; To = $smtpTo }
         }
         catch {
-            Write-Host ("  [HATA] SMTP doğrulaması başarısız oldu: {0}" -f $_.Exception.Message) -ForegroundColor Red
+            if ($isEn) { Write-Host ("  [ERROR] SMTP verification failed: {0}" -f $_.Exception.Message) -ForegroundColor Red }
+            else { Write-Host ("  [HATA] SMTP doğrulaması başarısız oldu: {0}" -f $_.Exception.Message) -ForegroundColor Red }
             Write-Host ''
             $retry = $false
             while ($true) {
-                Write-Host '  SMTP bilgilerini tekrar girmek ister misiniz? (E = Tekrar dene, H = Vazgeç): ' -NoNewline -ForegroundColor Yellow
+                if ($isEn) { Write-Host '  Do you want to re-enter SMTP credentials? (Y = Retry, N = Cancel): ' -NoNewline -ForegroundColor Yellow }
+                else { Write-Host '  SMTP bilgilerini tekrar girmek ister misiniz? (E = Tekrar dene, H = Vazgeç): ' -NoNewline -ForegroundColor Yellow }
                 $rAns = Read-Host
                 if ($null -eq $rAns) { break }
                 $up = $rAns.Trim().ToUpperInvariant()
                 if ($up -in @('E', 'EVET', 'Y', 'YES')) { $retry = $true; Write-Host ''; break }
                 if ($up -in @('H', 'HAYIR', 'HAYİR', 'N', 'NO')) { $retry = $false; Write-Host ''; break }
-                Write-Host '  Lütfen E veya H girin.' -ForegroundColor Red
+                if ($isEn) { Write-Host '  Please enter Y or N.' -ForegroundColor Red }
+                else { Write-Host '  Lütfen E veya H girin.' -ForegroundColor Red }
             }
             if (-not $retry) {
                 return [PSCustomObject]@{ Enabled = $false; Host = ''; Port = 0; To = '' }
@@ -862,9 +937,11 @@ function Update-SkMailRecipients {
         [Parameter(Mandatory = $true)][string]$InputValue
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $cfg = Get-SkSmtpConfig -RootDir $RootDir
     if (-not (Test-SkMailConfigActive -Config $cfg)) {
-        Write-Host '  [UYARI] Kayıtlı aktif SMTP / Microsoft Graph ayarı bulunamadı. Önce [1] ile ekleyin.' -ForegroundColor Yellow
+        if ($isEn) { Write-Host '  [WARN] No active SMTP / Microsoft Graph configuration found. Configure it first via [1].' -ForegroundColor Yellow }
+        else { Write-Host '  [UYARI] Kayıtlı aktif SMTP / Microsoft Graph ayarı bulunamadı. Önce [1] ile ekleyin.' -ForegroundColor Yellow }
         return $false
     }
 
@@ -895,13 +972,16 @@ function Update-SkMailRecipients {
         }
 
         if ($invalid.Count -gt 0) {
-            Write-Host ("  [UYARI] Geçersiz e-posta adresi atlandı: {0}" -f ($invalid -join ', ')) -ForegroundColor Yellow
+            if ($isEn) { Write-Host ("  [WARN] Invalid email address skipped: {0}" -f ($invalid -join ', ')) -ForegroundColor Yellow }
+            else { Write-Host ("  [UYARI] Geçersiz e-posta adresi atlandı: {0}" -f ($invalid -join ', ')) -ForegroundColor Yellow }
         }
         if ($skipped.Count -gt 0) {
-            Write-Host ("  [BİLGİ] Zaten listede mevcut: {0}" -f ($skipped -join ', ')) -ForegroundColor DarkGray
+            if ($isEn) { Write-Host ("  [INFO] Already in list: {0}" -f ($skipped -join ', ')) -ForegroundColor DarkGray }
+            else { Write-Host ("  [BİLGİ] Zaten listede mevcut: {0}" -f ($skipped -join ', ')) -ForegroundColor DarkGray }
         }
         if ($added.Count -eq 0) {
-            Write-Host '  [BİLGİ] Yeni alıcı eklenmedi.' -ForegroundColor Yellow
+            if ($isEn) { Write-Host '  [INFO] No new recipients added.' -ForegroundColor Yellow }
+            else { Write-Host '  [BİLGİ] Yeni alıcı eklenmedi.' -ForegroundColor Yellow }
             return $false
         }
 
@@ -921,7 +1001,8 @@ function Update-SkMailRecipients {
             -GraphClientId $cfg.GraphClientId `
             -GraphSecureSecret $cfg.GraphSecureSecret
 
-        Write-Host ("  [OK] Alıcı(lar) eklendi: {0}" -f ($added -join ', ')) -ForegroundColor Green
+        if ($isEn) { Write-Host ("  [OK] Recipient(s) added: {0}" -f ($added -join ', ')) -ForegroundColor Green }
+        else { Write-Host ("  [OK] Alıcı(lar) eklendi: {0}" -f ($added -join ', ')) -ForegroundColor Green }
         return $true
     }
     else {
@@ -929,7 +1010,8 @@ function Update-SkMailRecipients {
         if (-not $target) { return $false }
 
         if ($curList.Count -le 1) {
-            Write-Host '  [UYARI] En az 1 alıcı kalmalıdır. E-postayı tamamen kapatmak için menüden [4] Kaldır seçeneğini kullanın.' -ForegroundColor Yellow
+            if ($isEn) { Write-Host '  [WARN] At least 1 recipient must remain. To disable email completely, use [4] Remove from the menu.' -ForegroundColor Yellow }
+            else { Write-Host '  [UYARI] En az 1 alıcı kalmalıdır. E-postayı tamamen kapatmak için menüden [4] Kaldır seçeneğini kullanın.' -ForegroundColor Yellow }
             return $false
         }
 
@@ -950,7 +1032,8 @@ function Update-SkMailRecipients {
         }
 
         if (-not $removed) {
-            Write-Host ("  [UYARI] Belirtilen alıcı listede bulunamadı: {0}" -f $target) -ForegroundColor Yellow
+            if ($isEn) { Write-Host ("  [WARN] Specified recipient was not found in the list: {0}" -f $target) -ForegroundColor Yellow }
+            else { Write-Host ("  [UYARI] Belirtilen alıcı listede bulunamadı: {0}" -f $target) -ForegroundColor Yellow }
             return $false
         }
 
@@ -970,7 +1053,8 @@ function Update-SkMailRecipients {
             -GraphClientId $cfg.GraphClientId `
             -GraphSecureSecret $cfg.GraphSecureSecret
 
-        Write-Host ("  [OK] Alıcı listeden çıkarıldı: {0}" -f $removed) -ForegroundColor Green
+        if ($isEn) { Write-Host ("  [OK] Recipient removed from list: {0}" -f $removed) -ForegroundColor Green }
+        else { Write-Host ("  [OK] Alıcı listeden çıkarıldı: {0}" -f $removed) -ForegroundColor Green }
         return $true
     }
 }
@@ -981,14 +1065,15 @@ function Invoke-WindowsRecipientsMenu {
 
     $line = '=' * 72
     while ($true) {
+        $isEn = ($env:SK_LANG -eq 'en')
         $cfg = Get-SkSmtpConfig -RootDir $RootDir
         if (-not (Test-SkMailConfigActive -Config $cfg)) {
             Write-Host ''
-            Write-Host '  [UYARI] Kayıtlı aktif SMTP / Microsoft Graph ayarı bulunamadı. Önce [1] ile ekleyin.' -ForegroundColor Yellow
+            if ($isEn) { Write-Host '  [WARN] No active SMTP / Microsoft Graph configuration found. Configure it first via [1].' -ForegroundColor Yellow }
+            else { Write-Host '  [UYARI] Kayıtlı aktif SMTP / Microsoft Graph ayarı bulunamadı. Önce [1] ile ekleyin.' -ForegroundColor Yellow }
             return
         }
 
-        $isEn = ($env:SK_LANG -eq 'en')
         $curList = @($cfg.To -split '[,;]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
         Write-Host ''
         Write-Host $line -ForegroundColor Cyan
@@ -1017,21 +1102,26 @@ function Invoke-WindowsRecipientsMenu {
         if ($null -eq $rc) { return }
         switch ($rc.Trim()) {
             '1' {
-                Write-Host '  Eklenecek e-posta adresi (çoklu için virgül, iptal için boş): ' -NoNewline -ForegroundColor Yellow
+                if ($isEn) { Write-Host '  Email address to add (comma-separated for multiple, blank to cancel): ' -NoNewline -ForegroundColor Yellow }
+                else { Write-Host '  Eklenecek e-posta adresi (çoklu için virgül, iptal için boş): ' -NoNewline -ForegroundColor Yellow }
                 $inAdd = Read-Host
                 if ($inAdd -and $inAdd.Trim()) {
                     $null = Update-SkMailRecipients -RootDir $RootDir -Action 'Add' -InputValue $inAdd
                 }
             }
             '2' {
-                Write-Host '  Çıkarılacak alıcı numarası veya e-posta adresi (iptal için boş): ' -NoNewline -ForegroundColor Yellow
+                if ($isEn) { Write-Host '  Recipient number or email address to remove (blank to cancel): ' -NoNewline -ForegroundColor Yellow }
+                else { Write-Host '  Çıkarılacak alıcı numarası veya e-posta adresi (iptal için boş): ' -NoNewline -ForegroundColor Yellow }
                 $inRem = Read-Host
                 if ($inRem -and $inRem.Trim()) {
                     $null = Update-SkMailRecipients -RootDir $RootDir -Action 'Remove' -InputValue $inRem
                 }
             }
             '0' { return }
-            default { Write-Host '  Lütfen 0, 1 veya 2 girin.' -ForegroundColor Red }
+            default {
+                if ($isEn) { Write-Host '  Please enter 0, 1, or 2.' -ForegroundColor Red }
+                else { Write-Host '  Lütfen 0, 1 veya 2 girin.' -ForegroundColor Red }
+            }
         }
     }
 }
@@ -1101,14 +1191,17 @@ function Invoke-WindowsSmtpMenu {
             '3' {
                 Write-Host ''
                 if (-not (Test-SkMailConfigActive -Config $cfg)) {
-                    Write-Host '  [UYARI] Kayıtlı aktif SMTP / Microsoft Graph ayarı bulunamadı. Önce [1] ile ekleyin.' -ForegroundColor Yellow
+                    if ($isEn) { Write-Host '  [WARN] No active SMTP / Microsoft Graph configuration found. Configure it first via [1].' -ForegroundColor Yellow }
+                    else { Write-Host '  [UYARI] Kayıtlı aktif SMTP / Microsoft Graph ayarı bulunamadı. Önce [1] ile ekleyin.' -ForegroundColor Yellow }
                 }
                 else {
                     if ($cfg.Provider -eq 'graph') {
-                        Write-Host ("  [*] Test e-postası gönderiliyor (Microsoft Graph: {0} -> {1})..." -f $cfg.From, $cfg.To) -ForegroundColor Cyan
+                        if ($isEn) { Write-Host ("  [*] Sending test email (Microsoft Graph: {0} -> {1})..." -f $cfg.From, $cfg.To) -ForegroundColor Cyan }
+                        else { Write-Host ("  [*] Test e-postası gönderiliyor (Microsoft Graph: {0} -> {1})..." -f $cfg.From, $cfg.To) -ForegroundColor Cyan }
                     }
                     else {
-                        Write-Host ("  [*] Test e-postası gönderiliyor (SMTP: {0}:{1} -> {2})..." -f $cfg.Host, $cfg.Port, $cfg.To) -ForegroundColor Cyan
+                        if ($isEn) { Write-Host ("  [*] Sending test email (SMTP: {0}:{1} -> {2})..." -f $cfg.Host, $cfg.Port, $cfg.To) -ForegroundColor Cyan }
+                        else { Write-Host ("  [*] Test e-postası gönderiliyor (SMTP: {0}:{1} -> {2})..." -f $cfg.Host, $cfg.Port, $cfg.To) -ForegroundColor Cyan }
                     }
                     $hostIp = Get-SkHostIpAddress
                     $hostOs = Get-SkHostOsLabel
@@ -1158,24 +1251,28 @@ Durum      : Mevcut e-posta yapılandırması sorunsuz çalışıyor.
                                 -Subject $mSubj `
                                 -Body $testBody
                         }
-                        Write-Host ("  [OK] Test e-postası başarıyla gönderildi: {0}" -f $cfg.To) -ForegroundColor Green
+                        if ($isEn) { Write-Host ("  [OK] Test email sent successfully: {0}" -f $cfg.To) -ForegroundColor Green }
+                        else { Write-Host ("  [OK] Test e-postası başarıyla gönderildi: {0}" -f $cfg.To) -ForegroundColor Green }
                     }
                     catch {
-                        Write-Host ("  [HATA] Test e-postası gönderilemedi: {0}" -f $_.Exception.Message) -ForegroundColor Red
+                        if ($isEn) { Write-Host ("  [ERROR] Failed to send test email: {0}" -f $_.Exception.Message) -ForegroundColor Red }
+                        else { Write-Host ("  [HATA] Test e-postası gönderilemedi: {0}" -f $_.Exception.Message) -ForegroundColor Red }
                     }
                 }
             }
             '4' {
                 Write-Host ''
                 Save-SkSmtpConfig -RootDir $RootDir -Enabled $false
-                Write-Host '  [OK] E-posta (SMTP / Graph) ayarları kaldırıldı. Düzenli görevler yalnızca .log dosyası yazacaktır.' -ForegroundColor Green
+                if ($isEn) { Write-Host '  [OK] Email (SMTP / Graph) settings removed. Scheduled tasks will only write .log files.' -ForegroundColor Green }
+                else { Write-Host '  [OK] E-posta (SMTP / Graph) ayarları kaldırıldı. Düzenli görevler yalnızca .log dosyası yazacaktır.' -ForegroundColor Green }
             }
             '0' {
                 Write-Host ''
                 return
             }
             default {
-                Write-Host '  Lütfen 0 ile 4 arasında bir değer girin.' -ForegroundColor Red
+                if ($isEn) { Write-Host '  Please enter a value between 0 and 4.' -ForegroundColor Red }
+                else { Write-Host '  Lütfen 0 ile 4 arasında bir değer girin.' -ForegroundColor Red }
             }
         }
     }
@@ -1449,12 +1546,14 @@ function Unregister-SkScheduledTask {
         [Parameter()][switch]$NoElevate
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     try {
         $svc = New-Object -ComObject 'Schedule.Service'
         $svc.Connect()
         $rootFolder = $svc.GetFolder('\')
         $rootFolder.DeleteTask($TaskName, 0)
-        Write-Host ("  [OK] Zamanlanmış görev kaldırıldı: {0}" -f $TaskName) -ForegroundColor Green
+        if ($isEn) { Write-Host ("  [OK] Scheduled task removed: {0}" -f $TaskName) -ForegroundColor Green }
+        else { Write-Host ("  [OK] Zamanlanmış görev kaldırıldı: {0}" -f $TaskName) -ForegroundColor Green }
         Write-Host ''
         return $true
     }
@@ -1468,14 +1567,16 @@ function Unregister-SkScheduledTask {
         catch { $isAdminNow = $false }
 
         if (-not $isAdminNow -and -not $NoElevate) {
-            Write-Host '  [BİLGİ] SYSTEM görevini kaldırmak için Yönetici (UAC) onayı isteniyor...' -ForegroundColor Yellow
+            if ($isEn) { Write-Host '  [INFO] Requesting Administrator (UAC) elevation to remove the SYSTEM task...' -ForegroundColor Yellow }
+            else { Write-Host '  [BİLGİ] SYSTEM görevini kaldırmak için Yönetici (UAC) onayı isteniyor...' -ForegroundColor Yellow }
             try {
                 $psExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe'
                 $tEsc = $TaskName.Replace("'", "''")
                 $cmd = "`$s = New-Object -ComObject 'Schedule.Service'; `$s.Connect(); `$s.GetFolder('\').DeleteTask('$tEsc', 0)"
                 $proc = Start-Process -FilePath $psExe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command `"$cmd`"" -Verb RunAs -Wait -PassThru
                 if ($proc.ExitCode -eq 0) {
-                    Write-Host ("  [OK] Zamanlanmış görev kaldırıldı: {0}" -f $TaskName) -ForegroundColor Green
+                    if ($isEn) { Write-Host ("  [OK] Scheduled task removed: {0}" -f $TaskName) -ForegroundColor Green }
+                    else { Write-Host ("  [OK] Zamanlanmış görev kaldırıldı: {0}" -f $TaskName) -ForegroundColor Green }
                     Write-Host ''
                     return $true
                 }
@@ -1483,7 +1584,8 @@ function Unregister-SkScheduledTask {
             catch { }
         }
 
-        Write-Host ("  [BİLGİ] Kaldırılacak görev bulunamadı veya yetki yetersiz ({0}): {1}" -f $TaskName, $_.Exception.Message) -ForegroundColor Yellow
+        if ($isEn) { Write-Host ("  [INFO] Scheduled task not found or insufficient permissions ({0}): {1}" -f $TaskName, $_.Exception.Message) -ForegroundColor Yellow }
+        else { Write-Host ("  [BİLGİ] Kaldırılacak görev bulunamadı veya yetki yetersiz ({0}): {1}" -f $TaskName, $_.Exception.Message) -ForegroundColor Yellow }
         Write-Host ''
         return $false
     }
@@ -1505,23 +1607,24 @@ function Get-SkScheduledTaskStatus {
         if ($null -eq $task) {
             return [PSCustomObject]@{ Exists = $false; Enabled = $false; Summary = ''; RunAs = '' }
         }
-        $summary = 'Kayıtlı Görev'
+        $isEnSt = ($env:SK_LANG -eq 'en')
+        $summary = if ($isEnSt) { 'Scheduled Task' } else { 'Kayıtlı Görev' }
         $triggers = $task.Definition.Triggers
         if ($triggers -and $triggers.Count -gt 0) {
             $tr = $triggers.Item(1)
             $tStr = ''
             if ($tr.StartBoundary -match 'T(\d{2}:\d{2})') { $tStr = $Matches[1] }
             if ($tr.Repetition -and $tr.Repetition.Interval -eq 'PT10M') {
-                $summary = 'Her 10 Dakikada Bir (Test)'
+                $summary = if ($isEnSt) { 'Every 10 Minutes (Test)' } else { 'Her 10 Dakikada Bir (Test)' }
             }
             elseif ($tr.Type -eq 2) {
-                $summary = "Günlük - $tStr"
+                $summary = if ($isEnSt) { "Daily - $tStr" } else { "Günlük - $tStr" }
             }
             elseif ($tr.Type -eq 3) {
-                $summary = "Haftalık - $tStr"
+                $summary = if ($isEnSt) { "Weekly - $tStr" } else { "Haftalık - $tStr" }
             }
             elseif ($tr.Type -eq 4) {
-                $summary = "Aylık - $tStr"
+                $summary = if ($isEnSt) { "Monthly - $tStr" } else { "Aylık - $tStr" }
             }
         }
         $runAsLabel = ''
@@ -1529,13 +1632,18 @@ function Get-SkScheduledTaskStatus {
             $pUid = [string]$task.Definition.Principal.UserId
             $pLvl = [int]$task.Definition.Principal.RunLevel
             $pLogon = [int]$task.Definition.Principal.LogonType
-            $lvlTxt = if ($pLvl -eq 1) { 'Yüksek Yetki' } else { 'Standart Yetki' }
+            $lvlTxt = if ($isEnSt) {
+                if ($pLvl -eq 1) { 'Highest Privileges' } else { 'Standard Privileges' }
+            }
+            else {
+                if ($pLvl -eq 1) { 'Yüksek Yetki' } else { 'Standart Yetki' }
+            }
             if ($pUid -in @('S-1-5-18', 'SYSTEM', 'NT AUTHORITY\SYSTEM')) {
-                $runAsLabel = "NT AUTHORITY\SYSTEM | $lvlTxt | Oturum Kapalıyken Çalışır"
+                $runAsLabel = if ($isEnSt) { "NT AUTHORITY\SYSTEM | $lvlTxt | Runs Without Logon" } else { "NT AUTHORITY\SYSTEM | $lvlTxt | Oturum Kapalıyken Çalışır" }
             }
             elseif ($pLogon -eq 3) {
-                $who = if (-not [string]::IsNullOrWhiteSpace($pUid)) { $pUid } else { 'Kullanıcı' }
-                $runAsLabel = "$who | $lvlTxt | UYARI: Sadece Oturum Açıkken (Güncelleyin)"
+                $who = if (-not [string]::IsNullOrWhiteSpace($pUid)) { $pUid } elseif ($isEnSt) { 'User' } else { 'Kullanıcı' }
+                $runAsLabel = if ($isEnSt) { "$who | $lvlTxt | WARN: Interactive Only (Please Update)" } else { "$who | $lvlTxt | UYARI: Sadece Oturum Açıkken (Güncelleyin)" }
             }
             elseif (-not [string]::IsNullOrWhiteSpace($pUid)) {
                 $runAsLabel = "$pUid | $lvlTxt"
@@ -1546,22 +1654,23 @@ function Get-SkScheduledTaskStatus {
         }
         catch { }
 
-        $modeTag = 'Tarama + Güncelleme'
+        $modeTag = if ($isEnSt) { 'Scan + Update' } else { 'Tarama + Güncelleme' }
         try {
             $acts = $task.Definition.Actions
             if ($acts -and $acts.Count -gt 0) {
                 $aArgs = [string]$acts.Item(1).Arguments
                 if ($aArgs -match '-SkipUpdatePrompt') {
-                    $modeTag = 'Sadece Tarama'
+                    $modeTag = if ($isEnSt) { 'Scan Only' } else { 'Sadece Tarama' }
                 }
             }
         }
         catch { }
 
+        $modeLbl = if ($isEnSt) { 'Mode' } else { 'Mod' }
         return [PSCustomObject]@{
             Exists  = $true
             Enabled = [bool]$task.Enabled
-            Summary = if ($runAsLabel) { "$summary | Mod: $modeTag [$runAsLabel]" } else { "$summary | Mod: $modeTag" }
+            Summary = if ($runAsLabel) { "$summary | ${modeLbl}: $modeTag [$runAsLabel]" } else { "$summary | ${modeLbl}: $modeTag" }
             RunAs   = $runAsLabel
             Mode    = $modeTag
         }
@@ -1733,10 +1842,16 @@ function Invoke-WindowsScheduleWizard {
 
     if ($freq -eq 'Weekly') {
         Write-Host ''
-        Write-Host '  Haftanın hangi günü çalışsın?' -ForegroundColor Yellow
-        Write-Host '  1=Pazartesi  2=Salı  3=Çarşamba  4=Perşembe  5=Cuma  6=Cumartesi  7=Pazar' -ForegroundColor Gray
+        if ($isEn) {
+            Write-Host '  Which day of the week should it run?' -ForegroundColor Yellow
+            Write-Host '  1=Monday  2=Tuesday  3=Wednesday  4=Thursday  5=Friday  6=Saturday  7=Sunday' -ForegroundColor Gray
+        }
+        else {
+            Write-Host '  Haftanın hangi günü çalışsın?' -ForegroundColor Yellow
+            Write-Host '  1=Pazartesi  2=Salı  3=Çarşamba  4=Perşembe  5=Cuma  6=Cumartesi  7=Pazar' -ForegroundColor Gray
+        }
         while ($true) {
-            Write-Host '  Gün seçimi [1]: ' -NoNewline -ForegroundColor Yellow
+            Write-Host $(if ($isEn) { '  Day choice [1]: ' } else { '  Gün seçimi [1]: ' }) -NoNewline -ForegroundColor Yellow
             $inDow = Read-Host
             if ($null -eq $inDow) { return }
             $inDow = $inDow.Trim()
@@ -1746,13 +1861,13 @@ function Invoke-WindowsScheduleWizard {
                 $dow = $parsedDow
                 break
             }
-            Write-Host '  Lütfen 1 ile 7 arasında bir gün girin.' -ForegroundColor Red
+            Write-Host $(if ($isEn) { '  Please enter a day between 1 and 7.' } else { '  Lütfen 1 ile 7 arasında bir gün girin.' }) -ForegroundColor Red
         }
     }
     elseif ($freq -eq 'Monthly') {
         Write-Host ''
         while ($true) {
-            Write-Host '  Ayın kaçıncı günü çalışsın? (1-28) [1]: ' -NoNewline -ForegroundColor Yellow
+            Write-Host $(if ($isEn) { '  Which day of the month should it run? (1-28) [1]: ' } else { '  Ayın kaçıncı günü çalışsın? (1-28) [1]: ' }) -NoNewline -ForegroundColor Yellow
             $inDom = Read-Host
             if ($null -eq $inDom) { return }
             $inDom = $inDom.Trim()
@@ -1762,7 +1877,7 @@ function Invoke-WindowsScheduleWizard {
                 $dom = $parsedDom
                 break
             }
-            Write-Host '  Lütfen 1 ile 28 arasında geçerli bir gün girin.' -ForegroundColor Red
+            Write-Host $(if ($isEn) { '  Please enter a valid day between 1 and 28.' } else { '  Lütfen 1 ile 28 arasında geçerli bir gün girin.' }) -ForegroundColor Red
         }
     }
 
@@ -1771,7 +1886,7 @@ function Invoke-WindowsScheduleWizard {
     Write-Host ''
     if ($freq -ne 'Every10Minutes') {
         while ($true) {
-            Write-Host '  Saat kaçta çalışsın? (SS:DD, ör. 03:00 veya 22:30): ' -NoNewline -ForegroundColor Yellow
+            Write-Host $(if ($isEn) { '  What time should it run? (HH:MM, e.g. 03:00 or 22:30): ' } else { '  Saat kaçta çalışsın? (SS:DD, ör. 03:00 veya 22:30): ' }) -NoNewline -ForegroundColor Yellow
             $tStr = Read-Host
             if ($null -eq $tStr) { return }
             if ($tStr.Trim() -match '^([0-1][0-9]|2[0-3]):([0-5][0-9])$') {
@@ -1779,7 +1894,7 @@ function Invoke-WindowsScheduleWizard {
                 $mm = [int]$Matches[2]
                 break
             }
-            Write-Host '  Lütfen geçerli bir saat girin (SS:DD, 00:00 - 23:59).' -ForegroundColor Red
+            Write-Host $(if ($isEn) { '  Please enter a valid time (HH:MM, 00:00 - 23:59).' } else { '  Lütfen geçerli bir saat girin (SS:DD, 00:00 - 23:59).' }) -ForegroundColor Red
         }
         Write-Host ''
     }
@@ -1816,20 +1931,23 @@ function Invoke-WindowsScheduleWizard {
     $smtpRes = $null
     if (Test-SkMailConfigActive -Config $existingSmtp) {
         if ($existingSmtp.Provider -eq 'graph') {
-            Write-Host ("  [i] Kayıtlı doğrulanmış Microsoft Graph ayarı bulundu: {0} -> {1}" -f $existingSmtp.From, $existingSmtp.To) -ForegroundColor Cyan
+            if ($isEn) { Write-Host ("  [i] Verified Microsoft Graph configuration found: {0} -> {1}" -f $existingSmtp.From, $existingSmtp.To) -ForegroundColor Cyan }
+            else { Write-Host ("  [i] Kayıtlı doğrulanmış Microsoft Graph ayarı bulundu: {0} -> {1}" -f $existingSmtp.From, $existingSmtp.To) -ForegroundColor Cyan }
         }
         else {
-            Write-Host ("  [i] Kayıtlı doğrulanmış SMTP ayarı bulundu: {0} ({1}:{2})" -f $existingSmtp.To, $existingSmtp.Host, $existingSmtp.Port) -ForegroundColor Cyan
+            if ($isEn) { Write-Host ("  [i] Verified SMTP configuration found: {0} ({1}:{2})" -f $existingSmtp.To, $existingSmtp.Host, $existingSmtp.Port) -ForegroundColor Cyan }
+            else { Write-Host ("  [i] Kayıtlı doğrulanmış SMTP ayarı bulundu: {0} ({1}:{2})" -f $existingSmtp.To, $existingSmtp.Host, $existingSmtp.Port) -ForegroundColor Cyan }
         }
         $useExisting = $true
         while ($true) {
-            Write-Host '  Bu mevcut e-posta ayarını görevde kullanmak istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow
+            if ($isEn) { Write-Host '  Do you want to use this existing email configuration for the task? (Y/N): ' -NoNewline -ForegroundColor Yellow }
+            else { Write-Host '  Bu mevcut e-posta ayarını görevde kullanmak istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow }
             $uAns = Read-Host
             if ($null -eq $uAns) { break }
             $up = $uAns.Trim().ToUpperInvariant()
             if ($up -in @('E', 'EVET', 'Y', 'YES')) { $useExisting = $true; Write-Host ''; break }
             if ($up -in @('H', 'HAYIR', 'HAYİR', 'N', 'NO')) { $useExisting = $false; Write-Host ''; break }
-            Write-Host '  Lütfen E veya H girin.' -ForegroundColor Red
+            Write-Host $(if ($isEn) { '  Please enter Y or N.' } else { '  Lütfen E veya H girin.' }) -ForegroundColor Red
         }
         if ($useExisting) {
             $smtpRes = [PSCustomObject]@{ Enabled = $true; Provider = $existingSmtp.Provider; Host = $existingSmtp.Host; Port = $existingSmtp.Port; From = $existingSmtp.From; To = $existingSmtp.To }
@@ -1854,45 +1972,88 @@ function Invoke-WindowsScheduleWizard {
     if ($regRes.Success) {
         $timeFmt = '{0:D2}:{1:D2}' -f $hh, $mm
         Write-Host $line -ForegroundColor Green
-        if ($isModify) {
-            Write-Host '        ZAMANLANMIŞ GÖREV BAŞARIYLA GÜNCELLENDİ (TASK SCHEDULER)        ' -ForegroundColor White
-        }
-        else {
-            Write-Host '         ZAMANLANMIŞ GÖREV BAŞARIYLA KURULDU (TASK SCHEDULER)          ' -ForegroundColor White
-        }
-        Write-Host $line -ForegroundColor Green
-        Write-Host ("  Görev Adı       : {0}" -f $regRes.TaskName) -ForegroundColor White
-        Write-Host '  Çalışma Hesabı  : NT AUTHORITY\SYSTEM (En Yüksek Yetki / Oturum Kapalıyken de Çalışır)' -ForegroundColor Green
-        if ($freq -eq 'Every10Minutes') {
-            Write-Host ("  Sıklık / Saat   : {0} (1 dk sonra başlar, 10 dk aralıkla)" -f $freqLabel) -ForegroundColor White
-        }
-        else {
-            Write-Host ("  Sıklık / Saat   : {0} - {1}" -f $freqLabel, $timeFmt) -ForegroundColor White
-        }
-        if ($taskMode -eq 'ScanOnly') {
-            Write-Host ("  Görev Modu      : {0} (KB/servis/konteyner güncellemesi yapılmaz)" -f $taskModeLabel) -ForegroundColor Cyan
-        }
-        else {
-            Write-Host ("  Görev Modu      : {0} (Tarama + KB/Servis/Konteyner Güncelleme + Doğrulama + Yeniden Tarama)" -f $taskModeLabel) -ForegroundColor Green
-        }
-        Write-Host ("  Log Klasörü     : {0}" -f (Join-Path -Path $RootDir -ChildPath 'logs')) -ForegroundColor Cyan
-        if ($smtpRes.Enabled) {
-            if ($smtpRes.Provider -eq 'graph') {
-                Write-Host ("  E-Posta (Graph) : Aktif -> {0} (Gönderici: {1})" -f $smtpRes.To, $smtpRes.From) -ForegroundColor Green
+        if ($isEn) {
+            if ($isModify) {
+                Write-Host '          SCHEDULED TASK UPDATED SUCCESSFULLY (TASK SCHEDULER)          ' -ForegroundColor White
             }
             else {
-                Write-Host ("  E-Posta (SMTP)  : Aktif -> {0} ({1}:{2})" -f $smtpRes.To, $smtpRes.Host, $smtpRes.Port) -ForegroundColor Green
+                Write-Host '         SCHEDULED TASK INSTALLED SUCCESSFULLY (TASK SCHEDULER)         ' -ForegroundColor White
+            }
+            Write-Host $line -ForegroundColor Green
+            Write-Host ("  Task Name       : {0}" -f $regRes.TaskName) -ForegroundColor White
+            Write-Host '  Run Account     : NT AUTHORITY\SYSTEM (Highest Privileges / Runs Whether Logged On Or Not)' -ForegroundColor Green
+            if ($freq -eq 'Every10Minutes') {
+                Write-Host ("  Schedule / Time : {0} (starts in 1 min, repeats every 10 min)" -f $freqLabel) -ForegroundColor White
+            }
+            else {
+                Write-Host ("  Schedule / Time : {0} - {1}" -f $freqLabel, $timeFmt) -ForegroundColor White
+            }
+            if ($taskMode -eq 'ScanOnly') {
+                Write-Host ("  Task Mode       : {0} (No KB/service/container updates applied)" -f $taskModeLabel) -ForegroundColor Cyan
+            }
+            else {
+                Write-Host ("  Task Mode       : {0} (Scan + KB/Service/Container Update + Verify + Rescan)" -f $taskModeLabel) -ForegroundColor Green
+            }
+            Write-Host ("  Logs Directory  : {0}" -f (Join-Path -Path $RootDir -ChildPath 'logs')) -ForegroundColor Cyan
+            if ($smtpRes.Enabled) {
+                if ($smtpRes.Provider -eq 'graph') {
+                    Write-Host ("  Email (Graph)   : Active -> {0} (Sender: {1})" -f $smtpRes.To, $smtpRes.From) -ForegroundColor Green
+                }
+                else {
+                    Write-Host ("  Email (SMTP)    : Active -> {0} ({1}:{2})" -f $smtpRes.To, $smtpRes.Host, $smtpRes.Port) -ForegroundColor Green
+                }
+            }
+            else {
+                Write-Host '  Email           : Disabled (only .log files will be created)' -ForegroundColor Yellow
             }
         }
         else {
-            Write-Host '  E-Posta         : Kapalı (yalnızca .log dosyası oluşturulur)' -ForegroundColor Yellow
+            if ($isModify) {
+                Write-Host '        ZAMANLANMIŞ GÖREV BAŞARIYLA GÜNCELLENDİ (TASK SCHEDULER)        ' -ForegroundColor White
+            }
+            else {
+                Write-Host '         ZAMANLANMIŞ GÖREV BAŞARIYLA KURULDU (TASK SCHEDULER)          ' -ForegroundColor White
+            }
+            Write-Host $line -ForegroundColor Green
+            Write-Host ("  Görev Adı       : {0}" -f $regRes.TaskName) -ForegroundColor White
+            Write-Host '  Çalışma Hesabı  : NT AUTHORITY\SYSTEM (En Yüksek Yetki / Oturum Kapalıyken de Çalışır)' -ForegroundColor Green
+            if ($freq -eq 'Every10Minutes') {
+                Write-Host ("  Sıklık / Saat   : {0} (1 dk sonra başlar, 10 dk aralıkla)" -f $freqLabel) -ForegroundColor White
+            }
+            else {
+                Write-Host ("  Sıklık / Saat   : {0} - {1}" -f $freqLabel, $timeFmt) -ForegroundColor White
+            }
+            if ($taskMode -eq 'ScanOnly') {
+                Write-Host ("  Görev Modu      : {0} (KB/servis/konteyner güncellemesi yapılmaz)" -f $taskModeLabel) -ForegroundColor Cyan
+            }
+            else {
+                Write-Host ("  Görev Modu      : {0} (Tarama + KB/Servis/Konteyner Güncelleme + Doğrulama + Yeniden Tarama)" -f $taskModeLabel) -ForegroundColor Green
+            }
+            Write-Host ("  Log Klasörü     : {0}" -f (Join-Path -Path $RootDir -ChildPath 'logs')) -ForegroundColor Cyan
+            if ($smtpRes.Enabled) {
+                if ($smtpRes.Provider -eq 'graph') {
+                    Write-Host ("  E-Posta (Graph) : Aktif -> {0} (Gönderici: {1})" -f $smtpRes.To, $smtpRes.From) -ForegroundColor Green
+                }
+                else {
+                    Write-Host ("  E-Posta (SMTP)  : Aktif -> {0} ({1}:{2})" -f $smtpRes.To, $smtpRes.Host, $smtpRes.Port) -ForegroundColor Green
+                }
+            }
+            else {
+                Write-Host '  E-Posta         : Kapalı (yalnızca .log dosyası oluşturulur)' -ForegroundColor Yellow
+            }
         }
         Write-Host $line -ForegroundColor Green
         Write-Host ''
     }
     else {
-        Write-Host ("  [HATA] Windows Görev Zamanlayıcısı kaydı oluşturulamadı: {0}" -f $regRes.Error) -ForegroundColor Red
-        Write-Host '  Yönetici PowerShell ile tekrar deneyebilirsiniz.' -ForegroundColor DarkGray
+        if ($isEn) {
+            Write-Host ("  [ERROR] Failed to register Windows Task Scheduler job: {0}" -f $regRes.Error) -ForegroundColor Red
+            Write-Host '  Please retry from an elevated (Administrator) PowerShell session.' -ForegroundColor DarkGray
+        }
+        else {
+            Write-Host ("  [HATA] Windows Görev Zamanlayıcısı kaydı oluşturulamadı: {0}" -f $regRes.Error) -ForegroundColor Red
+            Write-Host '  Yönetici PowerShell ile tekrar deneyebilirsiniz.' -ForegroundColor DarkGray
+        }
         Write-Host ''
     }
 }
@@ -2076,21 +2237,33 @@ function Send-WindowsReportEmailIfEnabled {
         }
 
         try {
-            [System.IO.File]::AppendAllText($LogPath, ("`r`n[E-POSTA GÖNDERİMİ] Başarılı -> {0} (Konu: {1})`r`n" -f $cfg.To, $subject), [System.Text.Encoding]::UTF8)
+            if ($isEnMail) {
+                [System.IO.File]::AppendAllText($LogPath, ("`r`n[EMAIL DELIVERY] Succeeded -> {0} (Subject: {1})`r`n" -f $cfg.To, $subject), [System.Text.Encoding]::UTF8)
+            }
+            else {
+                [System.IO.File]::AppendAllText($LogPath, ("`r`n[E-POSTA GÖNDERİMİ] Başarılı -> {0} (Konu: {1})`r`n" -f $cfg.To, $subject), [System.Text.Encoding]::UTF8)
+            }
         }
         catch { }
         if (-not $Silent) {
-            Write-Host ("  [MAIL] Rapor e-posta ile gönderildi: {0}" -f $cfg.To) -ForegroundColor Green
+            if ($isEnMail) { Write-Host ("  [MAIL] Report sent by email: {0}" -f $cfg.To) -ForegroundColor Green }
+            else { Write-Host ("  [MAIL] Rapor e-posta ile gönderildi: {0}" -f $cfg.To) -ForegroundColor Green }
             Write-Host ''
         }
     }
     catch {
         try {
-            [System.IO.File]::AppendAllText($LogPath, ("`r`n[E-POSTA GÖNDERİMİ] HATA -> {0} (Alıcı: {1})`r`n" -f $_.Exception.Message, $cfg.To), [System.Text.Encoding]::UTF8)
+            if ($isEnMail) {
+                [System.IO.File]::AppendAllText($LogPath, ("`r`n[EMAIL DELIVERY] ERROR -> {0} (To: {1})`r`n" -f $_.Exception.Message, $cfg.To), [System.Text.Encoding]::UTF8)
+            }
+            else {
+                [System.IO.File]::AppendAllText($LogPath, ("`r`n[E-POSTA GÖNDERİMİ] HATA -> {0} (Alıcı: {1})`r`n" -f $_.Exception.Message, $cfg.To), [System.Text.Encoding]::UTF8)
+            }
         }
         catch { }
         if (-not $Silent) {
-            Write-Host ("  [UYARI] E-posta gönderilemedi ({0}); rapor .log dosyasında saklandı." -f $_.Exception.Message) -ForegroundColor Yellow
+            if ($isEnMail) { Write-Host ("  [WARN] Failed to send email ({0}); report saved in .log file." -f $_.Exception.Message) -ForegroundColor Yellow }
+            else { Write-Host ("  [UYARI] E-posta gönderilemedi ({0}); rapor .log dosyasında saklandı." -f $_.Exception.Message) -ForegroundColor Yellow }
             Write-Host ''
         }
     }
