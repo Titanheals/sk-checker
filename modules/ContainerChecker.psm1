@@ -427,7 +427,7 @@ function Invoke-OsvContainerPackageScan {
                     -Method Post `
                     -ContentType 'application/json' `
                     -Body $body `
-                    -Headers @{ 'User-Agent' = 'SkUpdater/1.2' } `
+                    -Headers @{ 'User-Agent' = 'SkUpdater/2.2' } `
                     -TimeoutSec 25 `
                     -UseBasicParsing `
                     -ErrorAction Stop

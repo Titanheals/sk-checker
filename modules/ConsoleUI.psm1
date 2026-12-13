@@ -9,7 +9,7 @@ function Show-SkUpdaterBanner {
     [CmdletBinding()]
     param(
         [Parameter()]
-        [string]$Version = '1.2'
+        [string]$Version = '2.2'
     )
 
     $banner = @(
@@ -707,7 +707,7 @@ function Write-SkCheckerLogReport {
         [string]$Mode = 'Local',
 
         [Parameter()]
-        [string]$Version = '1.2',
+        [string]$Version = '2.2',
 
         [Parameter()]
         [PSCustomObject]$VersionInfo,

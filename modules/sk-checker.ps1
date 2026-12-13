@@ -259,7 +259,7 @@ $runRemoteMode = [bool]($Remote -or ($Targets -and $Targets.Count -gt 0))
 
 if ($Schedule) {
     if ($isInteractiveOutput) {
-        Show-SkUpdaterBanner -Version '1.2'
+        Show-SkUpdaterBanner -Version '2.2'
     }
     Invoke-WindowsScheduleWizard -RootDir $rootDir
     exit 0
@@ -267,7 +267,7 @@ if ($Schedule) {
 
 # Giriş banner'ı, çalışma türü (Tek Seferlik / Zamanlanmış Görev) ve sunucu modu seçimi
 if ($isInteractiveOutput) {
-    Show-SkUpdaterBanner -Version '1.2'
+    Show-SkUpdaterBanner -Version '2.2'
 
     if (-not $runRemoteMode -and -not $Yes) {
         $execType = Select-SkUpdaterExecutionType
@@ -364,7 +364,7 @@ if ($runRemoteMode) {
         $null = Write-SkCheckerLogReport `
             -OutputDir $logsDir `
             -Mode 'Remote' `
-            -Version '1.2' `
+            -Version '2.2' `
             -RemoteBundle $remoteBundle `
             -RemoteUsername $remoteCred.UserName `
             -ElapsedSeconds $remoteBundle.ElapsedSeconds `
@@ -379,7 +379,7 @@ if ($runRemoteMode) {
         $null = Write-SkCheckerLogReport `
             -OutputDir $logsDir `
             -Mode 'Remote' `
-            -Version '1.2' `
+            -Version '2.2' `
             -RemoteBundle $remoteBundle `
             -RemoteUsername $remoteCred.UserName `
             -ElapsedSeconds $remoteBundle.ElapsedSeconds `
@@ -399,7 +399,7 @@ if ($runRemoteMode) {
     $null = Write-SkCheckerLogReport `
         -OutputDir $logsDir `
         -Mode 'Remote' `
-        -Version '1.2' `
+        -Version '2.2' `
         -RemoteBundle $remoteBundle `
         -RemoteUsername $remoteCred.UserName `
         -ElapsedSeconds $remoteBundle.ElapsedSeconds `
@@ -560,7 +560,7 @@ function Save-LocalExecutionLog {
     $savedLogPath = Write-SkCheckerLogReport `
         -OutputDir $logsDir `
         -Mode 'Local' `
-        -Version '1.2' `
+        -Version '2.2' `
         -VersionInfo $versionInfo `
         -CveReport $cveReport `
         -CveError $cveError `

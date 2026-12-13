@@ -1371,7 +1371,7 @@ send_linux_report_email_if_enabled() {
         if (( total_failed == 0 && rem_cves == 0 && needs_manual_restart == 0 )); then
             subject="[Sk-Checker Linux] ${host_name} - Sisteminiz Güncel (${ts_now})"
             {
-                printf 'Sk-Checker (Linux) v%s - Zamanlanmış Kontrol Bilgilendirmesi\n\n' "${SK_VERSION:-2.0}"
+                printf 'Sk-Checker (Linux) v%s - Zamanlanmış Kontrol Bilgilendirmesi\n\n' "${SK_VERSION:-2.2}"
                 printf '====================================================================\n'
                 printf 'Ana Makine   : %s\n' "$host_name"
                 printf 'IP           : %s\n' "$host_ip"
@@ -1387,7 +1387,7 @@ send_linux_report_email_if_enabled() {
                 subject="[Sk-Checker Linux] [RESTART GEREKLİ] ${host_name} (${ts_now})"
             fi
             {
-                printf 'Sk-Checker (Linux) v%s - Zamanlanmış Kontrol Bilgilendirmesi\n\n' "${SK_VERSION:-2.0}"
+                printf 'Sk-Checker (Linux) v%s - Zamanlanmış Kontrol Bilgilendirmesi\n\n' "${SK_VERSION:-2.2}"
                 printf '====================================================================\n'
                 printf 'Ana Makine   : %s\n' "$host_name"
                 printf 'IP           : %s\n' "$host_ip"
@@ -1418,7 +1418,7 @@ send_linux_report_email_if_enabled() {
         attach_to_send=""
 
         {
-            printf 'Sk-Checker (Linux) v%s - Otomatik Güncelleme Raporu\n\n' "${SK_VERSION:-2.0}"
+            printf 'Sk-Checker (Linux) v%s - Otomatik Güncelleme Raporu\n\n' "${SK_VERSION:-2.2}"
             printf '====================================================================\n'
             printf 'Ana Makine   : %s\n' "$host_name"
             printf 'IP           : %s\n' "$host_ip"

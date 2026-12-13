@@ -1807,7 +1807,7 @@ function Send-WindowsReportEmailIfEnabled {
     if ($totalUpdated -eq 0) {
         if ($totalFailed -eq 0 -and $remCves -eq 0 -and -not $anyReboot) {
             $subject = "[Sk-Checker Windows] $($env:COMPUTERNAME) - Sisteminiz Güncel ($tsNow)"
-            [void]$sb.AppendLine('Sk-Checker (Windows) v1.2 - Zamanlanmış Kontrol Bilgilendirmesi')
+            [void]$sb.AppendLine('Sk-Checker (Windows) v2.2 - Zamanlanmış Kontrol Bilgilendirmesi')
             [void]$sb.AppendLine('')
             [void]$sb.AppendLine('====================================================================')
             [void]$sb.AppendLine(("Ana Makine   : {0}" -f $env:COMPUTERNAME))
@@ -1821,7 +1821,7 @@ function Send-WindowsReportEmailIfEnabled {
         else {
             $rstPrefix = if ($anyReboot) { '[RESTART GEREKLİ] ' } else { '' }
             $subject = "[Sk-Checker Windows] $rstPrefix$($env:COMPUTERNAME) - Güncelleme Yapılmadı ($tsNow)"
-            [void]$sb.AppendLine('Sk-Checker (Windows) v1.2 - Zamanlanmış Kontrol Bilgilendirmesi')
+            [void]$sb.AppendLine('Sk-Checker (Windows) v2.2 - Zamanlanmış Kontrol Bilgilendirmesi')
             [void]$sb.AppendLine('')
             [void]$sb.AppendLine('====================================================================')
             [void]$sb.AppendLine(("Ana Makine   : {0}" -f $env:COMPUTERNAME))
@@ -1853,7 +1853,7 @@ function Send-WindowsReportEmailIfEnabled {
         $subject = "[Sk-Checker Windows] $rstPrefix$($env:COMPUTERNAME) - Güncelleme Yapıldı ($uInst KB/Servis, $cOk Konteyner) | $tsNow"
         $attachPath = ''
 
-        [void]$sb.AppendLine('Sk-Checker (Windows) v1.2 - Otomatik Güncelleme Raporu')
+        [void]$sb.AppendLine('Sk-Checker (Windows) v2.2 - Otomatik Güncelleme Raporu')
         [void]$sb.AppendLine('')
         [void]$sb.AppendLine('====================================================================')
         [void]$sb.AppendLine(("Ana Makine   : {0}" -f $env:COMPUTERNAME))

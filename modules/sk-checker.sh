@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # Sk Checker (Linux) - Dağıtım Repo CVE/Güncelleme, Servis ve Repo-Dışı Denetim
-# Sk Updater projesinin Linux dağıtımları için saf Bash ile yeniden yazımı (v2.0)
+# Sk Updater projesinin Linux dağıtımları için saf Bash ile yeniden yazımı (v2.2)
 # ==============================================================================
 
 # POSIX sh / dash / BusyBox ash ile yanlışlıkla çalıştırılırsa açık uyarı ver
@@ -24,7 +24,7 @@ export PYTHONIOENCODING=utf-8
 # Debian/RHEL non-root ve cron oturumlarında standart bin/sbin yollarının eksiksiz olmasını sağla
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH}"
 
-SK_VERSION="2.0"
+SK_VERSION="2.2"
 
 # Betik dizinini (symlink destekli) tespit et
 SOURCE="${BASH_SOURCE[0]}"
@@ -72,7 +72,7 @@ OPT_VERBOSE=0
 
 show_usage() {
     cat <<'EOF'
-Sk Checker (Linux) v2.0 - Distro Repo CVE/Güncelleme ve Servis Denetim Aracı
+Sk Checker (Linux) v2.2 - Distro Repo CVE/Güncelleme ve Servis Denetim Aracı
 
 KULLANIM:
   ./start.cmd [SEÇENEKLER]

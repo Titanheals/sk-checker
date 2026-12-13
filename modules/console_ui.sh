@@ -4,7 +4,7 @@
 # ==============================================================================
 
 show_banner() {
-    local version="${1:-2.0}"
+    local version="${1:-2.2}"
     local line="========================================================================"
 
     printf '\n'
@@ -611,7 +611,7 @@ write_linux_execution_log() {
 
     {
         printf '%s\n' "$line"
-        printf 'SK-CHECKER (LINUX) v%s - İŞLEM RAPORU\n' "${SK_VERSION:-2.0}"
+        printf 'SK-CHECKER (LINUX) v%s - İŞLEM RAPORU\n' "${SK_VERSION:-2.2}"
         printf '%s\n' "$line"
         printf 'Tarih / Saat       : %s\n' "$ts_human"
         printf 'Ana Makine         : %s\n' "$host_name"

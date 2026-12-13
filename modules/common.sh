@@ -194,14 +194,14 @@ http_get() {
     local timeout="${4:-25}"
 
     if has_cmd curl; then
-        local args=( -fsSL --connect-timeout 10 --max-time "$timeout" -A "SkChecker/2.0" -H "Accept: application/json" )
+        local args=( -fsSL --connect-timeout 10 --max-time "$timeout" -A "SkChecker/2.2" -H "Accept: application/json" )
         if [[ -n "$extra_header" ]]; then
             args+=( -H "$extra_header" )
         fi
         curl "${args[@]}" -o "$out_file" "$url" 2>/dev/null
         return $?
     elif has_cmd wget; then
-        local wargs=( -q -T "$timeout" --user-agent="SkChecker/2.0" --header="Accept: application/json" )
+        local wargs=( -q -T "$timeout" --user-agent="SkChecker/2.2" --header="Accept: application/json" )
         if [[ -n "$extra_header" ]]; then
             wargs+=( --header="$extra_header" )
         fi
@@ -221,7 +221,7 @@ http_post_json() {
 
     if has_cmd curl; then
         curl -fsSL --connect-timeout 10 --max-time "$timeout" \
-            -A "SkChecker/2.0" \
+            -A "SkChecker/2.2" \
             -H "Content-Type: application/json" \
             -H "Accept: application/json" \
             -X POST --data-binary "@${payload_file}" \
@@ -229,7 +229,7 @@ http_post_json() {
         return $?
     elif has_cmd wget; then
         wget -q -T "$timeout" \
-            --user-agent="SkChecker/2.0" \
+            --user-agent="SkChecker/2.2" \
             --header="Content-Type: application/json" \
             --header="Accept: application/json" \
             --post-file="$payload_file" \

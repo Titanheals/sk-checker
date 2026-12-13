@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Get-SvcDictValue {
@@ -621,7 +621,7 @@ function Invoke-NvdCveQuery {
 
     $headers = @{
         'Accept'     = 'application/json'
-        'User-Agent' = 'SkUpdater/1.2'
+        'User-Agent' = 'SkUpdater/2.2'
     }
     if (-not [string]::IsNullOrWhiteSpace($NvdApiKey)) {
         $headers['apiKey'] = $NvdApiKey

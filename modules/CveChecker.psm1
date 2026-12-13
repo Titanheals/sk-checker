@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Get-DictValue {
@@ -126,7 +126,7 @@ function Get-MsrcUpdatesList {
     $url = 'https://api.msrc.microsoft.com/cvrf/v3.0/updates'
     $headers = @{
         'Accept'     = 'application/json'
-        'User-Agent' = 'SkUpdater/1.2'
+        'User-Agent' = 'SkUpdater/2.2'
     }
 
     Write-Verbose "MSRC güncelleme listesi indiriliyor: $url"
@@ -202,7 +202,7 @@ function Get-MsrcCvrfDocument {
     $url = "https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/$ReleaseId"
     $headers = @{
         'Accept'     = 'application/json'
-        'User-Agent' = 'SkUpdater/1.2'
+        'User-Agent' = 'SkUpdater/2.2'
     }
 
     Write-Verbose "MSRC CVRF belgesi indiriliyor: $url"
