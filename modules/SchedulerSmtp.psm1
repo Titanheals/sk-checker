@@ -1873,6 +1873,41 @@ function Send-WindowsReportEmailIfEnabled {
                 }
                 [void]$sb.AppendLine('Restart her koşulda manuel olarak yapılmalıdır.')
             }
+            if ($totalFailed -gt 0) {
+                [void]$sb.AppendLine('')
+                [void]$sb.AppendLine('[BAŞARISIZ GÜNCELLEME DETAYLARI]')
+                [void]$sb.AppendLine('--------------------------------------------------------------------')
+                foreach ($ur in $uList) {
+                    foreach ($item in @($ur.Results)) {
+                        if ($item.Status -in @('Hata', 'Bulunamadı', 'Link Alınamadı', 'Uygulanamaz', 'Winget Yok')) {
+                            [void]$sb.AppendLine(("* {0} [{1}]" -f $item.KB, $item.Status))
+                            if ($item.Message) { [void]$sb.AppendLine(("  Sebep : {0}" -f $item.Message)) }
+                        }
+                    }
+                }
+                foreach ($cur in $cuList) {
+                    foreach ($ci in @($cur.Results)) {
+                        if ($ci.Status -eq 'Hata') {
+                            [void]$sb.AppendLine(("* [{0}] {1} [Hata]" -f $ci.Runtime, $ci.Target))
+                            if ($ci.Detail) { [void]$sb.AppendLine(("  Sebep : {0}" -f $ci.Detail)) }
+                        }
+                    }
+                }
+            }
+            if ($osCveCnt -gt 0 -and $CveReport -and $CveReport.PSObject.Properties['Cves'] -and $CveReport.Cves) {
+                $remOsCves = @($CveReport.Cves | Where-Object { $_.Status -eq 'Eksik' } | Select-Object -First 10)
+                if ($remOsCves.Count -gt 0) {
+                    [void]$sb.AppendLine('')
+                    [void]$sb.AppendLine('[KALAN OS CVE BULGULARI]')
+                    [void]$sb.AppendLine('--------------------------------------------------------------------')
+                    foreach ($rc in $remOsCves) {
+                        [void]$sb.AppendLine(("* {0} ({1}) | KB: {2} | {3}" -f $rc.CVE, $rc.Severity, $rc.KB, $rc.Title))
+                    }
+                    if ($osCveCnt -gt $remOsCves.Count) {
+                        [void]$sb.AppendLine(("... ve {0} eksik CVE daha." -f ($osCveCnt - $remOsCves.Count)))
+                    }
+                }
+            }
             [void]$sb.AppendLine('====================================================================')
             [void]$sb.AppendLine(("Rapor Dosyası : {0}" -f $LogPath))
             $attachPath = ''
@@ -1940,6 +1975,28 @@ function Send-WindowsReportEmailIfEnabled {
                         [void]$sb.AppendLine(("  Neden     : {0}" -f $cWhy))
                         [void]$sb.AppendLine(("  İşlem     : {0}" -f $ci.Detail))
                         [void]$sb.AppendLine(("  Doğrulama : {0}" -f $hTxt))
+                    }
+                }
+            }
+        }
+
+        if ($totalFailed -gt 0) {
+            [void]$sb.AppendLine('')
+            [void]$sb.AppendLine('[BAŞARISIZ GÜNCELLEME DETAYLARI]')
+            [void]$sb.AppendLine('--------------------------------------------------------------------')
+            foreach ($ur in $uList) {
+                foreach ($item in @($ur.Results)) {
+                    if ($item.Status -in @('Hata', 'Bulunamadı', 'Link Alınamadı', 'Uygulanamaz', 'Winget Yok')) {
+                        [void]$sb.AppendLine(("* {0} [{1}]" -f $item.KB, $item.Status))
+                        if ($item.Message) { [void]$sb.AppendLine(("  Sebep : {0}" -f $item.Message)) }
+                    }
+                }
+            }
+            foreach ($cur in $cuList) {
+                foreach ($ci in @($cur.Results)) {
+                    if ($ci.Status -eq 'Hata') {
+                        [void]$sb.AppendLine(("* [{0}] {1} [Hata]" -f $ci.Runtime, $ci.Target))
+                        if ($ci.Detail) { [void]$sb.AppendLine(("  Sebep : {0}" -f $ci.Detail)) }
                     }
                 }
             }

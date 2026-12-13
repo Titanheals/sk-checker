@@ -1405,6 +1405,16 @@ send_linux_report_email_if_enabled() {
                     printf 'Sistem bekleyen bir yeniden başlatma (reboot) gerektiriyor.\n'
                     printf 'Restart her koşulda manuel olarak yapılmalıdır.\n'
                 fi
+                if (( total_failed > 0 )); then
+                    printf '\n[BAŞARISIZ GÜNCELLEME DETAYLARI]\n'
+                    printf -- '--------------------------------------------------------------------\n'
+                    if [[ -s "$inst_file" ]]; then
+                        awk -F'\t' '($3 == "Hata" || $3 == "Başarısız" || $3 == "Bulunamadı") { printf "* %s [%s]\n  Sebep : %s\n", $1, $3, $7 }' "$inst_file" 2>/dev/null
+                    fi
+                    if [[ -s "$ctr_res" ]]; then
+                        awk -F'\t' '($4 == "Hata") { printf "* [%s] %s [Hata]\n  Sebep : %s\n", $1, $2, $5 }' "$ctr_res" 2>/dev/null
+                    fi
+                fi
                 printf '====================================================================\n'
                 printf 'Rapor Dosyası : %s\n' "$log_path"
             } > "$body_file"

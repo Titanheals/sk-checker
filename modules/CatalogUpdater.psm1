@@ -112,6 +112,7 @@ function Find-CatalogUpdateEntry {
         if (-not $VersionInfo.IsServer -and $cleanTitle -match 'Windows Server') { $score -= 60 }
         if ($VersionInfo.IsWindows11 -and $cleanTitle -match 'Windows 10') { $score -= 60 }
         if ($cleanTitle -match 'Dynamic Update|Safe OS') { $score -= 25 }
+        if ($cleanTitle -match '\bHotpatch\b') { $score -= 40 }
         if ($cleanTitle -match 'Cumulative Update|Security Update') { $score += 15 }
 
         $candidates.Add([PSCustomObject]@{
@@ -332,6 +333,22 @@ function Install-CatalogKbUpdates {
             })
 
             # İndirilen paketleri /norestart ile sırayla kur
+            # NT AUTHORITY\SYSTEM (Session 0) ve Windows Server 2025 / 24H2 Checkpoint .msu paketlerinde
+            # wusa.exe erişim hatası (0x80070005 / Kod 5) verebildiği için önce DISM /Add-Package kullanılır.
+            $isSystemAccount = $false
+            try {
+                $curSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+                $isSystemAccount = ($curSid -eq 'S-1-5-18')
+            }
+            catch { $isSystemAccount = $false }
+
+            $dismExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\dism.exe'
+            if (-not (Test-Path -Path $dismExe -PathType Leaf)) { $dismExe = 'dism.exe' }
+            $wusaExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\wusa.exe'
+            if (-not (Test-Path -Path $wusaExe -PathType Leaf)) { $wusaExe = 'wusa.exe' }
+            $expandExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\expand.exe'
+            if (-not (Test-Path -Path $expandExe -PathType Leaf)) { $expandExe = 'expand.exe' }
+
             $kbExitCode = 0
             $kbStatus = 'Kuruldu'
             $kbMessage = 'Başarıyla kuruldu'
@@ -339,42 +356,91 @@ function Install-CatalogKbUpdates {
 
             foreach ($pkgPath in $orderedPackages) {
                 $ext = [System.IO.Path]::GetExtension($pkgPath).ToLowerInvariant()
-                Write-Host ("      Kuruluyor (/norestart): {0}" -f [System.IO.Path]::GetFileName($pkgPath)) -ForegroundColor Yellow
+                $pkgName = [System.IO.Path]::GetFileName($pkgPath)
+                Write-Host ("      Kuruluyor (/norestart): {0}" -f $pkgName) -ForegroundColor Yellow
 
-                $proc = $null
-                if ($ext -eq '.msu') {
-                    $proc = Start-Process -FilePath 'wusa.exe' -ArgumentList ('"{0}" /quiet /norestart' -f $pkgPath) -Wait -PassThru -ErrorAction Stop
-                }
-                elseif ($ext -eq '.cab') {
-                    $proc = Start-Process -FilePath 'dism.exe' -ArgumentList ('/Online /Add-Package /PackagePath:"{0}" /Quiet /NoRestart' -f $pkgPath) -Wait -PassThru -ErrorAction Stop
+                $dismDetail = ''
+                if ($ext -in @('.msu', '.cab')) {
+                    $tmpOut = Join-Path -Path $env:TEMP -ChildPath ("sk_dism_out_{0}.txt" -f ([Guid]::NewGuid().ToString('N')))
+                    $tmpErr = Join-Path -Path $env:TEMP -ChildPath ("sk_dism_err_{0}.txt" -f ([Guid]::NewGuid().ToString('N')))
+                    try {
+                        $proc = Start-Process -FilePath $dismExe `
+                            -ArgumentList ('/Online /Add-Package /PackagePath:"{0}" /Quiet /NoRestart' -f $pkgPath) `
+                            -RedirectStandardOutput $tmpOut `
+                            -RedirectStandardError $tmpErr `
+                            -NoNewWindow -Wait -PassThru -ErrorAction Stop
+                        $kbExitCode = $proc.ExitCode
+                        $outTxt = ''
+                        if (Test-Path -Path $tmpOut -PathType Leaf) { $outTxt += ([System.IO.File]::ReadAllText($tmpOut) + "`n") }
+                        if (Test-Path -Path $tmpErr -PathType Leaf) { $outTxt += [System.IO.File]::ReadAllText($tmpErr) }
+                        $errLine = @($outTxt -split "`r?`n" | Where-Object { $_ -match 'Error:|Hata:|0x[0-9a-fA-F]{8}' } | Select-Object -First 2) -join ' | '
+                        if ($errLine) { $dismDetail = $errLine.Trim() }
+                    }
+                    finally {
+                        Remove-Item -Path $tmpOut, $tmpErr -Force -ErrorAction SilentlyContinue
+                    }
+
+                    # Eski Windows Server 2016/2019 DISM doğrudan .msu kabul etmezse .cab çıkarıp DISM ile dene
+                    $knownDoneCodes = @(0, 3010, 1641, 2359302, -2146498512, -2145124329, -2146498530)
+                    if ($ext -eq '.msu' -and ($kbExitCode -notin $knownDoneCodes)) {
+                        $cabTmpDir = Join-Path -Path $env:TEMP -ChildPath ("sk_msu_cab_{0}" -f ([Guid]::NewGuid().ToString('N')))
+                        $cabApplied = $false
+                        try {
+                            [void](New-Item -Path $cabTmpDir -ItemType Directory -Force)
+                            $expProc = Start-Process -FilePath $expandExe -ArgumentList ('-F:* "{0}" "{1}"' -f $pkgPath, $cabTmpDir) -NoNewWindow -Wait -PassThru -ErrorAction SilentlyContinue
+                            if ($expProc -and $expProc.ExitCode -eq 0) {
+                                $cabs = @(Get-ChildItem -Path $cabTmpDir -Filter '*.cab' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^WSUSSCAN\.cab$' })
+                                if ($cabs.Count -gt 0) {
+                                    $cabApplied = $true
+                                    foreach ($cf in $cabs) {
+                                        $cProc = Start-Process -FilePath $dismExe -ArgumentList ('/Online /Add-Package /PackagePath:"{0}" /Quiet /NoRestart' -f $cf.FullName) -NoNewWindow -Wait -PassThru -ErrorAction Stop
+                                        $kbExitCode = $cProc.ExitCode
+                                        if ($kbExitCode -notin @(0, 3010, 1641, 2359302, -2146498512)) { break }
+                                    }
+                                }
+                            }
+                        }
+                        catch { }
+                        finally {
+                            Remove-Item -Path $cabTmpDir -Recurse -Force -ErrorAction SilentlyContinue
+                        }
+
+                        # SYSTEM oturumunda değilsek ve .cab çıkarma da sonuç vermediyse wusa.exe yedeğini dene
+                        if (-not $cabApplied -and -not $isSystemAccount -and ($kbExitCode -notin $knownDoneCodes)) {
+                            $wProc = Start-Process -FilePath $wusaExe -ArgumentList ('"{0}" /quiet /norestart' -f $pkgPath) -Wait -PassThru -ErrorAction Stop
+                            $kbExitCode = $wProc.ExitCode
+                        }
+                    }
                 }
                 else {
                     throw "Desteklenmeyen paket uzantısı: $ext"
                 }
 
-                $kbExitCode = $proc.ExitCode
                 switch ($kbExitCode) {
                     0 {
                         $kbStatus = 'Kuruldu'
                         $kbMessage = 'Başarıyla kuruldu (ek yeniden başlatma kodu dönmedi)'
                         if ($kbRequiresRestartMeta) { $kbNeedsReboot = $true }
                     }
-                    3010 {
+                    { $_ -in @(3010, 1641) } {
                         $kbStatus = 'Kuruldu (Restart Gerekli)'
-                        $kbMessage = 'Başarıyla kuruldu - etkinleşmesi için yeniden başlatma gerekli (Kod: 3010)'
+                        $kbMessage = "Başarıyla kuruldu - etkinleşmesi için yeniden başlatma gerekli (Kod: $kbExitCode)"
                         $kbNeedsReboot = $true
                     }
-                    2359302 {
+                    { $_ -in @(2359302, -2146498512) } {
                         $kbStatus = 'Zaten Kurulu'
-                        $kbMessage = 'Bu güncelleme sistemde zaten yüklü (Kod: 2359302)'
+                        $kbMessage = "Bu güncelleme sistemde zaten yüklü (Kod: $kbExitCode)"
                     }
-                    -2145124329 {
+                    { $_ -in @(-2145124329, -2146498530) } {
+                        $hexCode = ('0x{0:X8}' -f ([uint32]([BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$kbExitCode), 0))))
                         $kbStatus = 'Uygulanamaz'
-                        $kbMessage = 'Bu güncelleme mevcut Windows yapılandırması için geçerli değil (0x80240017)'
+                        $kbMessage = "Bu güncelleme mevcut Windows sürümü/yapılandırması için geçerli değil ($hexCode)"
                     }
                     default {
+                        $hexCode = ('0x{0:X8}' -f ([uint32]([BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$kbExitCode), 0))))
                         $kbStatus = 'Hata'
-                        $kbMessage = "Kurulum beklenmeyen çıkış kodu ile sonlandı (Kod: $kbExitCode). Yönetici yetkisi gerekebilir."
+                        $kbMessage = "Kurulum başarısız oldu (Kod: $kbExitCode / $hexCode)"
+                        if ($dismDetail) { $kbMessage += " - $dismDetail" }
                     }
                 }
 
