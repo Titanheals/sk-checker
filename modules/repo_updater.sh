@@ -796,7 +796,11 @@ restart_affected_services() {
             printf '  %b====================================================================%b\n\n' "$C_YELLOW" "$C_RESET"
 
             if [[ "${OPT_SCHEDULED_RUN:-0}" -eq 1 ]]; then
-                printf '  %b[BİLGİ] Zamanlanmış görev modunda SSH servisi (%s) otomatik yeniden başlatılıyor...%b\n' "$C_CYAN" "$svc" "$C_RESET"
+                printf '  %b[BİLGİ] Restart her koşulda manuel yapılacağından SSH servisi (%s) otomatik yeniden başlatılmadı (e-posta/log raporuna eklenecek).%b\n' "$C_YELLOW" "$svc" "$C_RESET"
+                printf '%s\tAtlandı (SSH - Manuel)\t%s\tZamanlanmış görevde SSH restart manuel bırakıldı (%s)\tDokunulmadı (Aktif)\n' \
+                    "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" "$(sanitize_tsv_field "$cmd_str")" >> "$out_file"
+                SVC_RESTART_SKIP_COUNT=$(( SVC_RESTART_SKIP_COUNT + 1 ))
+                continue
             elif [[ "${OPT_JSON:-0}" -eq 0 && -t 0 ]]; then
                 if ! confirm_yes_no "SSH servisini (${svc}) şimdi yeniden başlatmak istiyor musunuz?" "SSH servisi (${svc}) kullanıcı tarafından ertelendi."; then
                     printf '%s\tAtlandı (SSH)\t%s\tBağlantı kopma riski nedeniyle kullanıcı onayı verilmedi\tDokunulmadı (Aktif)\n' \
@@ -877,7 +881,11 @@ restart_deferred_ssh_services() {
         printf '  %b====================================================================%b\n\n' "$C_YELLOW" "$C_RESET"
 
         if [[ "${OPT_SCHEDULED_RUN:-0}" -eq 1 ]]; then
-            printf '  %b[BİLGİ] Zamanlanmış görev modunda ertelenmiş SSH servisi (%s) otomatik yeniden başlatılıyor...%b\n' "$C_CYAN" "$svc" "$C_RESET"
+            printf '  %b[BİLGİ] Restart her koşulda manuel yapılacağından ertelenmiş SSH servisi (%s) otomatik yeniden başlatılmadı (e-posta/log raporuna eklenecek).%b\n' "$C_YELLOW" "$svc" "$C_RESET"
+            printf '%s\tAtlandı (SSH - Manuel)\t%s\tZamanlanmış görevde SSH restart manuel bırakıldı (%s)\tDokunulmadı (Aktif)\n' \
+                "$(sanitize_tsv_field "$svc")" "$(sanitize_tsv_field "$reason")" "$(sanitize_tsv_field "$cmd_str")" >> "$out_file"
+            SVC_RESTART_SKIP_COUNT=$(( SVC_RESTART_SKIP_COUNT + 1 ))
+            continue
         elif [[ "${OPT_JSON:-0}" -eq 0 && -t 0 ]]; then
             if ! confirm_yes_no "SSH servisini (${svc}) şimdi yeniden başlatmak istiyor musunuz?" "SSH servisi (${svc}) kullanıcı tarafından ertelendi."; then
                 printf '%s\tAtlandı (SSH)\t%s\tBağlantı kopma riski nedeniyle kullanıcı onayı verilmedi\tDokunulmadı (Aktif)\n' \

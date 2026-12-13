@@ -6,6 +6,29 @@ function Get-SkSmtpConfigPath {
     return (Join-Path -Path (Join-Path -Path $RootDir -ChildPath 'config') -ChildPath 'smtp.json')
 }
 
+function Get-SkHostIpAddress {
+    <#
+    .SYNOPSIS
+        Makinenin birincil IPv4 adresini (loopback/APIPA hariç) döndürür.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+
+    try {
+        $addrs = [System.Net.Dns]::GetHostAddresses($env:COMPUTERNAME) |
+            Where-Object { $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork } |
+            ForEach-Object { $_.IPAddressToString } |
+            Where-Object { $_ -and $_ -notlike '127.*' -and $_ -notlike '169.254.*' }
+        $first = @($addrs | Select-Object -Unique | Select-Object -First 1)
+        if ($first.Count -gt 0 -and $first[0]) {
+            return [string]$first[0]
+        }
+    }
+    catch { }
+    return 'Bilinmiyor'
+}
+
 function Get-SkSmtpConfig {
     <#
     .SYNOPSIS
@@ -458,12 +481,12 @@ function Invoke-SmtpSetupWizard {
 
             Write-Host ''
             Write-Host ("  [*] Microsoft Graph OAuth2 token ve Mail.Send bağlantısı doğrulanıyor ({0})..." -f $gFrom) -ForegroundColor Cyan
+            $hostIp = Get-SkHostIpAddress
             $testBody = @"
 Sk-Checker (Windows) Microsoft Graph API Doğrulama Testi
 
-Ana Makine : $($env:COMPUTERNAME)
+Ana Makine : $($env:COMPUTERNAME) (IP: $hostIp)
 Tarih      : $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))
-Sağlayıcı  : Microsoft Graph API (Mail.Send)
 Durum      : OAuth2 kimlik doğrulaması ve e-posta gönderimi başarıyla tamamlandı.
 "@
             try {
@@ -577,10 +600,11 @@ Durum      : OAuth2 kimlik doğrulaması ve e-posta gönderimi başarıyla tamam
 
         Write-Host ''
         Write-Host ("  [*] SMTP bağlantısı ve kimlik bilgileri doğrulanıyor ({0}:{1})..." -f $smtpHost, $portNum) -ForegroundColor Cyan
+        $hostIp = Get-SkHostIpAddress
         $testBody = @"
 Sk-Checker (Windows) SMTP Doğrulama Testi
 
-Ana Makine : $($env:COMPUTERNAME)
+Ana Makine : $($env:COMPUTERNAME) (IP: $hostIp)
 Tarih      : $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))
 Durum      : SMTP bağlantısı ve kimlik doğrulaması başarıyla tamamlandı.
 "@
@@ -688,19 +712,18 @@ function Invoke-WindowsSmtpMenu {
                     Write-Host '  [UYARI] Kayıtlı aktif SMTP / Microsoft Graph ayarı bulunamadı. Önce [1] ile ekleyin.' -ForegroundColor Yellow
                 }
                 else {
-                    $provLabel = if ($cfg.Provider -eq 'graph') { 'Microsoft Graph API' } else { 'Klasik SMTP' }
                     if ($cfg.Provider -eq 'graph') {
                         Write-Host ("  [*] Test e-postası gönderiliyor (Microsoft Graph: {0} -> {1})..." -f $cfg.From, $cfg.To) -ForegroundColor Cyan
                     }
                     else {
                         Write-Host ("  [*] Test e-postası gönderiliyor (SMTP: {0}:{1} -> {2})..." -f $cfg.Host, $cfg.Port, $cfg.To) -ForegroundColor Cyan
                     }
+                    $hostIp = Get-SkHostIpAddress
                     $testBody = @"
 Sk-Checker (Windows) Manuel E-Posta Testi
 
-Ana Makine : $($env:COMPUTERNAME)
+Ana Makine : $($env:COMPUTERNAME) (IP: $hostIp)
 Tarih      : $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))
-Sağlayıcı  : $provLabel
 Durum      : Mevcut e-posta yapılandırması sorunsuz çalışıyor.
 "@
                     try {
@@ -757,9 +780,9 @@ function Register-SkScheduledTask {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$RootDir,
-        [Parameter(Mandatory = $true)][ValidateSet('Daily', 'Weekly', 'Monthly')][string]$Frequency,
-        [Parameter(Mandatory = $true)][int]$Hour,
-        [Parameter(Mandatory = $true)][int]$Minute,
+        [Parameter(Mandatory = $true)][ValidateSet('Daily', 'Weekly', 'Monthly', 'Every10Minutes')][string]$Frequency,
+        [Parameter()][int]$Hour = 0,
+        [Parameter()][int]$Minute = 0,
         [Parameter()][int]$DayOfWeek = 1,
         [Parameter()][int]$DayOfMonth = 1,
         [Parameter()][bool]$WithMail = $false,
@@ -768,7 +791,7 @@ function Register-SkScheduledTask {
 
     $scriptPath = Join-Path -Path $RootDir -ChildPath 'modules\sk-checker.ps1'
     $mailArg = if ($WithMail) { ' -SendMail' } else { '' }
-    $psArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`" -Yes -SkipMenu -ScheduledRun -AutoInstall -AutoUpdateContainers$mailArg"
+    $psArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`" -Yes -SkipMenu -ScheduledRun -AutoInstall -AutoUpdateContainers -NoRestart$mailArg"
 
     $startDt = (Get-Date -Hour $Hour -Minute $Minute -Second 0).ToString('yyyy-MM-ddTHH:mm:ss')
     $isAdminNow = $false
@@ -799,7 +822,15 @@ function Register-SkScheduledTask {
             $taskDef.Principal.RunLevel = 1 # TASK_RUNLEVEL_HIGHEST (otomatik KB ve servis güncellemesi için)
         }
 
-        if ($Frequency -eq 'Daily') {
+        if ($Frequency -eq 'Every10Minutes') {
+            $trigger = $taskDef.Triggers.Create(2) # TASK_TRIGGER_DAILY + 10 dakikalık tekrar
+            $trigger.DaysInterval = 1
+            $trigger.StartBoundary = (Get-Date).AddMinutes(1).ToString('yyyy-MM-ddTHH:mm:ss')
+            $trigger.Repetition.Interval = 'PT10M'
+            $trigger.Repetition.Duration = 'P1D'
+            $trigger.Repetition.StopAtDurationEnd = $false
+        }
+        elseif ($Frequency -eq 'Daily') {
             $trigger = $taskDef.Triggers.Create(2) # TASK_TRIGGER_DAILY
             $trigger.DaysInterval = 1
             $trigger.StartBoundary = $startDt
@@ -907,30 +938,32 @@ function Invoke-WindowsScheduleWizard {
         }
         Write-Host ''
         Write-Host '  İŞLEM SEÇİN:' -ForegroundColor Yellow
-        Write-Host '  [1] Günlük Görev Kur    (Her gün belirlenen saatte)' -ForegroundColor White
-        Write-Host '  [2] Haftalık Görev Kur  (Haftanın seçilen günü ve saatinde)' -ForegroundColor White
-        Write-Host '  [3] Aylık Görev Kur     (Ayın seçilen günü ve saatinde)' -ForegroundColor White
-        Write-Host '  [4] E-Posta / SMTP Ayarlarını Yönet (SMTP & Microsoft Graph)' -ForegroundColor Cyan
-        Write-Host '  [5] Mevcut Zamanlanmış Görevi Kaldır' -ForegroundColor Yellow
+        Write-Host '  [1] Günlük Görev Kur         (Her gün belirlenen saatte)' -ForegroundColor White
+        Write-Host '  [2] Haftalık Görev Kur       (Haftanın seçilen günü ve saatinde)' -ForegroundColor White
+        Write-Host '  [3] Aylık Görev Kur          (Ayın seçilen günü ve saatinde)' -ForegroundColor White
+        Write-Host '  [4] 10 Dakikada Bir (Test)   (Her 10 dakikada bir otomatik çalışır)' -ForegroundColor Green
+        Write-Host '  [5] E-Posta / SMTP Ayarlarını Yönet (SMTP & Microsoft Graph)' -ForegroundColor Cyan
+        Write-Host '  [6] Mevcut Zamanlanmış Görevi Kaldır' -ForegroundColor Yellow
         Write-Host '  [0] İptal / Çıkış' -ForegroundColor DarkGray
         Write-Host ''
 
-        Write-Host '  Seçiminiz (0-5): ' -NoNewline -ForegroundColor Yellow
+        Write-Host '  Seçiminiz (0-6): ' -NoNewline -ForegroundColor Yellow
         $ch = Read-Host
         if ($null -eq $ch) { return }
         switch ($ch.Trim()) {
-            '1' { $freq = 'Daily';   $freqLabel = 'Günlük';   break }
-            '2' { $freq = 'Weekly';  $freqLabel = 'Haftalık'; break }
-            '3' { $freq = 'Monthly'; $freqLabel = 'Aylık';    break }
-            '4' { Invoke-WindowsSmtpMenu -RootDir $RootDir; continue }
-            '5' { $null = Unregister-SkScheduledTask; continue }
+            '1' { $freq = 'Daily';          $freqLabel = 'Günlük';                      break }
+            '2' { $freq = 'Weekly';         $freqLabel = 'Haftalık';                    break }
+            '3' { $freq = 'Monthly';        $freqLabel = 'Aylık';                       break }
+            '4' { $freq = 'Every10Minutes'; $freqLabel = 'Her 10 Dakikada Bir (Test)';  break }
+            '5' { Invoke-WindowsSmtpMenu -RootDir $RootDir; continue }
+            '6' { $null = Unregister-SkScheduledTask; continue }
             '0' {
                 Write-Host ''
                 Write-Host '  [BİLGİ] Görev kurulumundan çıkıldı.' -ForegroundColor Yellow
                 Write-Host ''
                 return
             }
-            default { Write-Host '  Lütfen 0 ile 5 arasında bir değer girin.' -ForegroundColor Red; Write-Host '' }
+            default { Write-Host '  Lütfen 0 ile 6 arasında bir değer girin.' -ForegroundColor Red; Write-Host '' }
         }
         if ($freq) { break }
     }
@@ -973,18 +1006,20 @@ function Invoke-WindowsScheduleWizard {
     $hh = 0
     $mm = 0
     Write-Host ''
-    while ($true) {
-        Write-Host '  Saat kaçta çalışsın? (SS:DD, ör. 03:00 veya 22:30): ' -NoNewline -ForegroundColor Yellow
-        $tStr = Read-Host
-        if ($null -eq $tStr) { return }
-        if ($tStr.Trim() -match '^([0-1][0-9]|2[0-3]):([0-5][0-9])$') {
-            $hh = [int]$Matches[1]
-            $mm = [int]$Matches[2]
-            break
+    if ($freq -ne 'Every10Minutes') {
+        while ($true) {
+            Write-Host '  Saat kaçta çalışsın? (SS:DD, ör. 03:00 veya 22:30): ' -NoNewline -ForegroundColor Yellow
+            $tStr = Read-Host
+            if ($null -eq $tStr) { return }
+            if ($tStr.Trim() -match '^([0-1][0-9]|2[0-3]):([0-5][0-9])$') {
+                $hh = [int]$Matches[1]
+                $mm = [int]$Matches[2]
+                break
+            }
+            Write-Host '  Lütfen geçerli bir saat girin (SS:DD, 00:00 - 23:59).' -ForegroundColor Red
         }
-        Write-Host '  Lütfen geçerli bir saat girin (SS:DD, 00:00 - 23:59).' -ForegroundColor Red
+        Write-Host ''
     }
-    Write-Host ''
 
     $existingSmtp = Get-SkSmtpConfig -RootDir $RootDir
     $smtpRes = $null
@@ -1030,7 +1065,12 @@ function Invoke-WindowsScheduleWizard {
         Write-Host '         ZAMANLANMIŞ GÖREV BAŞARIYLA KURULDU (TASK SCHEDULER)          ' -ForegroundColor White
         Write-Host $line -ForegroundColor Green
         Write-Host ("  Görev Adı       : {0}" -f $regRes.TaskName) -ForegroundColor White
-        Write-Host ("  Sıklık / Saat   : {0} - {1}" -f $freqLabel, $timeFmt) -ForegroundColor White
+        if ($freq -eq 'Every10Minutes') {
+            Write-Host ("  Sıklık / Saat   : {0} (1 dk sonra başlar, 10 dk aralıkla)" -f $freqLabel) -ForegroundColor White
+        }
+        else {
+            Write-Host ("  Sıklık / Saat   : {0} - {1}" -f $freqLabel, $timeFmt) -ForegroundColor White
+        }
         Write-Host '  Otomatik Mod    : Tam Otomatik (Tarama + KB/Servis/Konteyner Güncelleme + Doğrulama + Yeniden Tarama)' -ForegroundColor Green
         Write-Host ("  Log Klasörü     : {0}" -f $RootDir) -ForegroundColor Cyan
         if ($smtpRes.Enabled) {
@@ -1057,7 +1097,10 @@ function Invoke-WindowsScheduleWizard {
 function Send-WindowsReportEmailIfEnabled {
     <#
     .SYNOPSIS
-        Doğrulanmış SMTP yapılandırması varsa üretilen .log raporunu e-posta ile gönderir.
+        Doğrulanmış SMTP / Microsoft Graph yapılandırması varsa akıllı durum raporu gönderir:
+        - Güncelleme yapılmadıysa: tarih/saat ile kısa "Sisteminiz güncel" bildirimi.
+        - Güncelleme yapıldıysa: güncellenen KB/servis/konteyner detayları, neden güncellendiği (CVE)
+          ve restart gerekiyorsa MANUEL RESTART uyarısı + .log eki.
     #>
     [CmdletBinding()]
     param(
@@ -1069,6 +1112,10 @@ function Send-WindowsReportEmailIfEnabled {
         [Parameter()][PSCustomObject]$ContainerReport,
         [Parameter()][PSCustomObject[]]$UpdateReports,
         [Parameter()][PSCustomObject[]]$ContainerUpdateReports,
+        [Parameter()][bool]$PendingRebootRequired = $false,
+        [Parameter()][string[]]$PendingRebootItems = @(),
+        [Parameter()][hashtable]$UpdateReasons = @{},
+        [Parameter()][hashtable]$ContainerReasons = @{},
         [Parameter()][bool]$Silent = $false
     )
 
@@ -1084,41 +1131,155 @@ function Send-WindowsReportEmailIfEnabled {
     $osCveCnt = if ($CveReport) { $CveReport.MissingCveCount } else { 0 }
     $svcCveCnt = if ($ServiceReport) { $ServiceReport.TotalMissingFindings } else { 0 }
     $ctrCveCnt = if ($ContainerReport) { $ContainerReport.TotalCves } else { 0 }
-    $ctrTotal = if ($ContainerReport) { $ContainerReport.TotalContainers } else { 0 }
     $osTxt = if ($VersionInfo) { "$($VersionInfo.OSName) $($VersionInfo.DisplayVersion) ($($VersionInfo.FullBuild))" } else { 'Windows' }
+    $hostIp = Get-SkHostIpAddress
     $tsNow = (Get-Date).ToString('yyyy-MM-dd HH:mm')
+    $tsFull = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
 
-    $updSummaryLines = ''
     $uList = @($UpdateReports | Where-Object { $null -ne $_ })
-    if ($uList.Count -gt 0) {
-        $uInst = ($uList | Measure-Object -Property InstalledCount -Sum).Sum
-        $uAlr  = ($uList | Measure-Object -Property AlreadyInstalledCount -Sum).Sum
-        $uFail = ($uList | Measure-Object -Property FailedCount -Sum).Sum
-        $updSummaryLines += "`nKB/Servis Güncel.  : Kurulan=$uInst | Zaten Kurulu=$uAlr | Başarısız=$uFail"
-    }
     $cuList = @($ContainerUpdateReports | Where-Object { $null -ne $_ })
-    if ($cuList.Count -gt 0) {
-        $cOk   = ($cuList | Measure-Object -Property UpdatedCount -Sum).Sum
-        $cMan  = ($cuList | Measure-Object -Property ManualCount -Sum).Sum
-        $cFail = ($cuList | Measure-Object -Property FailedCount -Sum).Sum
-        $updSummaryLines += "`nKonteyner Güncel.  : Güncellenen=$cOk | Manuel/Sabit Tag=$cMan | Hata/Çalışmayan=$cFail"
+
+    $uInst = 0; $uFail = 0
+    $rebootItemsList = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($rk in @($PendingRebootItems)) {
+        if ($rk -and -not $rebootItemsList.Contains($rk)) { $rebootItemsList.Add($rk) }
+    }
+    $anyReboot = [bool]$PendingRebootRequired
+
+    foreach ($ur in $uList) {
+        $uInst += [int]$ur.InstalledCount
+        $uFail += [int]$ur.FailedCount
+        if ($ur.PSObject.Properties['RebootRequired'] -and $ur.RebootRequired) {
+            $anyReboot = $true
+            foreach ($rk in @($ur.RebootRequiredKbs)) {
+                if ($rk -and -not $rebootItemsList.Contains($rk)) { $rebootItemsList.Add($rk) }
+            }
+        }
     }
 
-    $subject = "[Sk-Checker Windows] $($env:COMPUTERNAME) Raporu ($tsNow) | OS CVE: $osCveCnt, Konteyner CVE: $ctrCveCnt"
-    $body = @"
-Sk-Checker (Windows) v1.2 - Otomatik Güvenlik Tarama ve Güncelleme Raporu
-====================================================================
-Ana Makine         : $($env:COMPUTERNAME)
-İşletim Sistemi    : $osTxt
-Tarih / Saat       : $tsNow
-Windows Eksik CVE  : $osCveCnt
-Servis Eksik CVE   : $svcCveCnt
-Konteyner / K8s    : $ctrTotal konteyner, $ctrCveCnt CVE$updSummaryLines
-Rapor Dosyası      : $LogPath
-====================================================================
+    $cOk = 0; $cFail = 0
+    foreach ($cur in $cuList) {
+        $cOk += [int]$cur.UpdatedCount
+        $cFail += [int]$cur.FailedCount
+    }
 
-Ayrıntılı rapor ekte ($(Split-Path -Leaf $LogPath)) yer almaktadır.
-"@
+    $totalUpdated = $uInst + $cOk
+    $totalFailed = $uFail + $cFail
+    $remCves = $osCveCnt + $svcCveCnt + $ctrCveCnt
+
+    $attachPath = ''
+    $sb = New-Object System.Text.StringBuilder
+
+    if ($totalUpdated -eq 0) {
+        if ($totalFailed -eq 0 -and $remCves -eq 0 -and -not $anyReboot) {
+            $subject = "[Sk-Checker Windows] $($env:COMPUTERNAME) - Sisteminiz Güncel ($tsNow)"
+            [void]$sb.AppendLine('Sk-Checker (Windows) v1.2 - Zamanlanmış Kontrol Bilgilendirmesi')
+            [void]$sb.AppendLine('====================================================================')
+            [void]$sb.AppendLine(("Ana Makine   : {0} (IP: {1} | {2})" -f $env:COMPUTERNAME, $hostIp, $osTxt))
+            [void]$sb.AppendLine(("Tarih / Saat : {0}" -f $tsFull))
+            [void]$sb.AppendLine('Durum        : Sisteminiz güncel. Herhangi bir güncelleme yapılmadı.')
+            [void]$sb.AppendLine('====================================================================')
+            $attachPath = ''
+        }
+        else {
+            $rstPrefix = if ($anyReboot) { '[RESTART GEREKLİ] ' } else { '' }
+            $subject = "[Sk-Checker Windows] $rstPrefix$($env:COMPUTERNAME) - Güncelleme Yapılmadı ($tsNow)"
+            [void]$sb.AppendLine('Sk-Checker (Windows) v1.2 - Zamanlanmış Kontrol Bilgilendirmesi')
+            [void]$sb.AppendLine('====================================================================')
+            [void]$sb.AppendLine(("Ana Makine   : {0} (IP: {1} | {2})" -f $env:COMPUTERNAME, $hostIp, $osTxt))
+            [void]$sb.AppendLine(("Tarih / Saat : {0}" -f $tsFull))
+            if ($remCves -eq 0 -and $totalFailed -eq 0) {
+                [void]$sb.AppendLine('Durum        : Sisteminiz güncel. Herhangi bir güncelleme yapılmadı.')
+            }
+            else {
+                [void]$sb.AppendLine('Durum        : Otomatik güncelleme uygulanmadı.')
+                [void]$sb.AppendLine(("Kalan Bulgu  : OS CVE={0} | Servis CVE={1} | Konteyner CVE={2} | Başarısız={3}" -f $osCveCnt, $svcCveCnt, $ctrCveCnt, $totalFailed))
+            }
+            if ($anyReboot) {
+                [void]$sb.AppendLine('')
+                [void]$sb.AppendLine('*** [UYARI] YENİDEN BAŞLATMA (RESTART) GEREKLİ - MANUEL YAPILMALIDIR ***')
+                if ($rebootItemsList.Count -gt 0) {
+                    [void]$sb.AppendLine(("Restart gerektiren öğeler : {0}" -f ($rebootItemsList -join ', ')))
+                }
+                [void]$sb.AppendLine('Restart her koşulda manuel olarak yapılmalıdır.')
+            }
+            [void]$sb.AppendLine('====================================================================')
+            [void]$sb.AppendLine(("Ayrıntılı log dosyası ektedir ({0})." -f (Split-Path -Leaf $LogPath)))
+            $attachPath = $LogPath
+        }
+    }
+    else {
+        $rstPrefix = if ($anyReboot) { '[RESTART GEREKLİ] ' } else { '' }
+        $subject = "[Sk-Checker Windows] $rstPrefix$($env:COMPUTERNAME) - Güncelleme Yapıldı ($uInst KB/Servis, $cOk Konteyner) | $tsNow"
+        $attachPath = $LogPath
+
+        [void]$sb.AppendLine('Sk-Checker (Windows) v1.2 - Otomatik Güncelleme Raporu')
+        [void]$sb.AppendLine('====================================================================')
+        [void]$sb.AppendLine(("Ana Makine      : {0} (IP: {1})" -f $env:COMPUTERNAME, $hostIp))
+        [void]$sb.AppendLine(("İşletim Sistemi : {0}" -f $osTxt))
+        [void]$sb.AppendLine(("Tarih / Saat    : {0}" -f $tsFull))
+        [void]$sb.AppendLine(("Özet            : {0} KB/Servis Güncellendi | {1} Konteyner Güncellendi | {2} Başarısız" -f $uInst, $cOk, $totalFailed))
+        [void]$sb.AppendLine(("Kalan CVE       : OS={0} | Servis={1} | Konteyner={2}" -f $osCveCnt, $svcCveCnt, $ctrCveCnt))
+        [void]$sb.AppendLine('====================================================================')
+
+        if ($anyReboot) {
+            [void]$sb.AppendLine('')
+            [void]$sb.AppendLine('*** [UYARI] YENİDEN BAŞLATMA (RESTART) GEREKLİ - MANUEL YAPILMALIDIR ***')
+            [void]$sb.AppendLine('Güvenlik gereği otomatik sistem yeniden başlatması yapılmamıştır.')
+            if ($rebootItemsList.Count -gt 0) {
+                [void]$sb.AppendLine(("Restart gerektiren güncellemeler : {0}" -f ($rebootItemsList -join ', ')))
+            }
+            [void]$sb.AppendLine('Lütfen uygun bakım penceresinde sistemi manuel olarak yeniden başlatın.')
+        }
+        else {
+            [void]$sb.AppendLine('')
+            [void]$sb.AppendLine('Yeniden Başlatma Durumu: Yapılan güncellemeler sistem yeniden başlatması gerektirmiyor.')
+        }
+
+        if ($uInst -gt 0) {
+            [void]$sb.AppendLine('')
+            [void]$sb.AppendLine('[GÜNCELLENEN WINDOWS KB / SERVİSLER VE GÜNCELLEME NEDENLERİ]')
+            [void]$sb.AppendLine('--------------------------------------------------------------------')
+            foreach ($ur in $uList) {
+                foreach ($item in @($ur.Results)) {
+                    if ($item.Status -in @('Kuruldu', 'Kuruldu (Restart Gerekli)', 'Güncellendi')) {
+                        $key = [string]$item.KB
+                        $why = if ($UpdateReasons -and $UpdateReasons.ContainsKey($key)) { [string]$UpdateReasons[$key] } else { 'Güvenlik / CVE yaması' }
+                        $rFlag = if ($rebootItemsList.Contains($key) -or $item.Status -like '*Restart*') { ' [RESTART GEREKLİ]' } else { '' }
+                        [void]$sb.AppendLine(("* {0} ({1}){2}" -f $key, $item.Status, $rFlag))
+                        [void]$sb.AppendLine(("  Neden : {0}" -f $why))
+                        if ($item.Message) { [void]$sb.AppendLine(("  Not   : {0}" -f $item.Message)) }
+                    }
+                }
+            }
+        }
+
+        if ($cOk -gt 0) {
+            [void]$sb.AppendLine('')
+            [void]$sb.AppendLine('[GÜNCELLENEN KONTEYNERLER VE GÜNCELLEME NEDENLERİ]')
+            [void]$sb.AppendLine('--------------------------------------------------------------------')
+            foreach ($cur in $cuList) {
+                foreach ($ci in @($cur.Results)) {
+                    if ($ci.Status -eq 'Güncellendi') {
+                        $tKey = [string]$ci.Target
+                        $cWhy = if ($ContainerReasons -and $ContainerReasons.ContainsKey($tKey)) { [string]$ContainerReasons[$tKey] } else { 'Konteyner CVE güvenlik güncellemesi' }
+                        $hTxt = if ($ci.PSObject.Properties['Health'] -and $ci.Health) { [string]$ci.Health } else { '-' }
+                        [void]$sb.AppendLine(("* [{0}] {1} ({2})" -f $ci.Runtime, $tKey, $ci.Method))
+                        [void]$sb.AppendLine(("  Neden     : {0}" -f $cWhy))
+                        [void]$sb.AppendLine(("  İşlem     : {0}" -f $ci.Detail))
+                        [void]$sb.AppendLine(("  Doğrulama : {0}" -f $hTxt))
+                    }
+                }
+            }
+        }
+
+        [void]$sb.AppendLine('')
+        [void]$sb.AppendLine('====================================================================')
+        [void]$sb.AppendLine(("Rapor Dosyası : {0}" -f $LogPath))
+        [void]$sb.AppendLine(("Ayrıntılı işlem logu ektedir ({0})." -f (Split-Path -Leaf $LogPath)))
+    }
+
+    $body = $sb.ToString()
 
     try {
         if ($cfg.Provider -eq 'graph') {
@@ -1130,7 +1291,7 @@ Ayrıntılı rapor ekte ($(Split-Path -Leaf $LogPath)) yer almaktadır.
                 -To $cfg.To `
                 -Subject $subject `
                 -Body $body `
-                -AttachmentPath $LogPath
+                -AttachmentPath $attachPath
         }
         else {
             $null = Send-SkSmtpMail `
@@ -1143,7 +1304,7 @@ Ayrıntılı rapor ekte ($(Split-Path -Leaf $LogPath)) yer almaktadır.
                 -To $cfg.To `
                 -Subject $subject `
                 -Body $body `
-                -AttachmentPath $LogPath
+                -AttachmentPath $attachPath
         }
 
         if (-not $Silent) {

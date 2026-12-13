@@ -228,6 +228,7 @@ Import-Utf8Module -Path $schModulePath
 if ($ScheduledRun) {
     $Yes = $true
     $SkipMenu = $true
+    $NoRestart = $true
     if (-not $SkipUpdatePrompt) { $AutoInstall = $true }
     if (-not $SkipContainers) { $AutoUpdateContainers = $true }
 }
@@ -528,6 +529,8 @@ if ($Raw) { $localModeFlags += 'Raw' }
 $localFlagsText = if ($localModeFlags.Count -gt 0) { $localModeFlags -join ', ' } else { 'Normal' }
 $sessionUpdateReports = New-Object 'System.Collections.Generic.List[PSCustomObject]'
 $sessionContainerUpdateReports = New-Object 'System.Collections.Generic.List[PSCustomObject]'
+$appliedUpdateReasons = @{}
+$appliedContainerReasons = @{}
 $pendingRebootRequired = $false
 $pendingRebootKbs = New-Object 'System.Collections.Generic.List[string]'
 $localLogWritten = $false
@@ -563,6 +566,10 @@ function Save-LocalExecutionLog {
             -ContainerReport $containerReport `
             -UpdateReports @($sessionUpdateReports) `
             -ContainerUpdateReports @($sessionContainerUpdateReports) `
+            -PendingRebootRequired $script:pendingRebootRequired `
+            -PendingRebootItems @($script:pendingRebootKbs) `
+            -UpdateReasons $script:appliedUpdateReasons `
+            -ContainerReasons $script:appliedContainerReasons `
             -Silent $Silent
     }
 }
@@ -651,6 +658,32 @@ function Invoke-SkUpdaterAutoUpdate {
 
     $script:lastAutoUpdateInstalledCount = 0
 
+    # Guncelleme nedenlerini (CVE kodlari ve onem dereceleri) yeniden tarama oncesinde kaydet
+    if ($cveReport -and $cveReport.Cves) {
+        foreach ($kbItem in $requiredKbs) {
+            $kbCode = [string]$kbItem.KB
+            if (-not $kbCode) { continue }
+            $kbCves = @($cveReport.Cves | Where-Object { $_.Status -eq 'Eksik' -and $_.KB -eq $kbCode })
+            if ($kbCves.Count -gt 0) {
+                $sampleIds = @($kbCves | Select-Object -ExpandProperty CVE -Unique | Select-Object -First 6) -join ', '
+                $topSev = ($kbCves | Select-Object -First 1).Severity
+                $script:appliedUpdateReasons[$kbCode] = ("{0} CVE ({1}): {2} (Hedef Build: {3})" -f $kbCves.Count, $topSev, $sampleIds, $kbItem.FixedBuild)
+            }
+        }
+    }
+    if ($serviceReport -and $serviceReport.ThirdPartyFindings) {
+        foreach ($stItem in $serviceTargets) {
+            $compName = if ($stItem.PSObject.Properties['Component']) { [string]$stItem.Component } elseif ($stItem.PSObject.Properties['Name']) { [string]$stItem.Name } else { '' }
+            if (-not $compName) { continue }
+            $sCves = @($serviceReport.ThirdPartyFindings | Where-Object { $_.Status -eq 'Eksik' -and $_.Component -eq $compName })
+            if ($sCves.Count -gt 0) {
+                $sIds = @($sCves | Select-Object -ExpandProperty CVE -Unique | Select-Object -First 6) -join ', '
+                $sSev = ($sCves | Select-Object -First 1).Severity
+                $script:appliedUpdateReasons[$compName] = ("{0} Servis CVE ({1}): {2}" -f $sCves.Count, $sSev, $sIds)
+            }
+        }
+    }
+
     $requiredKbs = @(if ($cveReport -and $cveReport.RequiredKbs) { $cveReport.RequiredKbs })
     $serviceTargets = @(if ($serviceReport -and $serviceReport.PSObject.Properties['UpdatableThirdParty'] -and $serviceReport.UpdatableThirdParty) { $serviceReport.UpdatableThirdParty })
 
@@ -722,16 +755,14 @@ function Invoke-SkUpdaterAutoUpdate {
     $script:lastAutoUpdateInstalledCount = $mergedReport.InstalledCount
     Show-CatalogInstallSummary -InstallReport $mergedReport
 
-    if ($mergedReport.RebootRequired -and -not $DownloadOnly -and -not $NoRestart) {
-        if ($DeferReboot) {
-            $script:pendingRebootRequired = $true
-            foreach ($rk in @($mergedReport.RebootRequiredKbs)) {
-                if ($rk -and -not $script:pendingRebootKbs.Contains($rk)) {
-                    $script:pendingRebootKbs.Add($rk)
-                }
+    if ($mergedReport.RebootRequired -and -not $DownloadOnly) {
+        $script:pendingRebootRequired = $true
+        foreach ($rk in @($mergedReport.RebootRequiredKbs)) {
+            if ($rk -and -not $script:pendingRebootKbs.Contains($rk)) {
+                $script:pendingRebootKbs.Add($rk)
             }
         }
-        else {
+        if (-not $DeferReboot -and -not $NoRestart -and -not $ScheduledRun) {
             $doRestart = Confirm-SkUpdaterRestart -RebootKbs $mergedReport.RebootRequiredKbs
             if ($doRestart) {
                 if ($WhatIfInstall) {
@@ -767,6 +798,17 @@ function Invoke-SkUpdaterContainerUpdate {
     }
 
     $script:lastContainerUpdatedCount = 0
+    if ($containerReport -and $containerReport.Findings) {
+        foreach ($tg in $targets) {
+            $mFinds = @($containerReport.Findings | Where-Object {
+                $_.Runtime -eq $tg.Runtime -and ($tg.Name -eq $_.Container -or $tg.Name -like "*($($_.Container))*" -or $tg.Name -like "*$($_.Container)*")
+            })
+            if ($mFinds.Count -gt 0) {
+                $cIds = @($mFinds | Select-Object -ExpandProperty CVE -Unique | Select-Object -First 4) -join ', '
+                $script:appliedContainerReasons[$tg.Name] = ("{0} CVE acigi tespit edildi ({1})" -f $mFinds.Count, $cIds)
+            }
+        }
+    }
     $updReport = Update-VulnerableContainers -Targets $targets -WhatIfInstall:$WhatIfInstall -Verbose:$isVerbose
     $sessionContainerUpdateReports.Add($updReport)
     $script:lastContainerUpdatedCount = $updReport.UpdatedCount
@@ -845,21 +887,15 @@ if (-not $AutoInstall -and -not $AutoUpdateContainers -and -not $SkipMenu) {
 
 Save-LocalExecutionLog -Silent ($ScheduledRun -or $Json -or $Raw)
 
-if ($script:pendingRebootRequired -and -not $DownloadOnly -and -not $NoRestart) {
-    if ($ScheduledRun) {
-        if (-not $WhatIfInstall) {
-            Restart-Computer -Force
+# Restart her kosulda manuel yapilmalidir (zamanlanmis gorevde otomatik reboot asla calistirilmaz)
+if ($script:pendingRebootRequired -and -not $DownloadOnly -and -not $NoRestart -and -not $ScheduledRun) {
+    $doRestart = Confirm-SkUpdaterRestart -RebootKbs @($script:pendingRebootKbs)
+    if ($doRestart) {
+        if ($WhatIfInstall) {
+            Write-Host '  [TEST MODU] Restart-Computer simulasyon nedeniyle calistirilmadi.' -ForegroundColor Cyan
         }
-    }
-    else {
-        $doRestart = Confirm-SkUpdaterRestart -RebootKbs @($script:pendingRebootKbs)
-        if ($doRestart) {
-            if ($WhatIfInstall) {
-                Write-Host '  [TEST MODU] Restart-Computer simulasyon nedeniyle calistirilmadi.' -ForegroundColor Cyan
-            }
-            else {
-                Restart-Computer -Force
-            }
+        else {
+            Restart-Computer -Force
         }
     }
 }

@@ -241,6 +241,7 @@ invoke_auto_update_flow() {
     fi
 
     UPDATE_FLOW_RAN=1
+    cp -f "${SK_WORKDIR}/cve_targets.tsv" "${SK_WORKDIR}/pre_update_cve_targets.tsv" 2>/dev/null || true
     install_linux_repo_updates || true
     show_install_summary
 
@@ -402,6 +403,7 @@ main() {
             invoke_auto_update_flow 1 1
             if (( CTR_CVE_COUNT > 0 )); then
                 CTR_UPDATE_RAN=1
+                cp -f "${SK_WORKDIR}/container_cves.tsv" "${SK_WORKDIR}/pre_update_container_cves.tsv" 2>/dev/null || true
                 update_linux_vulnerable_containers || true
                 show_linux_container_update_summary
             fi
@@ -416,6 +418,7 @@ main() {
         fi
     elif [[ "$OPT_AUTO_UPDATE_CONTAINERS" -eq 1 && "$OPT_SKIP_CONTAINERS" -eq 0 && "$CTR_CVE_COUNT" -gt 0 ]]; then
         CTR_UPDATE_RAN=1
+        cp -f "${SK_WORKDIR}/container_cves.tsv" "${SK_WORKDIR}/pre_update_container_cves.tsv" 2>/dev/null || true
         update_linux_vulnerable_containers || true
         show_linux_container_update_summary
         if [[ "$OPT_WHAT_IF" -eq 0 && "${CTR_UPD_OK_COUNT:-0}" -gt 0 ]]; then
@@ -444,6 +447,7 @@ main() {
                     if [[ "$OPT_SKIP_CONTAINERS" -eq 0 && "${CTR_CVE_COUNT:-0}" -gt 0 ]]; then
                         if confirm_linux_container_updates; then
                             CTR_UPDATE_RAN=1
+                            cp -f "${SK_WORKDIR}/container_cves.tsv" "${SK_WORKDIR}/pre_update_container_cves.tsv" 2>/dev/null || true
                             update_linux_vulnerable_containers || true
                             show_linux_container_update_summary
                         fi
@@ -504,6 +508,7 @@ main() {
                         if confirm_linux_container_updates; then
                             CTR_UPDATE_RAN=1
                             CTR_UPD_OK_COUNT=0
+                            cp -f "${SK_WORKDIR}/container_cves.tsv" "${SK_WORKDIR}/pre_update_container_cves.tsv" 2>/dev/null || true
                             update_linux_vulnerable_containers || true
                             show_linux_container_update_summary
                             if [[ "$OPT_WHAT_IF" -eq 0 && "${CTR_UPD_OK_COUNT:-0}" -gt 0 ]]; then

@@ -6,6 +6,21 @@
 
 SK_CRON_MARKER="# SK-CHECKER-SCHEDULED-JOB"
 
+# Ana makinenin birincil IPv4 adresini (loopback hariç) tespit eder
+get_linux_host_ip() {
+    local ip_addr=""
+    if has_cmd ip; then
+        ip_addr="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}' || true)"
+        if [[ -z "$ip_addr" ]]; then
+            ip_addr="$(ip -4 -o addr show scope global 2>/dev/null | awk '{split($4,a,"/"); if(a[1]!=""){print a[1]; exit}}' || true)"
+        fi
+    fi
+    if [[ -z "$ip_addr" ]] && has_cmd hostname; then
+        ip_addr="$(hostname -I 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $i !~ /^127\./){print $i; exit}}' || true)"
+    fi
+    printf '%s' "${ip_addr:-Bilinmiyor}"
+}
+
 smtp_config_path() {
     printf '%s/config/smtp.conf' "${SK_ROOT_DIR:-.}"
 }
@@ -547,9 +562,8 @@ prompt_and_verify_smtp() {
             local g_err="${SK_WORKDIR}/graph_test.err"
             {
                 printf 'Sk-Checker (Linux) Microsoft Graph API Doğrulama Testi\n\n'
-                printf 'Ana Makine : %s\n' "$(hostname 2>/dev/null || echo unknown)"
+                printf 'Ana Makine : %s (IP: %s)\n' "$(hostname 2>/dev/null || echo unknown)" "$(get_linux_host_ip)"
                 printf 'Tarih      : %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
-                printf 'Sağlayıcı  : Microsoft Graph API (Mail.Send)\n'
                 printf 'Durum      : OAuth2 kimlik doğrulaması ve e-posta gönderimi başarıyla tamamlandı.\n'
             } > "$g_body"
 
@@ -633,7 +647,7 @@ prompt_and_verify_smtp() {
         local test_err="${SK_WORKDIR}/smtp_test.err"
         {
             printf 'Sk-Checker (Linux) SMTP Doğrulama Testi\n\n'
-            printf 'Ana Makine : %s\n' "$(hostname 2>/dev/null || echo unknown)"
+            printf 'Ana Makine : %s (IP: %s)\n' "$(hostname 2>/dev/null || echo unknown)" "$(get_linux_host_ip)"
             printf 'Tarih      : %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
             printf 'Durum      : SMTP bağlantısı ve kimlik doğrulaması başarıyla tamamlandı.\n'
         } > "$test_body"
@@ -704,9 +718,8 @@ run_linux_smtp_menu() {
                     local te="${SK_WORKDIR}/smtp_manual_test.err"
                     {
                         printf 'Sk-Checker (Linux) Manuel E-Posta Testi\n\n'
-                        printf 'Ana Makine : %s\n' "$(hostname 2>/dev/null || echo unknown)"
+                        printf 'Ana Makine : %s (IP: %s)\n' "$(hostname 2>/dev/null || echo unknown)" "$(get_linux_host_ip)"
                         printf 'Tarih      : %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
-                        printf 'Sağlayıcı  : %s\n' "$( [[ "${MAIL_PROVIDER:-smtp}" == "graph" ]] && echo 'Microsoft Graph API' || echo 'Klasik SMTP' )"
                         printf 'Durum      : Mevcut e-posta yapılandırması sorunsuz çalışıyor.\n'
                     } > "$tb"
                     if send_smtp_email "[Sk-Checker] Manuel E-Posta Testi ($(hostname 2>/dev/null || echo Linux))" "$tb" "" "$te"; then
@@ -739,10 +752,15 @@ run_linux_smtp_menu() {
 # 5 alanlı standart crontab ifadesi üretir
 build_cron_expression() {
     local freq="$1"
-    local hour="$2"
-    local minute="$3"
+    local hour="${2:-0}"
+    local minute="${3:-0}"
     local dow="${4:-1}"
     local dom="${5:-1}"
+
+    if [[ "$freq" == "every10m" ]]; then
+        printf '*/10 * * * *'
+        return 0
+    fi
 
     # Başındaki sıfırları temizle (08 -> 8, 00 -> 0)
     hour="$(( 10#$hour ))"
@@ -841,24 +859,26 @@ run_linux_schedule_wizard() {
         fi
 
         printf '  %bİŞLEM SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
-        printf '  %b[1] Günlük Görev Kur    (Her gün belirlenen saatte)%b\n' "$C_WHITE" "$C_RESET"
-        printf '  %b[2] Haftalık Görev Kur  (Haftanın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
-        printf '  %b[3] Aylık Görev Kur     (Ayın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
-        printf '  %b[4] E-Posta / SMTP Ayarlarını Yönet (SMTP & Microsoft Graph)%b\n' "$C_CYAN" "$C_RESET"
-        printf '  %b[5] Mevcut Zamanlanmış Görevi Kaldır%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b[1] Günlük Görev Kur         (Her gün belirlenen saatte)%b\n' "$C_WHITE" "$C_RESET"
+        printf '  %b[2] Haftalık Görev Kur       (Haftanın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
+        printf '  %b[3] Aylık Görev Kur          (Ayın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
+        printf '  %b[4] 10 Dakikada Bir (Test)   (Her 10 dakikada bir otomatik çalışır)%b\n' "$C_GREEN" "$C_RESET"
+        printf '  %b[5] E-Posta / SMTP Ayarlarını Yönet (SMTP & Microsoft Graph)%b\n' "$C_CYAN" "$C_RESET"
+        printf '  %b[6] Mevcut Zamanlanmış Görevi Kaldır%b\n' "$C_YELLOW" "$C_RESET"
         printf '  %b[0] İptal / Çıkış%b\n\n' "$C_DARKGRAY" "$C_RESET"
 
-        printf '  %bSeçiminiz (0-5): %b' "$C_YELLOW" "$C_RESET"
+        printf '  %bSeçiminiz (0-6): %b' "$C_YELLOW" "$C_RESET"
         IFS= read -r ch || return 0
         ch="$(trim_str "$ch")"
         case "$ch" in
-            1) freq="daily";   freq_label="Günlük";   break ;;
-            2) freq="weekly";  freq_label="Haftalık"; break ;;
-            3) freq="monthly"; freq_label="Aylık";    break ;;
-            4) run_linux_smtp_menu; continue ;;
-            5) remove_linux_cron_job; continue ;;
+            1) freq="daily";    freq_label="Günlük";                  break ;;
+            2) freq="weekly";   freq_label="Haftalık";                break ;;
+            3) freq="monthly";  freq_label="Aylık";                   break ;;
+            4) freq="every10m"; freq_label="Her 10 Dakikada Bir (Test)"; break ;;
+            5) run_linux_smtp_menu; continue ;;
+            6) remove_linux_cron_job; continue ;;
             0) printf '\n  %b[BİLGİ] Görev kurulumundan çıkıldı.%b\n\n' "$C_YELLOW" "$C_RESET"; return 0 ;;
-            *) printf '  %bLütfen 0 ile 5 arasında bir değer girin.%b\n\n' "$C_RED" "$C_RESET" ;;
+            *) printf '  %bLütfen 0 ile 6 arasında bir değer girin.%b\n\n' "$C_RED" "$C_RESET" ;;
         esac
     done
 
@@ -891,20 +911,22 @@ run_linux_schedule_wizard() {
         done
     fi
 
-    local time_str="" hh="" mm=""
+    local time_str="" hh="00" mm="00"
     printf '\n'
-    while true; do
-        printf '  %bSaat kaçta çalışsın? (SS:DD, ör. 03:00 veya 22:30): %b' "$C_YELLOW" "$C_RESET"
-        IFS= read -r time_str || return 0
-        time_str="$(trim_str "$time_str")"
-        if [[ "$time_str" =~ ^([0-1][0-9]|2[0-3]):([0-5][0-9])$ ]]; then
-            hh="${BASH_REMATCH[1]}"
-            mm="${BASH_REMATCH[2]}"
-            break
-        fi
-        printf '  %bLütfen geçerli bir saat girin (SS:DD, 00:00 - 23:59).%b\n' "$C_RED" "$C_RESET"
-    done
-    printf '\n'
+    if [[ "$freq" != "every10m" ]]; then
+        while true; do
+            printf '  %bSaat kaçta çalışsın? (SS:DD, ör. 03:00 veya 22:30): %b' "$C_YELLOW" "$C_RESET"
+            IFS= read -r time_str || return 0
+            time_str="$(trim_str "$time_str")"
+            if [[ "$time_str" =~ ^([0-1][0-9]|2[0-3]):([0-5][0-9])$ ]]; then
+                hh="${BASH_REMATCH[1]}"
+                mm="${BASH_REMATCH[2]}"
+                break
+            fi
+            printf '  %bLütfen geçerli bir saat girin (SS:DD, 00:00 - 23:59).%b\n' "$C_RED" "$C_RESET"
+        done
+        printf '\n'
+    fi
 
     # E-posta (SMTP / Graph) kurulum ve doğrulama sorusu (mevcut doğrulanmış ayar varsa doğrudan kullanım öner)
     load_smtp_config || true
@@ -929,7 +951,11 @@ run_linux_schedule_wizard() {
         printf '%b%s%b\n' "$C_GREEN" "$line" "$C_RESET"
         printf '%b              ZAMANLANMIŞ GÖREV BAŞARIYLA KURULDU (CRONTAB)             %b\n' "$C_WHITE" "$C_RESET"
         printf '%b%s%b\n' "$C_GREEN" "$line" "$C_RESET"
-        printf '  %bSıklık / Saat   : %s - %s:%s (%s)%b\n' "$C_WHITE" "$freq_label" "$hh" "$mm" "$cron_expr" "$C_RESET"
+        if [[ "$freq" == "every10m" ]]; then
+            printf '  %bSıklık / Saat   : %s (%s)%b\n' "$C_WHITE" "$freq_label" "$cron_expr" "$C_RESET"
+        else
+            printf '  %bSıklık / Saat   : %s - %s:%s (%s)%b\n' "$C_WHITE" "$freq_label" "$hh" "$mm" "$cron_expr" "$C_RESET"
+        fi
         printf '  %bOtomatik Mod    : Tam Otomatik (Tarama + Paket/Konteyner Güncelleme + Servis Doğrulama + Yeniden Tarama)%b\n' "$C_GREEN" "$C_RESET"
         printf '  %bLog Klasörü     : %s%b\n' "$C_CYAN" "$SK_ROOT_DIR" "$C_RESET"
         if is_mail_config_active; then
@@ -946,7 +972,10 @@ run_linux_schedule_wizard() {
     fi
 }
 
-# Zamanlanmış görev veya --send-mail ile çalıştırıldığında doğrulanmış SMTP varsa raporu e-posta gönderir
+# Zamanlanmış görev veya --send-mail ile çalıştırıldığında doğrulanmış SMTP / Graph varsa raporu e-posta gönderir
+# - Güncelleme yapılmadıysa: tarih-saat ile kısa "Sisteminiz güncel" bildirimi gönderir.
+# - Güncelleme yapıldıysa: güncellenen paket/konteyner detayları, neden güncellendiği (CVE kodları) ve
+#   yeniden başlatma gerekiyorsa MANUEL RESTART uyarısı ile birlikte .log ekini gönderir.
 send_linux_report_email_if_enabled() {
     local log_path="${1:-}"
     [[ -z "$log_path" || ! -f "$log_path" ]] && return 0
@@ -958,38 +987,222 @@ send_linux_report_email_if_enabled() {
         return 0
     fi
 
-    local host_name ts_now subject
+    local host_name host_ip ts_now ts_full subject
     host_name="$(hostname 2>/dev/null || uname -n 2>/dev/null || echo 'Linux')"
+    host_ip="$(get_linux_host_ip)"
     ts_now="$(date '+%Y-%m-%d %H:%M' 2>/dev/null || echo '-')"
-    subject="[Sk-Checker Linux] ${host_name} Raporu (${ts_now}) | OS CVE: ${OS_CVE_COUNT:-0}, Konteyner CVE: ${CTR_CVE_COUNT:-0}"
+    ts_full="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
+
+    local pkg_ok="${INSTALL_OK_COUNT:-0}"
+    local pkg_fail="${INSTALL_FAIL_COUNT:-0}"
+    local ctr_ok="${CTR_UPD_OK_COUNT:-0}"
+    local ctr_fail="${CTR_UPD_FAIL_COUNT:-0}"
+    local total_updated=$(( pkg_ok + ctr_ok ))
+    local total_failed=$(( pkg_fail + ctr_fail ))
+    local rem_cves=$(( ${OS_CVE_COUNT:-0} + ${SVC_MISSING_FINDINGS:-0} + ${CTR_CVE_COUNT:-0} ))
+
+    # Restart gerektiren paketleri ve bekleyen sistem/SSH restart durumunu tespit et
+    local inst_file="${SK_WORKDIR}/install_results.tsv"
+    local pre_tgt="${SK_WORKDIR}/pre_update_cve_targets.tsv"
+    [[ ! -s "$pre_tgt" ]] && pre_tgt="${SK_WORKDIR}/cve_targets.tsv"
+    local pre_ctr_cve="${SK_WORKDIR}/pre_update_container_cves.tsv"
+    [[ ! -s "$pre_ctr_cve" ]] && pre_ctr_cve="${SK_WORKDIR}/container_cves.tsv"
+    local rst_file="${SK_WORKDIR}/service_restarts.tsv"
+    local ctr_res="${SK_WORKDIR}/container_update_results.tsv"
+
+    local reboot_items=()
+    local needs_manual_restart=0
+    if [[ -s "$inst_file" ]]; then
+        local r_pkg r_src r_st r_rc r_rst r_req r_msg
+        while IFS=$'\t' read -r r_pkg r_src r_st r_rc r_rst r_req r_msg; do
+            [[ -z "$r_pkg" ]] && continue
+            if [[ "$r_st" == "Güncellendi" || "$r_st" == "Kuruldu" ]] && [[ "${r_req:-0}" -eq 1 || "${r_rst:-}" == "Evet" ]]; then
+                needs_manual_restart=1
+                reboot_items+=( "$r_pkg" )
+            fi
+        done < "$inst_file"
+    fi
+    if [[ "${SYS_REBOOT_PENDING:-0}" -eq 1 ]]; then
+        needs_manual_restart=1
+    fi
+
+    local manual_ssh_svcs=()
+    if [[ -s "$rst_file" ]]; then
+        local s_svc s_st s_rsn s_det s_hlt
+        while IFS=$'\t' read -r s_svc s_st s_rsn s_det s_hlt; do
+            [[ -z "$s_svc" ]] && continue
+            if [[ "$s_st" == "Atlandı (SSH"* ]]; then
+                needs_manual_restart=1
+                manual_ssh_svcs+=( "$s_svc" )
+            fi
+        done < "$rst_file"
+    fi
 
     local body_file="${SK_WORKDIR}/mail_report_body.txt"
     local err_file="${SK_WORKDIR}/mail_report.err"
-    {
-        printf 'Sk-Checker (Linux) v%s - Otomatik Güvenlik Tarama Raporu\n' "${SK_VERSION:-2.0}"
-        printf '====================================================================\n'
-        printf 'Ana Makine         : %s\n' "$host_name"
-        printf 'İşletim Sistemi    : %s (Kernel: %s)\n' "${SYS_OS_NAME:-Bilinmiyor}" "${SYS_KERNEL_VERSION:-Bilinmiyor}"
-        printf 'Tarih / Saat       : %s\n' "$ts_now"
-        printf 'Repo Yenileme      : %s (%s)\n' "${REPO_REFRESH_STATUS:--}" "${REPO_REFRESH_DETAIL:--}"
-        printf 'OS CVE (Güncel)    : %d (Critical: %d, Important: %d)\n' "${OS_CVE_COUNT:-0}" "${OS_CRIT_COUNT:-0}" "${OS_IMP_COUNT:-0}"
-        printf 'Servis 3. Parti CVE: %d | Maruziyet: %d\n' "${SVC_MISSING_FINDINGS:-0}" "${SVC_EXPOSURE_COUNT:-0}"
-        printf 'Konteyner / K8s    : %d konteyner, %d CVE\n' "${CTR_TOTAL_COUNT:-0}" "${CTR_CVE_COUNT:-0}"
-        if [[ "${UPDATE_FLOW_RAN:-0}" -eq 1 ]]; then
-            printf 'Paket Güncelleme   : Kurulan=%d | Zaten Güncel=%d | Başarısız=%d\n' "${INSTALL_OK_COUNT:-0}" "${INSTALL_ALREADY_COUNT:-0}" "${INSTALL_FAIL_COUNT:-0}"
-        fi
-        if [[ "${SVC_RESTART_RAN:-0}" -eq 1 ]]; then
-            printf 'Servis Restart     : Doğrulanan=%d | Atlanan=%d | Hata/Çalışmayan=%d\n' "${SVC_RESTART_OK_COUNT:-0}" "${SVC_RESTART_SKIP_COUNT:-0}" "${SVC_RESTART_FAIL_COUNT:-0}"
-        fi
-        if [[ "${CTR_UPDATE_RAN:-0}" -eq 1 ]]; then
-            printf 'Konteyner Güncel.  : Güncellenen=%d | Manuel/Sabit Tag=%d | Hata/Çalışmayan=%d\n' "${CTR_UPD_OK_COUNT:-0}" "${CTR_UPD_MANUAL_COUNT:-0}" "${CTR_UPD_FAIL_COUNT:-0}"
-        fi
-        printf 'Rapor Dosyası      : %s\n' "$log_path"
-        printf '====================================================================\n\n'
-        printf 'Ayrıntılı rapor ekte (%s) yer almaktadır.\n' "$(basename "$log_path")"
-    } > "$body_file"
+    local attach_to_send=""
 
-    if send_smtp_email "$subject" "$body_file" "$log_path" "$err_file"; then
+    if (( total_updated == 0 )); then
+        # Güncelleme yapılmadı -> Kısa ve net "Sisteminiz güncel" bildirimi
+        if (( total_failed == 0 && rem_cves == 0 && needs_manual_restart == 0 )); then
+            subject="[Sk-Checker Linux] ${host_name} - Sisteminiz Güncel (${ts_now})"
+            {
+                printf 'Sk-Checker (Linux) v%s - Zamanlanmış Kontrol Bilgilendirmesi\n' "${SK_VERSION:-2.0}"
+                printf '====================================================================\n'
+                printf 'Ana Makine   : %s (IP: %s | %s)\n' "$host_name" "$host_ip" "${SYS_OS_NAME:-Linux}"
+                printf 'Tarih / Saat : %s\n' "$ts_full"
+                printf 'Durum        : Sisteminiz güncel. Herhangi bir güncelleme yapılmadı.\n'
+                printf '====================================================================\n'
+            } > "$body_file"
+            attach_to_send=""
+        else
+            subject="[Sk-Checker Linux] ${host_name} - Güncelleme Yapılmadı (${ts_now})"
+            if [[ "$needs_manual_restart" -eq 1 ]]; then
+                subject="[Sk-Checker Linux] [RESTART GEREKLİ] ${host_name} (${ts_now})"
+            fi
+            {
+                printf 'Sk-Checker (Linux) v%s - Zamanlanmış Kontrol Bilgilendirmesi\n' "${SK_VERSION:-2.0}"
+                printf '====================================================================\n'
+                printf 'Ana Makine   : %s (IP: %s | %s)\n' "$host_name" "$host_ip" "${SYS_OS_NAME:-Linux}"
+                printf 'Tarih / Saat : %s\n' "$ts_full"
+                if (( rem_cves == 0 && total_failed == 0 )); then
+                    printf 'Durum        : Sisteminiz güncel. Herhangi bir güncelleme yapılmadı.\n'
+                else
+                    printf 'Durum        : Otomatik güncelleme uygulanmadı.\n'
+                    printf 'Kalan Bulgular: OS CVE=%d | 3. Parti Servis CVE=%d | Konteyner CVE=%d | Başarısız İşlem=%d\n' \
+                        "${OS_CVE_COUNT:-0}" "${SVC_MISSING_FINDINGS:-0}" "${CTR_CVE_COUNT:-0}" "$total_failed"
+                fi
+                if [[ "$needs_manual_restart" -eq 1 ]]; then
+                    printf '\n*** [UYARI] MANUEL YENİDEN BAŞLATMA (REBOOT) GEREKLİ ***\n'
+                    printf 'Sistem bekleyen bir yeniden başlatma (reboot) gerektiriyor.\n'
+                    printf 'Restart her koşulda manuel olarak yapılmalıdır.\n'
+                fi
+                printf '====================================================================\n'
+                printf 'Ayrıntılı log dosyası ektedir (%s).\n' "$(basename "$log_path")"
+            } > "$body_file"
+            attach_to_send="$log_path"
+        fi
+    else
+        # Güncelleme yapıldı -> Güncellenen öğeler, neden güncellendiği (CVE) ve manuel restart bilgisi
+        local rst_tag=""
+        [[ "$needs_manual_restart" -eq 1 ]] && rst_tag="[RESTART GEREKLİ] "
+        subject="[Sk-Checker Linux] ${rst_tag}${host_name} - Güncelleme Yapıldı (${pkg_ok} Paket, ${ctr_ok} Konteyner) | ${ts_now}"
+        attach_to_send="$log_path"
+
+        {
+            printf 'Sk-Checker (Linux) v%s - Otomatik Güncelleme Raporu\n' "${SK_VERSION:-2.0}"
+            printf '====================================================================\n'
+            printf 'Ana Makine      : %s (IP: %s)\n' "$host_name" "$host_ip"
+            printf 'İşletim Sistemi : %s (Kernel: %s)\n' "${SYS_OS_NAME:-Bilinmiyor}" "${SYS_KERNEL_VERSION:-Bilinmiyor}"
+            printf 'Tarih / Saat    : %s\n' "$ts_full"
+            printf 'Özet            : %d Paket Güncellendi | %d Konteyner Güncellendi | %d Başarısız\n' "$pkg_ok" "$ctr_ok" "$total_failed"
+            printf 'Kalan CVE       : OS=%d | 3. Parti Servis=%d | Konteyner=%d\n' \
+                "${OS_CVE_COUNT:-0}" "${SVC_MISSING_FINDINGS:-0}" "${CTR_CVE_COUNT:-0}"
+            printf '====================================================================\n'
+
+            if [[ "$needs_manual_restart" -eq 1 ]]; then
+                printf '\n*** [UYARI] YENİDEN BAŞLATMA (RESTART) GEREKLİ - MANUEL YAPILMALIDIR ***\n'
+                printf 'Güvenlik gereği otomatik sistem yeniden başlatması yapılmamıştır.\n'
+                if (( ${#reboot_items[@]} > 0 )); then
+                    local IFS=', '
+                    printf 'Restart gerektiren güncellemeler : %s\n' "${reboot_items[*]}"
+                    unset IFS
+                fi
+                if [[ "${SYS_REBOOT_PENDING:-0}" -eq 1 ]]; then
+                    printf 'Sistem durumu                    : Linux çekirdek/kütüphane güncellemesi nedeniyle reboot bekliyor.\n'
+                fi
+                if (( ${#manual_ssh_svcs[@]} > 0 )); then
+                    local IFS=', '
+                    printf 'Manuel restart gereken SSH servisi: %s\n' "${manual_ssh_svcs[*]}"
+                    unset IFS
+                fi
+                printf 'Lütfen uygun bakım penceresinde yeniden başlatmayı manuel olarak gerçekleştirin.\n'
+            else
+                printf '\nYeniden Başlatma Durumu: Yapılan güncellemeler sistem yeniden başlatması (reboot) gerektirmiyor.\n'
+            fi
+
+            if (( pkg_ok > 0 )) && [[ -s "$inst_file" ]]; then
+                printf '\n[GÜNCELLENEN OS PAKETLERİ VE GÜNCELLEME NEDENLERİ]\n'
+                printf -- '--------------------------------------------------------------------\n'
+                awk -F'\t' -v tf="$pre_tgt" '
+                BEGIN {
+                    if (tf != "") {
+                        while ((getline l < tf) > 0) {
+                            split(l, t, "\t")
+                            if (t[1] != "") {
+                                p_cur[t[1]] = t[2]
+                                p_cand[t[1]] = t[3]
+                                p_cnt[t[1]] = t[6]
+                                p_sev[t[1]] = t[9]
+                                p_cve[t[1]] = t[10]
+                            }
+                        }
+                        close(tf)
+                    }
+                }
+                ($3 == "Güncellendi" || $3 == "Kuruldu") {
+                    pkg = $1
+                    ver_info = (pkg in p_cur) ? (p_cur[pkg] " -> " p_cand[pkg]) : "Güncel sürüm"
+                    why = (pkg in p_cve && p_cve[pkg] != "") ? (p_cnt[pkg] " CVE (" p_sev[pkg] "): " p_cve[pkg]) : "Güvenlik / CVE yaması"
+                    rst_note = ($6 == 1 || $5 == "Evet") ? " [RESTART GEREKLİ]" : ""
+                    printf "* %s (%s)%s\n  Neden: %s\n", pkg, ver_info, rst_note, why
+                }' "$inst_file" 2>/dev/null
+            fi
+
+            if (( ctr_ok > 0 )) && [[ -s "$ctr_res" ]]; then
+                printf '\n[GÜNCELLENEN KONTEYNERLER VE GÜNCELLEME NEDENLERİ]\n'
+                printf -- '--------------------------------------------------------------------\n'
+                awk -F'\t' -v cf="$pre_ctr_cve" '
+                BEGIN {
+                    if (cf != "") {
+                        while ((getline l < cf) > 0) {
+                            split(l, c, "\t")
+                            if (c[2] != "") {
+                                cnt[c[2]]++
+                                if (c_list[c[2]] == "") {
+                                    c_list[c[2]] = c[4]
+                                    c_shown[c[2]] = 1
+                                } else if (c_shown[c[2]] < 4 && index(c_list[c[2]], c[4]) == 0) {
+                                    c_list[c[2]] = c_list[c[2]] ", " c[4]
+                                    c_shown[c[2]]++
+                                }
+                            }
+                        }
+                        close(cf)
+                    }
+                }
+                ($4 == "Güncellendi") {
+                    tgt = $2
+                    matched_cnt = 0
+                    matched_cves = ""
+                    for (k in cnt) {
+                        if (tgt == k || index(tgt, "(" k ")") > 0 || index(tgt, k) > 0) {
+                            matched_cnt += cnt[k]
+                            if (matched_cves == "") matched_cves = c_list[k]
+                        }
+                    }
+                    why = (matched_cnt > 0) ? (matched_cnt " CVE açığı tespit edildi (" matched_cves ")") : "Konteyner CVE güvenlik güncellemesi"
+                    printf "* [%s] %s (%s)\n  Neden     : %s\n  İşlem     : %s\n  Doğrulama : %s\n", $1, tgt, $3, why, $5, $6
+                }' "$ctr_res" 2>/dev/null
+            fi
+
+            if [[ "${SVC_RESTART_RAN:-0}" -eq 1 && -s "$rst_file" ]]; then
+                printf '\n[ETKİLENEN SERVİSLER VE DOĞRULAMA]\n'
+                printf -- '--------------------------------------------------------------------\n'
+                local s_svc s_st s_rsn s_det s_hlt
+                while IFS=$'\t' read -r s_svc s_st s_rsn s_det s_hlt; do
+                    [[ -z "$s_svc" ]] && continue
+                    printf '* %-24s | Durum: %-22s | Doğrulama: %s (%s)\n' "$s_svc" "$s_st" "${s_hlt:--}" "$s_rsn"
+                done < "$rst_file"
+            fi
+
+            printf '\n====================================================================\n'
+            printf 'Rapor Dosyası : %s\n' "$log_path"
+            printf 'Ayrıntılı işlem logu ektedir (%s).\n' "$(basename "$log_path")"
+        } > "$body_file"
+    fi
+
+    if send_smtp_email "$subject" "$body_file" "$attach_to_send" "$err_file"; then
         if [[ "${OPT_JSON:-0}" -eq 0 ]]; then
             printf '  %b[MAIL] Rapor e-posta ile gönderildi: %s%b\n\n' "$C_GREEN" "$SMTP_TO" "$C_RESET"
         fi
