@@ -403,19 +403,36 @@ discover_linux_services() {
         if [[ "$is_repo_mgr" -eq 0 && -n "$exec_p" ]]; then
             # Yalnızca standart /usr/bin/env, /bin/sh, /bin/true gibi yardımcı sarmalayıcıları filtrele
             if [[ "$exec_p" != "/bin/true" && "$exec_p" != "/usr/bin/true" && "$exec_p" != "/bin/false" ]]; then
-                local nr_reason nr_action
-                if [[ "$exec_p" == /snap/* ]]; then
-                    nr_reason="Snap servisi ($exec_p) - distro (${SYS_PKG_MANAGER}) reposu dışında"
-                    nr_action="sudo snap refresh ile güncelleyin"
-                elif [[ -n "$own_pkg" ]]; then
-                    nr_reason="Yerel/repo dışı paket servisi (paket: ${own_pkg}, yol: ${exec_p})"
-                    nr_action="Üretici paketini manuel güncelleyin veya resmi depoyu ekleyin"
+                local nr_reason nr_action nr_cat nr_ver
+                if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                    nr_cat="Non-Repo Service"
+                    nr_ver="${own_ver:-Unknown}"
+                    if [[ "$exec_p" == /snap/* ]]; then
+                        nr_reason="Snap service ($exec_p) - outside distro (${SYS_PKG_MANAGER}) repo"
+                        nr_action="Update with: sudo snap refresh"
+                    elif [[ -n "$own_pkg" ]]; then
+                        nr_reason="Local/non-repo package service (package: ${own_pkg}, path: ${exec_p})"
+                        nr_action="Update vendor package manually or add official repository"
+                    else
+                        nr_reason="Not owned by any distro (${SYS_PKG_MANAGER}) package (path: ${exec_p})"
+                        nr_action="Update manually or via vendor update mechanism"
+                    fi
                 else
-                    nr_reason="Hiçbir distro (${SYS_PKG_MANAGER}) paketine ait değil (yol: ${exec_p})"
-                    nr_action="Manuel veya üretici güncelleme mekanizması ile güncelleyin"
+                    nr_cat="Repo Dışı Servis"
+                    nr_ver="${own_ver:-Bilinmiyor}"
+                    if [[ "$exec_p" == /snap/* ]]; then
+                        nr_reason="Snap servisi ($exec_p) - distro (${SYS_PKG_MANAGER}) reposu dışında"
+                        nr_action="sudo snap refresh ile güncelleyin"
+                    elif [[ -n "$own_pkg" ]]; then
+                        nr_reason="Yerel/repo dışı paket servisi (paket: ${own_pkg}, yol: ${exec_p})"
+                        nr_action="Üretici paketini manuel güncelleyin veya resmi depoyu ekleyin"
+                    else
+                        nr_reason="Hiçbir distro (${SYS_PKG_MANAGER}) paketine ait değil (yol: ${exec_p})"
+                        nr_action="Manuel veya üretici güncelleme mekanizması ile güncelleyin"
+                    fi
                 fi
-                printf '%s\t%s\tRepo Dışı Servis\t%s\t%s\t%s\n' \
-                    "$unit" "${own_ver:-Bilinmiyor}" "$SVC_DISCOVERY_SOURCE" "$nr_reason" "$nr_action" >> "${SK_WORKDIR}/non_repo.tsv"
+                printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+                    "$unit" "$nr_ver" "$nr_cat" "$SVC_DISCOVERY_SOURCE" "$nr_reason" "$nr_action" >> "${SK_WORKDIR}/non_repo.tsv"
             fi
         fi
     done < "$raw_svcs"
@@ -772,8 +789,10 @@ run_service_cve_scan() {
 
                         # Repo dışından güncelleme gerekiyorsa non_repo.tsv'ye de ekle
                         if [[ "$m_st" == "Eksik" && "$p_up" -eq 0 ]]; then
-                            printf '%s (%s)\t%s\tRepo Dışı Savunmasız Servis\tNVD API v2.0\t%s (%s)\t%s\n' \
-                                "$p_label" "$m_cve" "$p_ver" "$m_rsn" "$p_unit" "$rem_text" >> "${SK_WORKDIR}/non_repo.tsv"
+                            local nr_svc_cat="Repo Dışı Savunmasız Servis"
+                            [[ "${SK_LANG:-tr}" == "en" ]] && nr_svc_cat="Non-Repo Vulnerable Service"
+                            printf '%s (%s)\t%s\t%s\tNVD API v2.0\t%s (%s)\t%s\n' \
+                                "$p_label" "$m_cve" "$p_ver" "$nr_svc_cat" "$m_rsn" "$p_unit" "$rem_text" >> "${SK_WORKDIR}/non_repo.tsv"
                         fi
                     done < "$match_tmp"
                 fi

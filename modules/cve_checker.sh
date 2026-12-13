@@ -14,8 +14,10 @@ parse_apt_simulation() {
     local sim_file="$1"
     local out_upgradable="$2"
     local out_non_repo="$3"
+    local is_en_a=0
+    [[ "${SK_LANG:-tr}" == "en" ]] && is_en_a=1
 
-    awk -v out_up="$out_upgradable" -v out_nr="$out_non_repo" '
+    awk -v out_up="$out_upgradable" -v out_nr="$out_non_repo" -v is_en="$is_en_a" '
     function restart_info(pkg,    p) {
         p = tolower(pkg)
         if (p ~ /^(linux-image|linux-generic|linux-virtual|linux-aws|linux-azure|linux-gcp|linux-lts|linux-zen|linux-hardened|kernel|intel-microcode|amd64-microcode|linux-firmware)/) {
@@ -33,7 +35,11 @@ parse_apt_simulation() {
             n = split($0, toks, /[[:space:]]+/)
             for (i = 1; i <= n; i++) {
                 if (toks[i] != "") {
-                    printf "%s\t-\tBekletilen (Kept Back)\tapt\tBağımlılık değişikliği veya phased update nedeniyle otomatik yükseltilemiyor\tsudo apt-get dist-upgrade veya apt-cache policy %s ile inceleyin\n", toks[i], toks[i] >> out_nr
+                    if (is_en == 1) {
+                        printf "%s\t-\tHeld Back (Kept Back)\tapt\tCannot be auto-upgraded due to dependency changes or phased update\tInspect with: sudo apt-get dist-upgrade or apt-cache policy %s\n", toks[i], toks[i] >> out_nr
+                    } else {
+                        printf "%s\t-\tBekletilen (Kept Back)\tapt\tBağımlılık değişikliği veya phased update nedeniyle otomatik yükseltilemiyor\tsudo apt-get dist-upgrade veya apt-cache policy %s ile inceleyin\n", toks[i], toks[i] >> out_nr
+                    }
                 }
             }
             next
@@ -95,14 +101,20 @@ parse_apt_simulation() {
 parse_apt_local_installed() {
     local list_file="$1"
     local out_non_repo="$2"
+    local is_en_l=0
+    [[ "${SK_LANG:-tr}" == "en" ]] && is_en_l=1
 
-    awk -v out_nr="$out_non_repo" '
+    awk -v out_nr="$out_non_repo" -v is_en="$is_en_l" '
     /\[installed,local\]/ {
         split($1, p, "/")
         pkg = p[1]
         ver = ($2 != "") ? $2 : "-"
         if (pkg != "") {
-            printf "%s\t%s\tRepo Dışı / Yerel Paket\tdpkg (local)\tAPT depolarında karşılığı yok (manuel .deb veya kaldırılmış repo)\tÜretici sitesinden yeni .deb indirin veya resmi depoyu ekleyin\n", pkg, ver >> out_nr
+            if (is_en == 1) {
+                printf "%s\t%s\tNon-Repo / Local Package\tdpkg (local)\tNot found in APT repos (manual .deb or removed repo)\tDownload updated .deb from vendor or add official repository\n", pkg, ver >> out_nr
+            } else {
+                printf "%s\t%s\tRepo Dışı / Yerel Paket\tdpkg (local)\tAPT depolarında karşılığı yok (manuel .deb veya kaldırılmış repo)\tÜretici sitesinden yeni .deb indirin veya resmi depoyu ekleyin\n", pkg, ver >> out_nr
+            }
         }
     }' "$list_file"
 }
@@ -543,6 +555,8 @@ enrich_cves_with_osv() {
 collect_non_repo_items() {
     local out_nr="$1"
     local pm="$SYS_PKG_MANAGER"
+    local is_en_nr=0
+    [[ "${SK_LANG:-tr}" == "en" ]] && is_en_nr=1
 
     case "$pm" in
         apt)
@@ -552,8 +566,13 @@ collect_non_repo_items() {
                 while IFS= read -r hold_pkg; do
                     hold_pkg="$(trim_str "$hold_pkg")"
                     [[ -z "$hold_pkg" ]] && continue
-                    printf '%s\tKilitli\tKilitli Paket (apt-mark hold)\tapt\tPaket apt-mark hold ile kilitlendiği için repodan güncellenmeyecek\tKilidi kaldırmak için: sudo apt-mark unhold %s\n' \
-                        "$hold_pkg" "$hold_pkg" >> "$out_nr"
+                    if (( is_en_nr == 1 )); then
+                        printf '%s\tHeld\tHeld Package (apt-mark hold)\tapt\tPackage is locked via apt-mark hold and will not be updated from repo\tTo unlock: sudo apt-mark unhold %s\n' \
+                            "$hold_pkg" "$hold_pkg" >> "$out_nr"
+                    else
+                        printf '%s\tKilitli\tKilitli Paket (apt-mark hold)\tapt\tPaket apt-mark hold ile kilitlendiği için repodan güncellenmeyecek\tKilidi kaldırmak için: sudo apt-mark unhold %s\n' \
+                            "$hold_pkg" "$hold_pkg" >> "$out_nr"
+                    fi
                 done < <(LC_ALL=C apt-mark showhold 2>/dev/null)
             fi
 
@@ -610,23 +629,31 @@ collect_non_repo_items() {
             if ! LC_ALL=C "$pm" list --extras -q 2>/dev/null > "$extras_tmp" || [[ ! -s "$extras_tmp" ]]; then
                 LC_ALL=C "$pm" list extras -q 2>/dev/null > "$extras_tmp" || true
             fi
-            awk -v pm="$pm" -v out_nr="$out_nr" '
+            awk -v pm="$pm" -v out_nr="$out_nr" -v is_en="$is_en_nr" '
             /^(Extra Packages|Installed Packages|Last metadata|[[:space:]]*$)/ { next }
             NF >= 3 && $1 ~ /\.[a-zA-Z0-9_]+$/ {
                 pkg = $1; sub(/\.[a-zA-Z0-9_]+$/, "", pkg)
                 ver = $2; src = $3
-                printf "%s\t%s\tRepo Dışı / Yerel RPM\t%s\tYapılandırılmış %s depolarında bulunmuyor (yerel RPM veya pasif repo)\tİlgili depoyu etkinleştirin veya üretici RPM paketi ile güncelleyin\n", pkg, ver, src, pm >> out_nr
+                if (is_en == 1) {
+                    printf "%s\t%s\tNon-Repo / Local RPM\t%s\tNot found in configured %s repos (local RPM or disabled repo)\tEnable the repository or update manually with vendor RPM\n", pkg, ver, src, pm >> out_nr
+                } else {
+                    printf "%s\t%s\tRepo Dışı / Yerel RPM\t%s\tYapılandırılmış %s depolarında bulunmuyor (yerel RPM veya pasif repo)\tİlgili depoyu etkinleştirin veya üretici RPM paketi ile güncelleyin\n", pkg, ver, src, pm >> out_nr
+                }
             }' "$extras_tmp"
 
             # 2. Versionlock kilitli paketler
             local vl_tmp="${SK_WORKDIR}/dnf_vlock.txt"
             LC_ALL=C "$pm" versionlock list 2>/dev/null > "$vl_tmp" || true
-            awk -v pm="$pm" -v out_nr="$out_nr" '
+            awk -v pm="$pm" -v out_nr="$out_nr" -v is_en="$is_en_nr" '
             /^(Last metadata|Loaded plugins|versionlock|[[:space:]]*$)/ { next }
             {
                 l = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", l)
                 if (l != "") {
-                    printf "%s\tKilitli\tKilitli Paket (versionlock)\t%s\tversionlock ile sabitlendiği için repodan güncellenmeyecek\tKilidi kaldırmak için: sudo %s versionlock delete %s\n", l, pm, pm, l >> out_nr
+                    if (is_en == 1) {
+                        printf "%s\tLocked\tLocked Package (versionlock)\t%s\tPinned via versionlock and will not be updated from repo\tTo unlock: sudo %s versionlock delete %s\n", l, pm, pm, l >> out_nr
+                    } else {
+                        printf "%s\tKilitli\tKilitli Paket (versionlock)\t%s\tversionlock ile sabitlendiği için repodan güncellenmeyecek\tKilidi kaldırmak için: sudo %s versionlock delete %s\n", l, pm, pm, l >> out_nr
+                    }
                 }
             }' "$vl_tmp"
             ;;
@@ -634,19 +661,27 @@ collect_non_repo_items() {
         zypper)
             local orph_tmp="${SK_WORKDIR}/zypper_orphaned.txt"
             LC_ALL=C zypper --non-interactive --no-refresh packages --orphaned 2>/dev/null > "$orph_tmp" || true
-            awk -F'|' -v out_nr="$out_nr" '
+            awk -F'|' -v out_nr="$out_nr" -v is_en="$is_en_nr" '
             function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
             NF >= 4 && trim($1) == "i" {
-                printf "%s\t%s\tRepo Dışı / Orphan Paket\tzypper\tEtkin zypper depolarında karşılığı yok\tÜretici paketini manuel güncelleyin veya eksik depoyu ekleyin\n", trim($3), trim($4) >> out_nr
+                if (is_en == 1) {
+                    printf "%s\t%s\tNon-Repo / Orphan Package\tzypper\tNot found in active zypper repositories\tUpdate vendor package manually or add missing repository\n", trim($3), trim($4) >> out_nr
+                } else {
+                    printf "%s\t%s\tRepo Dışı / Orphan Paket\tzypper\tEtkin zypper depolarında karşılığı yok\tÜretici paketini manuel güncelleyin veya eksik depoyu ekleyin\n", trim($3), trim($4) >> out_nr
+                }
             }' "$orph_tmp"
 
             local lock_tmp="${SK_WORKDIR}/zypper_locks.txt"
             LC_ALL=C zypper --non-interactive locks 2>/dev/null > "$lock_tmp" || true
-            awk -F'|' -v out_nr="$out_nr" '
+            awk -F'|' -v out_nr="$out_nr" -v is_en="$is_en_nr" '
             function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
             NF >= 2 && trim($1) ~ /^[0-9]+$/ {
                 p = trim($2)
-                printf "%s\tKilitli\tKilitli Paket (zypper lock)\tzypper\tzypper lock ile kilitlendiği için güncellenmeyecek\tKilidi kaldırmak için: sudo zypper removelock %s\n", p, p >> out_nr
+                if (is_en == 1) {
+                    printf "%s\tLocked\tLocked Package (zypper lock)\tzypper\tLocked via zypper lock and will not be updated\tTo unlock: sudo zypper removelock %s\n", p, p >> out_nr
+                } else {
+                    printf "%s\tKilitli\tKilitli Paket (zypper lock)\tzypper\tzypper lock ile kilitlendiği için güncellenmeyecek\tKilidi kaldırmak için: sudo zypper removelock %s\n", p, p >> out_nr
+                }
             }' "$lock_tmp"
             ;;
 
@@ -654,20 +689,28 @@ collect_non_repo_items() {
             # Foreign (AUR / manuel) paketler
             local qm_tmp="${SK_WORKDIR}/pacman_qm.txt"
             LC_ALL=C pacman -Qm 2>/dev/null > "$qm_tmp" || true
-            awk -v out_nr="$out_nr" '
+            awk -v out_nr="$out_nr" -v is_en="$is_en_nr" '
             NF >= 2 {
-                printf "%s\t%s\tRepo Dışı / AUR (Foreign)\tpacman (-Qm)\tResmi Arch sync depolarında değil (AUR veya manuel makepkg)\tAUR yardımcısı (yay/paru) veya manuel PKGBUILD ile güncelleyin\n", $1, $2 >> out_nr
+                if (is_en == 1) {
+                    printf "%s\t%s\tNon-Repo / AUR (Foreign)\tpacman (-Qm)\tNot in official Arch sync repos (AUR or manual makepkg)\tUpdate with an AUR helper (yay/paru) or manual PKGBUILD\n", $1, $2 >> out_nr
+                } else {
+                    printf "%s\t%s\tRepo Dışı / AUR (Foreign)\tpacman (-Qm)\tResmi Arch sync depolarında değil (AUR veya manuel makepkg)\tAUR yardımcısı (yay/paru) veya manuel PKGBUILD ile güncelleyin\n", $1, $2 >> out_nr
+                }
             }' "$qm_tmp"
 
             # IgnorePkg satırları
             if [[ -r /etc/pacman.conf ]]; then
-                awk -v out_nr="$out_nr" '
+                awk -v out_nr="$out_nr" -v is_en="$is_en_nr" '
                 /^[[:space:]]*IgnorePkg[[:space:]]*=/ {
                     sub(/^[[:space:]]*IgnorePkg[[:space:]]*=[[:space:]]*/, "")
                     n = split($0, pkgs, /[[:space:]]+/)
                     for (i = 1; i <= n; i++) {
                         if (pkgs[i] != "") {
-                            printf "%s\tYoksayılan\tKilitli Paket (IgnorePkg)\t/etc/pacman.conf\tpacman.conf IgnorePkg listesinde olduğu için güncellenmeyecek\t/etc/pacman.conf dosyasından IgnorePkg girdisini kaldırın\n", pkgs[i] >> out_nr
+                            if (is_en == 1) {
+                                printf "%s\tIgnored\tLocked Package (IgnorePkg)\t/etc/pacman.conf\tListed in pacman.conf IgnorePkg and will not be updated\tRemove IgnorePkg entry from /etc/pacman.conf\n", pkgs[i] >> out_nr
+                            } else {
+                                printf "%s\tYoksayılan\tKilitli Paket (IgnorePkg)\t/etc/pacman.conf\tpacman.conf IgnorePkg listesinde olduğu için güncellenmeyecek\t/etc/pacman.conf dosyasından IgnorePkg girdisini kaldırın\n", pkgs[i] >> out_nr
+                            }
                         }
                     }
                 }' /etc/pacman.conf
@@ -678,7 +721,7 @@ collect_non_repo_items() {
             # Alpine: yapılandırılmış repolarda bulunmayan yerel/eski paketler (apk version -l '?')
             local apk_unk="${SK_WORKDIR}/apk_unknown.txt"
             LC_ALL=C apk version -l '?' 2>/dev/null > "$apk_unk" || true
-            awk -v out_nr="$out_nr" '
+            awk -v out_nr="$out_nr" -v is_en="$is_en_nr" '
             /^Installed:/ { next }
             NF >= 2 && $2 == "?" {
                 left = $1; pkg = left; ver = "-"
@@ -686,7 +729,11 @@ collect_non_repo_items() {
                     pkg = substr(left, 1, RSTART - 1)
                     ver = substr(left, RSTART + 1)
                 }
-                printf "%s\t%s\tRepo Dışı / Yerel APK\tapk\tYapılandırılmış Alpine repolarında bulunmuyor (yerel .apk veya kaldırılmış repo)\t/etc/apk/repositories dosyasını kontrol edin veya manuel güncelleyin\n", pkg, ver >> out_nr
+                if (is_en == 1) {
+                    printf "%s\t%s\tNon-Repo / Local APK\tapk\tNot found in configured Alpine repos (local .apk or removed repo)\tCheck /etc/apk/repositories or update manually\n", pkg, ver >> out_nr
+                } else {
+                    printf "%s\t%s\tRepo Dışı / Yerel APK\tapk\tYapılandırılmış Alpine repolarında bulunmuyor (yerel .apk veya kaldırılmış repo)\t/etc/apk/repositories dosyasını kontrol edin veya manuel güncelleyin\n", pkg, ver >> out_nr
+                }
             }' "$apk_unk"
             ;;
 
@@ -695,9 +742,13 @@ collect_non_repo_items() {
             if has_cmd xbps-query; then
                 local xh_tmp="${SK_WORKDIR}/xbps_hold.txt"
                 LC_ALL=C xbps-query -H 2>/dev/null > "$xh_tmp" || true
-                awk -v out_nr="$out_nr" '
+                awk -v out_nr="$out_nr" -v is_en="$is_en_nr" '
                 NF >= 1 {
-                    printf "%s\tKilitli\tKilitli Paket (xbps hold)\txbps\txbps-pkgdb -m hold ile kilitli olduğu için güncellenmeyecek\tKilidi kaldırmak için: sudo xbps-pkgdb -m unhold %s\n", $1, $1 >> out_nr
+                    if (is_en == 1) {
+                        printf "%s\tHeld\tHeld Package (xbps hold)\txbps\tLocked via xbps-pkgdb -m hold and will not be updated\tTo unlock: sudo xbps-pkgdb -m unhold %s\n", $1, $1 >> out_nr
+                    } else {
+                        printf "%s\tKilitli\tKilitli Paket (xbps hold)\txbps\txbps-pkgdb -m hold ile kilitli olduğu için güncellenmeyecek\tKilidi kaldırmak için: sudo xbps-pkgdb -m unhold %s\n", $1, $1 >> out_nr
+                    }
                 }' "$xh_tmp"
             fi
             ;;
@@ -706,13 +757,17 @@ collect_non_repo_items() {
             # Atomic Fedora/CoreOS: katmanlanmış yerel RPM paketleri
             local ost_st="${SK_WORKDIR}/ostree_status.txt"
             LC_ALL=C rpm-ostree status 2>/dev/null > "$ost_st" || true
-            awk -v out_nr="$out_nr" '
+            awk -v out_nr="$out_nr" -v is_en="$is_en_nr" '
             /LocalPackages:/ {
                 sub(/^.*LocalPackages:[[:space:]]*/, "")
                 n = split($0, lp, /[[:space:]]+/)
                 for (i = 1; i <= n; i++) {
                     if (lp[i] != "") {
-                        printf "%s\tYerel\tRepo Dışı / Yerel RPM (ostree)\trpm-ostree\tYerel RPM olarak katmanlanmış; base ostree imajından güncellenmez\tYeni RPM sürümünü manuel olarak rpm-ostree ile değiştirin\n", lp[i] >> out_nr
+                        if (is_en == 1) {
+                            printf "%s\tLocal\tNon-Repo / Local RPM (ostree)\trpm-ostree\tLayered as local RPM; not updated from base ostree image\tReplace manually with new RPM via rpm-ostree\n", lp[i] >> out_nr
+                        } else {
+                            printf "%s\tYerel\tRepo Dışı / Yerel RPM (ostree)\trpm-ostree\tYerel RPM olarak katmanlanmış; base ostree imajından güncellenmez\tYeni RPM sürümünü manuel olarak rpm-ostree ile değiştirin\n", lp[i] >> out_nr
+                        }
                     }
                 }
             }' "$ost_st"
@@ -723,22 +778,30 @@ collect_non_repo_items() {
     if has_cmd snap; then
         local snap_tmp="${SK_WORKDIR}/snap_list.txt"
         LC_ALL=C snap list 2>/dev/null > "$snap_tmp" || true
-        awk -v pm="$pm" -v out_nr="$out_nr" '
+        awk -v pm="$pm" -v out_nr="$out_nr" -v is_en="$is_en_nr" '
         NR == 1 { next }
         NF >= 2 {
             name = $1; ver = $2
             if (name ~ /^(bare|core|core18|core20|core22|core24|snapd|gnome-.*|gtk-common-themes)$/) next
-            printf "%s\t%s\tAlternatif Paket (Snap)\tsnapd\tDistro (%s) reposu dışında Snap Store üzerinden kurulmuş\tSnap güncellemesi için: sudo snap refresh %s\n", name, ver, pm, name >> out_nr
+            if (is_en == 1) {
+                printf "%s\t%s\tAlternative Package (Snap)\tsnapd\tInstalled via Snap Store outside distro (%s) repo\tTo update Snap: sudo snap refresh %s\n", name, ver, pm, name >> out_nr
+            } else {
+                printf "%s\t%s\tAlternatif Paket (Snap)\tsnapd\tDistro (%s) reposu dışında Snap Store üzerinden kurulmuş\tSnap güncellemesi için: sudo snap refresh %s\n", name, ver, pm, name >> out_nr
+            }
         }' "$snap_tmp"
     fi
 
     if has_cmd flatpak; then
         local fp_tmp="${SK_WORKDIR}/flatpak_list.txt"
         LC_ALL=C flatpak list --app --columns=application,version 2>/dev/null > "$fp_tmp" || true
-        awk -F'\t' -v pm="$pm" -v out_nr="$out_nr" '
+        awk -F'\t' -v pm="$pm" -v out_nr="$out_nr" -v is_en="$is_en_nr" '
         $1 != "" {
             name = $1; ver = ($2 != "") ? $2 : "-"
-            printf "%s\t%s\tAlternatif Paket (Flatpak)\tflatpak\tDistro (%s) reposu dışında Flatpak üzerinden kurulmuş\tFlatpak güncellemesi için: flatpak update %s\n", name, ver, pm, name >> out_nr
+            if (is_en == 1) {
+                printf "%s\t%s\tAlternative Package (Flatpak)\tflatpak\tInstalled via Flatpak outside distro (%s) repo\tTo update Flatpak: flatpak update %s\n", name, ver, pm, name >> out_nr
+            } else {
+                printf "%s\t%s\tAlternatif Paket (Flatpak)\tflatpak\tDistro (%s) reposu dışında Flatpak üzerinden kurulmuş\tFlatpak güncellemesi için: flatpak update %s\n", name, ver, pm, name >> out_nr
+            }
         }' "$fp_tmp"
     fi
 }
@@ -892,7 +955,11 @@ run_os_cve_scan() {
 
     local pm="$SYS_PKG_MANAGER"
     if [[ "$pm" == "unknown" ]]; then
-        OS_SCAN_ERROR="Desteklenen bir Linux paket yöneticisi (apt, dnf, yum, zypper, pacman, apk, xbps, portage, rpm-ostree) bulunamadı."
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            OS_SCAN_ERROR="No supported Linux package manager found (apt, dnf, yum, zypper, pacman, apk, xbps, portage, rpm-ostree)."
+        else
+            OS_SCAN_ERROR="Desteklenen bir Linux paket yöneticisi (apt, dnf, yum, zypper, pacman, apk, xbps, portage, rpm-ostree) bulunamadı."
+        fi
         return 1
     fi
 
@@ -900,8 +967,13 @@ run_os_cve_scan() {
     if [[ "${OPT_REFRESH_REPO:-1}" -eq 1 ]]; then
         refresh_distro_repo_silent
     else
-        REPO_REFRESH_STATUS="Atlandı"
-        REPO_REFRESH_DETAIL="--no-refresh-repo parametresi ile atlandı"
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            REPO_REFRESH_STATUS="Skipped"
+            REPO_REFRESH_DETAIL="Skipped via --no-refresh-repo"
+        else
+            REPO_REFRESH_STATUS="Atlandı"
+            REPO_REFRESH_DETAIL="--no-refresh-repo parametresi ile atlandı"
+        fi
         if [[ "${OPT_JSON:-0}" -eq 0 ]]; then
             if [[ "${SK_LANG:-tr}" == "en" ]]; then
                 printf '      %b[INFO] Distro repo refresh skipped (--no-refresh-repo); using existing local cache.%b\n' "$C_DARKGRAY" "$C_RESET"
@@ -1169,9 +1241,15 @@ run_os_cve_scan() {
 
     # Repoda karşılığı olmayan (can_pull_repo == 0) CVE'leri non_repo.tsv'ye ekle
     if [[ -s "$cve_file" ]]; then
-        awk -F'\t' -v out_nr="$nr_file" -v pm="$pm" '
+        local is_en_unp=0
+        [[ "${SK_LANG:-tr}" == "en" ]] && is_en_unp=1
+        awk -F'\t' -v out_nr="$nr_file" -v pm="$pm" -v is_en="$is_en_unp" '
         $8 == 0 {
-            printf "%s (%s)\t%s\tRepoda Yaması Olmayan CVE\t%s\t%s\tDistro güvenlik yamasını bekleyin veya üreticiden manuel güncelleyin\n", $4, $1, $5, pm, $11 >> out_nr
+            if (is_en == 1) {
+                printf "%s (%s)\t%s\tUnpatched CVE in Repo\t%s\t%s\tWait for distro security patch or update manually from vendor\n", $4, $1, $5, pm, $11 >> out_nr
+            } else {
+                printf "%s (%s)\t%s\tRepoda Yaması Olmayan CVE\t%s\t%s\tDistro güvenlik yamasını bekleyin veya üreticiden manuel güncelleyin\n", $4, $1, $5, pm, $11 >> out_nr
+            }
         }' "$cve_file"
     fi
 
