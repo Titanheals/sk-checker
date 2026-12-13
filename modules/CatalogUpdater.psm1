@@ -183,6 +183,129 @@ function Get-CatalogDownloadUrls {
     return @($urls)
 }
 
+function Invoke-WuaKbInstall {
+    <#
+    .SYNOPSIS
+        Windows Update Agent (Microsoft.Update.Session COM) üzerinden yalnızca hedeflenen KB güncellemesini
+        indirip kurar (Windows Server 2025 / 24H2 Checkpoint bağımlılıklarını yerel olarak çözer, otomatik restart atmaz).
+        KB bulunamazsa veya WUA erişilemezse $null döner (Catalog/DISM yedeğine geçilmesi için).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$KbNumber,
+
+        [Parameter()]
+        [string]$RestartLabel = 'Bilinmiyor',
+
+        [Parameter()]
+        [bool]$KbRequiresRestartMeta = $true
+    )
+
+    $normalizedKb = if ($KbNumber -match '^KB') { $KbNumber.ToUpperInvariant() } else { "KB$KbNumber" }
+    $kbDigits = $normalizedKb -replace '^KB', ''
+
+    try {
+        $session = New-Object -ComObject 'Microsoft.Update.Session'
+        $searcher = $session.CreateUpdateSearcher()
+        Write-Host ("      [*] Windows Update Agent (WUA) üzerinde {0} aranıyor..." -f $normalizedKb) -ForegroundColor Gray
+        $searchResult = $searcher.Search("IsInstalled=0 and Type='Software' and IsHidden=0")
+
+        $matched = New-Object 'System.Collections.Generic.List[object]'
+        foreach ($u in $searchResult.Updates) {
+            $isMatch = $false
+            try {
+                foreach ($aid in $u.KBArticleIDs) {
+                    if ([string]$aid -eq $kbDigits) { $isMatch = $true; break }
+                }
+            }
+            catch { }
+            if (-not $isMatch -and $u.Title -match [regex]::Escape($normalizedKb)) {
+                $isMatch = $true
+            }
+            if ($isMatch) {
+                $matched.Add($u)
+            }
+        }
+
+        if ($matched.Count -eq 0) {
+            Write-Verbose "WUA üzerinde $normalizedKb bulunamadı; Microsoft Update Catalog yedeğine geçiliyor."
+            return $null
+        }
+
+        $titles = New-Object 'System.Collections.Generic.List[string]'
+        $toDownload = New-Object -ComObject 'Microsoft.Update.UpdateColl'
+        foreach ($mu in $matched) {
+            if (-not $mu.EulaAccepted) {
+                try { $mu.AcceptEula() } catch { }
+            }
+            [void]$toDownload.Add($mu)
+            $titles.Add([string]$mu.Title)
+        }
+
+        $firstTitle = if ($titles.Count -gt 0) { $titles[0] } else { $normalizedKb }
+        Write-Host ("      WUA Paket: {0}" -f $firstTitle) -ForegroundColor White
+        Write-Host '      [*] WUA ile indiriliyor (24H2 Checkpoint önkoşulları dahil)...' -ForegroundColor Gray
+
+        $downloader = $session.CreateUpdateDownloader()
+        $downloader.Updates = $toDownload
+        $dlRes = $downloader.Download()
+
+        $toInstall = New-Object -ComObject 'Microsoft.Update.UpdateColl'
+        foreach ($mu in $matched) {
+            if ($mu.IsDownloaded) {
+                [void]$toInstall.Add($mu)
+            }
+        }
+
+        if ($toInstall.Count -eq 0) {
+            $dlHex = ('0x{0:X8}' -f ([uint32]([BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$dlRes.HResult), 0))))
+            Write-Host ("      [UYARI] WUA indirmesi tamamlanamadı ({0}, ResultCode={1}, HResult={2}); Catalog yedeği denenecek." -f $normalizedKb, $dlRes.ResultCode, $dlHex) -ForegroundColor Yellow
+            return $null
+        }
+
+        Write-Host '      [*] WUA ile kuruluyor (otomatik restart kapalı)...' -ForegroundColor Yellow
+        $installer = $session.CreateUpdateInstaller()
+        $installer.Updates = $toInstall
+        try { $installer.AllowSourcePrompts = $false } catch { }
+        $instRes = $installer.Install()
+
+        $rc = [int]$instRes.ResultCode
+        $hr = [int]$instRes.HResult
+        $hrHex = ('0x{0:X8}' -f ([uint32]([BitConverter]::ToUInt32([BitConverter]::GetBytes($hr), 0))))
+        $needsReboot = [bool]$instRes.RebootRequired
+
+        if ($rc -eq 2 -or $rc -eq 3) {
+            if ($KbRequiresRestartMeta) { $needsReboot = $true }
+            $st = if ($needsReboot) { 'Kuruldu (Restart Gerekli)' } else { 'Kuruldu' }
+            $msg = if ($needsReboot) {
+                "Windows Update Agent ile başarıyla kuruldu - etkinleşmesi için manuel yeniden başlatma gerekli (WUA ResultCode: $rc)"
+            }
+            else {
+                "Windows Update Agent ile başarıyla kuruldu (WUA ResultCode: $rc)"
+            }
+            Write-Host ("      Sonuç    : [{0}] {1}" -f $st, $msg) -ForegroundColor Green
+            return [PSCustomObject]@{
+                KB              = $normalizedKb
+                Title           = $firstTitle
+                Status          = $st
+                ExitCode        = if ($needsReboot) { 3010 } else { 0 }
+                RestartRequired = $needsReboot
+                RestartLabel    = $RestartLabel
+                LocalFiles      = @()
+                Message         = $msg
+            }
+        }
+
+        Write-Host ("      [UYARI] WUA kurulumu başarısız oldu ({0}, ResultCode={1}, HResult={2}); Catalog/DISM yedeği denenecek." -f $normalizedKb, $rc, $hrHex) -ForegroundColor Yellow
+        return $null
+    }
+    catch {
+        Write-Verbose "WUA kurulumu atlandı ($normalizedKb): $($_.Exception.Message)"
+        return $null
+    }
+}
+
 function Install-CatalogKbUpdates {
     <#
     .SYNOPSIS
@@ -246,6 +369,20 @@ function Install-CatalogKbUpdates {
         }
 
         try {
+            # 1. Öncelik: Windows Update Agent (WUA COM) - 24H2 / Server 2025 Checkpoint bağımlılıklarını yerel olarak çözer, otomatik restart atmaz
+            if (-not $DownloadOnly) {
+                $wuaRes = Invoke-WuaKbInstall -KbNumber $kb -RestartLabel $restartLabel -KbRequiresRestartMeta $kbRequiresRestartMeta
+                if ($null -ne $wuaRes) {
+                    if ($wuaRes.RestartRequired) {
+                        $anyRebootRequired = $true
+                        $rebootRequiredKbs.Add($kb)
+                    }
+                    $results.Add($wuaRes)
+                    continue
+                }
+            }
+
+            # 2. Yedek: Microsoft Update Catalog + DISM /Add-Package
             $entry = Find-CatalogUpdateEntry -KbNumber $kb -VersionInfo $VersionInfo
             if (-not $entry) {
                 Write-Host ("      [UYARI] {0} için Microsoft Update Catalog'da mevcut sisteme uygun paket bulunamadı." -f $kb) -ForegroundColor Yellow
@@ -353,8 +490,45 @@ function Install-CatalogKbUpdates {
             $kbStatus = 'Kuruldu'
             $kbMessage = 'Başarıyla kuruldu'
             $kbNeedsReboot = $false
+            $folderInstallSucceeded = $false
 
-            foreach ($pkgPath in $orderedPackages) {
+            # Windows Server 2025 / 24H2 çoklu Checkpoint .msu paketlerinde Microsoft'un önerdiği klasör bazlı DISM kurulumu
+            if ($orderedPackages.Count -gt 1) {
+                Write-Host ("      Kuruluyor (DISM Klasör / Checkpoint modu - /norestart): {0}" -f $kbFolder) -ForegroundColor Yellow
+                $fOut = Join-Path -Path $env:TEMP -ChildPath ("sk_dism_fout_{0}.txt" -f ([Guid]::NewGuid().ToString('N')))
+                $fErr = Join-Path -Path $env:TEMP -ChildPath ("sk_dism_ferr_{0}.txt" -f ([Guid]::NewGuid().ToString('N')))
+                try {
+                    $fProc = Start-Process -FilePath $dismExe `
+                        -ArgumentList ('/Online /Add-Package /PackagePath:"{0}" /Quiet /NoRestart' -f $kbFolder.TrimEnd('\')) `
+                        -RedirectStandardOutput $fOut `
+                        -RedirectStandardError $fErr `
+                        -NoNewWindow -Wait -PassThru -ErrorAction Stop
+                    $fCode = $fProc.ExitCode
+                    if ($fCode -in @(0, 3010, 1641, 2359302, -2146498512)) {
+                        $kbExitCode = $fCode
+                        $folderInstallSucceeded = $true
+                        if ($fCode -in @(3010, 1641) -or ($fCode -eq 0 -and $kbRequiresRestartMeta)) {
+                            $kbStatus = 'Kuruldu (Restart Gerekli)'
+                            $kbMessage = "DISM klasör modu ile başarıyla kuruldu - etkinleşmesi için yeniden başlatma gerekli (Kod: $fCode)"
+                            $kbNeedsReboot = $true
+                        }
+                        elseif ($fCode -in @(2359302, -2146498512)) {
+                            $kbStatus = 'Zaten Kurulu'
+                            $kbMessage = "Bu güncelleme sistemde zaten yüklü (Kod: $fCode)"
+                        }
+                        else {
+                            $kbStatus = 'Kuruldu'
+                            $kbMessage = 'DISM klasör modu ile başarıyla kuruldu'
+                        }
+                    }
+                }
+                catch { }
+                finally {
+                    Remove-Item -Path $fOut, $fErr -Force -ErrorAction SilentlyContinue
+                }
+            }
+
+            foreach ($pkgPath in $(if ($folderInstallSucceeded) { @() } else { $orderedPackages })) {
                 $ext = [System.IO.Path]::GetExtension($pkgPath).ToLowerInvariant()
                 $pkgName = [System.IO.Path]::GetFileName($pkgPath)
                 Write-Host ("      Kuruluyor (/norestart): {0}" -f $pkgName) -ForegroundColor Yellow
@@ -463,9 +637,12 @@ function Install-CatalogKbUpdates {
                 if ($kbStatus -eq 'Hata') { break }
             }
 
-            if ($kbNeedsReboot) {
+            if ($kbStatus -like 'Kuruldu*' -and $kbNeedsReboot) {
                 $anyRebootRequired = $true
                 $rebootRequiredKbs.Add($kb)
+            }
+            elseif ($kbStatus -notlike 'Kuruldu*') {
+                $kbNeedsReboot = $false
             }
 
             $statusColor = switch -Wildcard ($kbStatus) {
