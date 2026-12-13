@@ -649,22 +649,7 @@ write_linux_execution_log() {
         fi
 
         printf '\n%s\n' "$dash"
-        local nr_cnt=0
-        nr_cnt="$(cat "$nr_file" "$fail_nr" 2>/dev/null | awk -F'\t' 'NF > 0 && !seen[$1 "|" $3]++ { c++ } END { print c+0 }')"
-        printf '2. REPODAN ÇEKİLEMEYEN ÖĞELER (%d adet)\n' "$nr_cnt"
-        printf '%s\n' "$dash"
-        if (( nr_cnt > 0 )); then
-            local n_name n_ver n_cat n_src n_rsn n_act
-            while IFS=$'\t' read -r n_name n_ver n_cat n_src n_rsn n_act; do
-                [[ -z "$n_name" ]] && continue
-                printf '* %s (%s) | %s | %s | Öneri: %s\n' "$n_name" "$n_ver" "$n_cat" "$n_rsn" "$n_act"
-            done < <(cat "$nr_file" "$fail_nr" 2>/dev/null | awk -F'\t' 'NF > 0 && !seen[$1 "|" $3]++')
-        else
-            printf 'Repodan çekilemeyen öğe yok.\n'
-        fi
-
-        printf '\n%s\n' "$dash"
-        printf '3. SERVİS ENVANTERİ, MARUZİYET VE 3. PARTİ CVE ANALİZİ\n'
+        printf '2. SERVİS ENVANTERİ, MARUZİYET VE 3. PARTİ CVE ANALİZİ\n'
         printf '%s\n' "$dash"
         if [[ "${OPT_SKIP_SERVICES:-0}" -eq 1 ]]; then
             printf 'Durum              : Atlandı (--skip-services)\n'
@@ -694,7 +679,7 @@ write_linux_execution_log() {
         fi
 
         printf '\n%s\n' "$dash"
-        printf '4. UYGULANAN PAKET GÜNCELLEMELERİ\n'
+        printf '3. UYGULANAN PAKET GÜNCELLEMELERİ\n'
         printf '%s\n' "$dash"
         if [[ "${UPDATE_FLOW_RAN:-0}" -eq 1 && -s "$res_file" ]]; then
             printf 'Kurulan/İndirilen  : %d | Zaten Güncel: %d | Başarısız: %d\n\n' \
@@ -710,7 +695,7 @@ write_linux_execution_log() {
         fi
 
         printf '\n%s\n' "$dash"
-        printf '5. YENİDEN BAŞLATILAN SERVİSLER\n'
+        printf '4. YENİDEN BAŞLATILAN SERVİSLER\n'
         printf '%s\n' "$dash"
         if [[ "${SVC_RESTART_RAN:-0}" -eq 1 ]]; then
             printf 'Yeniden Başlatılan : %d | Atlanan (Kritik): %d | Hata: %d\n' \
@@ -733,7 +718,7 @@ write_linux_execution_log() {
         fi
 
         printf '\n%s\n' "$dash"
-        printf '6. KONTEYNER VE KUBERNETES CVE TARAMASI\n'
+        printf '5. KONTEYNER VE KUBERNETES CVE TARAMASI\n'
         printf '%s\n' "$dash"
         local ctr_f="${SK_WORKDIR}/containers.tsv"
         local ctr_cf="${SK_WORKDIR}/container_cves.tsv"
@@ -776,7 +761,7 @@ write_linux_execution_log() {
         fi
 
         printf '\n%s\n' "$dash"
-        printf '7. UYARILAR VE NOTLAR\n'
+        printf '6. UYARILAR VE NOTLAR\n'
         printf '%s\n' "$dash"
         if [[ -s "$warn_file" ]]; then
             local w_line
@@ -786,6 +771,21 @@ write_linux_execution_log() {
             done < "$warn_file"
         else
             printf 'Uyarı yok.\n'
+        fi
+
+        printf '\n%s\n' "$dash"
+        local nr_cnt=0
+        nr_cnt="$(cat "$nr_file" "$fail_nr" 2>/dev/null | awk -F'\t' 'NF > 0 && !seen[$1 "|" $3]++ { c++ } END { print c+0 }')"
+        printf '7. REPODAN ÇEKİLEMEYEN ÖĞELER (%d adet)\n' "$nr_cnt"
+        printf '%s\n' "$dash"
+        if (( nr_cnt > 0 )); then
+            local n_name n_ver n_cat n_src n_rsn n_act
+            while IFS=$'\t' read -r n_name n_ver n_cat n_src n_rsn n_act; do
+                [[ -z "$n_name" ]] && continue
+                printf '* %s (%s) | %s | %s | Öneri: %s\n' "$n_name" "$n_ver" "$n_cat" "$n_rsn" "$n_act"
+            done < <(cat "$nr_file" "$fail_nr" 2>/dev/null | awk -F'\t' 'NF > 0 && !seen[$1 "|" $3]++')
+        else
+            printf 'Repodan çekilemeyen öğe yok.\n'
         fi
         printf '%s\n' "$line"
     } > "$log_path" 2>/dev/null || {
