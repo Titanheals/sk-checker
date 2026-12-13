@@ -29,6 +29,33 @@ function Get-SkHostIpAddress {
     return 'Bilinmiyor'
 }
 
+function Get-SkHostOsLabel {
+    <#
+    .SYNOPSIS
+        Makinenin Windows sürüm/build bilgisini kısa özet olarak döndürür.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+
+    try {
+        $cv = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+        $prod = if ($cv.PSObject.Properties['ProductName'] -and $cv.ProductName) { [string]$cv.ProductName } else { 'Windows' }
+        $disp = if ($cv.PSObject.Properties['DisplayVersion'] -and $cv.DisplayVersion) { [string]$cv.DisplayVersion } elseif ($cv.PSObject.Properties['ReleaseId'] -and $cv.ReleaseId) { [string]$cv.ReleaseId } else { '' }
+        $bld = if ($cv.PSObject.Properties['CurrentBuild'] -and $cv.CurrentBuild) { [string]$cv.CurrentBuild } else { '' }
+        $ubr = if ($cv.PSObject.Properties['UBR'] -and $null -ne $cv.UBR) { [string]$cv.UBR } else { '' }
+        $bStr = if ($bld -and $ubr) { "10.0.$bld.$ubr" } elseif ($bld) { $bld } else { '' }
+        $parts = @($prod)
+        if ($disp) { $parts += $disp }
+        $out = ($parts -join ' ')
+        if ($bStr) { $out = "$out ($bStr)" }
+        return $out
+    }
+    catch {
+        return 'Windows'
+    }
+}
+
 function Protect-SkSecretValue {
     <#
     .SYNOPSIS
@@ -610,10 +637,13 @@ function Invoke-SmtpSetupWizard {
             Write-Host ''
             Write-Host ("  [*] Microsoft Graph OAuth2 token ve Mail.Send bağlantısı doğrulanıyor ({0})..." -f $gFrom) -ForegroundColor Cyan
             $hostIp = Get-SkHostIpAddress
+            $hostOs = Get-SkHostOsLabel
             $testBody = @"
 Sk-Checker (Windows) Microsoft Graph API Doğrulama Testi
 
-Ana Makine : $($env:COMPUTERNAME) (IP: $hostIp)
+Ana Makine : $($env:COMPUTERNAME)
+IP         : $hostIp
+OS         : $hostOs
 Tarih      : $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))
 Durum      : OAuth2 kimlik doğrulaması ve e-posta gönderimi başarıyla tamamlandı.
 "@
@@ -729,10 +759,13 @@ Durum      : OAuth2 kimlik doğrulaması ve e-posta gönderimi başarıyla tamam
         Write-Host ''
         Write-Host ("  [*] SMTP bağlantısı ve kimlik bilgileri doğrulanıyor ({0}:{1})..." -f $smtpHost, $portNum) -ForegroundColor Cyan
         $hostIp = Get-SkHostIpAddress
+        $hostOs = Get-SkHostOsLabel
         $testBody = @"
 Sk-Checker (Windows) SMTP Doğrulama Testi
 
-Ana Makine : $($env:COMPUTERNAME) (IP: $hostIp)
+Ana Makine : $($env:COMPUTERNAME)
+IP         : $hostIp
+OS         : $hostOs
 Tarih      : $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))
 Durum      : SMTP bağlantısı ve kimlik doğrulaması başarıyla tamamlandı.
 "@
@@ -1030,10 +1063,13 @@ function Invoke-WindowsSmtpMenu {
                         Write-Host ("  [*] Test e-postası gönderiliyor (SMTP: {0}:{1} -> {2})..." -f $cfg.Host, $cfg.Port, $cfg.To) -ForegroundColor Cyan
                     }
                     $hostIp = Get-SkHostIpAddress
+                    $hostOs = Get-SkHostOsLabel
                     $testBody = @"
 Sk-Checker (Windows) Manuel E-Posta Testi
 
-Ana Makine : $($env:COMPUTERNAME) (IP: $hostIp)
+Ana Makine : $($env:COMPUTERNAME)
+IP         : $hostIp
+OS         : $hostOs
 Tarih      : $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))
 Durum      : Mevcut e-posta yapılandırması sorunsuz çalışıyor.
 "@
@@ -1729,7 +1765,7 @@ function Send-WindowsReportEmailIfEnabled {
     $osCveCnt = if ($CveReport) { $CveReport.MissingCveCount } else { 0 }
     $svcCveCnt = if ($ServiceReport) { $ServiceReport.TotalMissingFindings } else { 0 }
     $ctrCveCnt = if ($ContainerReport) { $ContainerReport.TotalCves } else { 0 }
-    $osTxt = if ($VersionInfo) { "$($VersionInfo.OSName) $($VersionInfo.DisplayVersion) ($($VersionInfo.FullBuild))" } else { 'Windows' }
+    $osTxt = if ($VersionInfo) { "$($VersionInfo.OSName) $($VersionInfo.DisplayVersion) ($($VersionInfo.FullBuild))" } else { Get-SkHostOsLabel }
     $hostIp = Get-SkHostIpAddress
     $tsNow = (Get-Date).ToString('yyyy-MM-dd HH:mm')
     $tsFull = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
@@ -1774,7 +1810,9 @@ function Send-WindowsReportEmailIfEnabled {
             [void]$sb.AppendLine('Sk-Checker (Windows) v1.2 - Zamanlanmış Kontrol Bilgilendirmesi')
             [void]$sb.AppendLine('')
             [void]$sb.AppendLine('====================================================================')
-            [void]$sb.AppendLine(("Ana Makine   : {0} (IP: {1} | {2})" -f $env:COMPUTERNAME, $hostIp, $osTxt))
+            [void]$sb.AppendLine(("Ana Makine   : {0}" -f $env:COMPUTERNAME))
+            [void]$sb.AppendLine(("IP           : {0}" -f $hostIp))
+            [void]$sb.AppendLine(("OS           : {0}" -f $osTxt))
             [void]$sb.AppendLine(("Tarih / Saat : {0}" -f $tsFull))
             [void]$sb.AppendLine('Durum        : Sisteminiz güncel. Herhangi bir güncelleme yapılmadı.')
             [void]$sb.AppendLine('====================================================================')
@@ -1786,7 +1824,9 @@ function Send-WindowsReportEmailIfEnabled {
             [void]$sb.AppendLine('Sk-Checker (Windows) v1.2 - Zamanlanmış Kontrol Bilgilendirmesi')
             [void]$sb.AppendLine('')
             [void]$sb.AppendLine('====================================================================')
-            [void]$sb.AppendLine(("Ana Makine   : {0} (IP: {1} | {2})" -f $env:COMPUTERNAME, $hostIp, $osTxt))
+            [void]$sb.AppendLine(("Ana Makine   : {0}" -f $env:COMPUTERNAME))
+            [void]$sb.AppendLine(("IP           : {0}" -f $hostIp))
+            [void]$sb.AppendLine(("OS           : {0}" -f $osTxt))
             [void]$sb.AppendLine(("Tarih / Saat : {0}" -f $tsFull))
             if ($remCves -eq 0 -and $totalFailed -eq 0) {
                 [void]$sb.AppendLine('Durum        : Sisteminiz güncel. Herhangi bir güncelleme yapılmadı.')
@@ -1816,11 +1856,12 @@ function Send-WindowsReportEmailIfEnabled {
         [void]$sb.AppendLine('Sk-Checker (Windows) v1.2 - Otomatik Güncelleme Raporu')
         [void]$sb.AppendLine('')
         [void]$sb.AppendLine('====================================================================')
-        [void]$sb.AppendLine(("Ana Makine      : {0} (IP: {1})" -f $env:COMPUTERNAME, $hostIp))
-        [void]$sb.AppendLine(("İşletim Sistemi : {0}" -f $osTxt))
-        [void]$sb.AppendLine(("Tarih / Saat    : {0}" -f $tsFull))
-        [void]$sb.AppendLine(("Özet            : {0} KB/Servis Güncellendi | {1} Konteyner Güncellendi | {2} Başarısız" -f $uInst, $cOk, $totalFailed))
-        [void]$sb.AppendLine(("Kalan CVE       : OS={0} | Servis={1} | Konteyner={2}" -f $osCveCnt, $svcCveCnt, $ctrCveCnt))
+        [void]$sb.AppendLine(("Ana Makine   : {0}" -f $env:COMPUTERNAME))
+        [void]$sb.AppendLine(("IP           : {0}" -f $hostIp))
+        [void]$sb.AppendLine(("OS           : {0}" -f $osTxt))
+        [void]$sb.AppendLine(("Tarih / Saat : {0}" -f $tsFull))
+        [void]$sb.AppendLine(("Özet         : {0} KB/Servis Güncellendi | {1} Konteyner Güncellendi | {2} Başarısız" -f $uInst, $cOk, $totalFailed))
+        [void]$sb.AppendLine(("Kalan CVE    : OS={0} | Servis={1} | Konteyner={2}" -f $osCveCnt, $svcCveCnt, $ctrCveCnt))
         [void]$sb.AppendLine('====================================================================')
 
         if ($anyReboot) {

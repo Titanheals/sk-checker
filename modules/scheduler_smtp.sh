@@ -21,6 +21,23 @@ get_linux_host_ip() {
     printf '%s' "${ip_addr:-Bilinmiyor}"
 }
 
+# Makinenin işletim sistemi adını döndürür (test ve rapor e-postaları için)
+get_linux_os_label() {
+    if [[ -n "${SYS_OS_NAME:-}" ]]; then
+        printf '%s' "$SYS_OS_NAME"
+        return 0
+    fi
+    if [[ -r /etc/os-release ]]; then
+        local pn=""
+        pn="$(awk -F= '/^PRETTY_NAME=/{gsub(/^"|"$/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || true)"
+        if [[ -n "$pn" ]]; then
+            printf '%s' "$pn"
+            return 0
+        fi
+    fi
+    printf '%s' "$(uname -sr 2>/dev/null || echo Linux)"
+}
+
 smtp_config_path() {
     printf '%s/config/smtp.conf' "${SK_ROOT_DIR:-.}"
 }
@@ -588,7 +605,9 @@ prompt_and_verify_smtp() {
             local g_err="${SK_WORKDIR}/graph_test.err"
             {
                 printf 'Sk-Checker (Linux) Microsoft Graph API Doğrulama Testi\n\n'
-                printf 'Ana Makine : %s (IP: %s)\n' "$(hostname 2>/dev/null || echo unknown)" "$(get_linux_host_ip)"
+                printf 'Ana Makine : %s\n' "$(hostname 2>/dev/null || echo unknown)"
+                printf 'IP         : %s\n' "$(get_linux_host_ip)"
+                printf 'OS         : %s\n' "$(get_linux_os_label)"
                 printf 'Tarih      : %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
                 printf 'Durum      : OAuth2 kimlik doğrulaması ve e-posta gönderimi başarıyla tamamlandı.\n'
             } > "$g_body"
@@ -673,7 +692,9 @@ prompt_and_verify_smtp() {
         local test_err="${SK_WORKDIR}/smtp_test.err"
         {
             printf 'Sk-Checker (Linux) SMTP Doğrulama Testi\n\n'
-            printf 'Ana Makine : %s (IP: %s)\n' "$(hostname 2>/dev/null || echo unknown)" "$(get_linux_host_ip)"
+            printf 'Ana Makine : %s\n' "$(hostname 2>/dev/null || echo unknown)"
+            printf 'IP         : %s\n' "$(get_linux_host_ip)"
+            printf 'OS         : %s\n' "$(get_linux_os_label)"
             printf 'Tarih      : %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
             printf 'Durum      : SMTP bağlantısı ve kimlik doğrulaması başarıyla tamamlandı.\n'
         } > "$test_body"
@@ -917,7 +938,9 @@ run_linux_smtp_menu() {
                     local te="${SK_WORKDIR}/smtp_manual_test.err"
                     {
                         printf 'Sk-Checker (Linux) Manuel E-Posta Testi\n\n'
-                        printf 'Ana Makine : %s (IP: %s)\n' "$(hostname 2>/dev/null || echo unknown)" "$(get_linux_host_ip)"
+                        printf 'Ana Makine : %s\n' "$(hostname 2>/dev/null || echo unknown)"
+                        printf 'IP         : %s\n' "$(get_linux_host_ip)"
+                        printf 'OS         : %s\n' "$(get_linux_os_label)"
                         printf 'Tarih      : %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
                         printf 'Durum      : Mevcut e-posta yapılandırması sorunsuz çalışıyor.\n'
                     } > "$tb"
@@ -1350,7 +1373,9 @@ send_linux_report_email_if_enabled() {
             {
                 printf 'Sk-Checker (Linux) v%s - Zamanlanmış Kontrol Bilgilendirmesi\n\n' "${SK_VERSION:-2.0}"
                 printf '====================================================================\n'
-                printf 'Ana Makine   : %s (IP: %s | %s)\n' "$host_name" "$host_ip" "${SYS_OS_NAME:-Linux}"
+                printf 'Ana Makine   : %s\n' "$host_name"
+                printf 'IP           : %s\n' "$host_ip"
+                printf 'OS           : %s\n' "$(get_linux_os_label)"
                 printf 'Tarih / Saat : %s\n' "$ts_full"
                 printf 'Durum        : Sisteminiz güncel. Herhangi bir güncelleme yapılmadı.\n'
                 printf '====================================================================\n'
@@ -1364,7 +1389,9 @@ send_linux_report_email_if_enabled() {
             {
                 printf 'Sk-Checker (Linux) v%s - Zamanlanmış Kontrol Bilgilendirmesi\n\n' "${SK_VERSION:-2.0}"
                 printf '====================================================================\n'
-                printf 'Ana Makine   : %s (IP: %s | %s)\n' "$host_name" "$host_ip" "${SYS_OS_NAME:-Linux}"
+                printf 'Ana Makine   : %s\n' "$host_name"
+                printf 'IP           : %s\n' "$host_ip"
+                printf 'OS           : %s\n' "$(get_linux_os_label)"
                 printf 'Tarih / Saat : %s\n' "$ts_full"
                 if (( rem_cves == 0 && total_failed == 0 )); then
                     printf 'Durum        : Sisteminiz güncel. Herhangi bir güncelleme yapılmadı.\n'
@@ -1393,11 +1420,12 @@ send_linux_report_email_if_enabled() {
         {
             printf 'Sk-Checker (Linux) v%s - Otomatik Güncelleme Raporu\n\n' "${SK_VERSION:-2.0}"
             printf '====================================================================\n'
-            printf 'Ana Makine      : %s (IP: %s)\n' "$host_name" "$host_ip"
-            printf 'İşletim Sistemi : %s (Kernel: %s)\n' "${SYS_OS_NAME:-Bilinmiyor}" "${SYS_KERNEL_VERSION:-Bilinmiyor}"
-            printf 'Tarih / Saat    : %s\n' "$ts_full"
-            printf 'Özet            : %d Paket Güncellendi | %d Konteyner Güncellendi | %d Başarısız\n' "$pkg_ok" "$ctr_ok" "$total_failed"
-            printf 'Kalan CVE       : OS=%d | 3. Parti Servis=%d | Konteyner=%d\n' \
+            printf 'Ana Makine   : %s\n' "$host_name"
+            printf 'IP           : %s\n' "$host_ip"
+            printf 'OS           : %s (Kernel: %s)\n' "$(get_linux_os_label)" "${SYS_KERNEL_VERSION:-Bilinmiyor}"
+            printf 'Tarih / Saat : %s\n' "$ts_full"
+            printf 'Özet         : %d Paket Güncellendi | %d Konteyner Güncellendi | %d Başarısız\n' "$pkg_ok" "$ctr_ok" "$total_failed"
+            printf 'Kalan CVE    : OS=%d | 3. Parti Servis=%d | Konteyner=%d\n' \
                 "${OS_CVE_COUNT:-0}" "${SVC_MISSING_FINDINGS:-0}" "${CTR_CVE_COUNT:-0}"
             printf '====================================================================\n'
 
