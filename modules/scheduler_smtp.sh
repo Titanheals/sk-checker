@@ -1365,180 +1365,41 @@ send_linux_report_email_if_enabled() {
     local body_file="${SK_WORKDIR}/mail_report_body.txt"
     local err_file="${SK_WORKDIR}/mail_report.err"
     local attach_to_send=""
+    local rst_tag=""
+    [[ "$needs_manual_restart" -eq 1 ]] && rst_tag="[RESTART GEREKLİ] "
 
     if (( total_updated == 0 )); then
-        # Güncelleme yapılmadı -> Kısa ve net "Sisteminiz güncel" bildirimi
         if (( total_failed == 0 && rem_cves == 0 && needs_manual_restart == 0 )); then
             subject="[Sk-Checker Linux] ${host_name} - Sisteminiz Güncel (${ts_now})"
-            {
-                printf 'Sk-Checker (Linux) v%s - Zamanlanmış Kontrol Bilgilendirmesi\n\n' "${SK_VERSION:-2.2}"
-                printf '====================================================================\n'
-                printf 'Ana Makine   : %s\n' "$host_name"
-                printf 'IP           : %s\n' "$host_ip"
-                printf 'OS           : %s\n' "$(get_linux_os_label)"
-                printf 'Tarih / Saat : %s\n' "$ts_full"
-                printf 'Durum        : Sisteminiz güncel. Herhangi bir güncelleme yapılmadı.\n'
-                printf '====================================================================\n'
-            } > "$body_file"
-            attach_to_send=""
         else
-            subject="[Sk-Checker Linux] ${host_name} - Güncelleme Yapılmadı (${ts_now})"
-            if [[ "$needs_manual_restart" -eq 1 ]]; then
-                subject="[Sk-Checker Linux] [RESTART GEREKLİ] ${host_name} (${ts_now})"
-            fi
-            {
-                printf 'Sk-Checker (Linux) v%s - Zamanlanmış Kontrol Bilgilendirmesi\n\n' "${SK_VERSION:-2.2}"
-                printf '====================================================================\n'
-                printf 'Ana Makine   : %s\n' "$host_name"
-                printf 'IP           : %s\n' "$host_ip"
-                printf 'OS           : %s\n' "$(get_linux_os_label)"
-                printf 'Tarih / Saat : %s\n' "$ts_full"
-                if (( rem_cves == 0 && total_failed == 0 )); then
-                    printf 'Durum        : Sisteminiz güncel. Herhangi bir güncelleme yapılmadı.\n'
-                else
-                    printf 'Durum        : Otomatik güncelleme uygulanmadı.\n'
-                    printf 'Kalan Bulgular: OS CVE=%d | 3. Parti Servis CVE=%d | Konteyner CVE=%d | Başarısız İşlem=%d\n' \
-                        "${OS_CVE_COUNT:-0}" "${SVC_MISSING_FINDINGS:-0}" "${CTR_CVE_COUNT:-0}" "$total_failed"
-                fi
-                if [[ "$needs_manual_restart" -eq 1 ]]; then
-                    printf '\n*** [UYARI] MANUEL YENİDEN BAŞLATMA (REBOOT) GEREKLİ ***\n'
-                    printf 'Sistem bekleyen bir yeniden başlatma (reboot) gerektiriyor.\n'
-                    printf 'Restart her koşulda manuel olarak yapılmalıdır.\n'
-                fi
-                if (( total_failed > 0 )); then
-                    printf '\n[BAŞARISIZ GÜNCELLEME DETAYLARI]\n'
-                    printf -- '--------------------------------------------------------------------\n'
-                    if [[ -s "$inst_file" ]]; then
-                        awk -F'\t' '($3 == "Hata" || $3 == "Başarısız" || $3 == "Bulunamadı") { printf "* %s [%s]\n  Sebep : %s\n", $1, $3, $7 }' "$inst_file" 2>/dev/null
-                    fi
-                    if [[ -s "$ctr_res" ]]; then
-                        awk -F'\t' '($4 == "Hata") { printf "* [%s] %s [Hata]\n  Sebep : %s\n", $1, $2, $5 }' "$ctr_res" 2>/dev/null
-                    fi
-                fi
-                printf '====================================================================\n'
-                printf 'Rapor Dosyası : %s\n' "$log_path"
-            } > "$body_file"
-            attach_to_send=""
+            subject="[Sk-Checker Linux] ${rst_tag}${host_name} - Güncelleme Yapılmadı (${ts_now})"
         fi
     else
-        # Güncelleme yapıldı -> Güncellenen öğeler, neden güncellendiği (CVE) ve manuel restart bilgisi
-        local rst_tag=""
-        [[ "$needs_manual_restart" -eq 1 ]] && rst_tag="[RESTART GEREKLİ] "
         subject="[Sk-Checker Linux] ${rst_tag}${host_name} - Güncelleme Yapıldı (${pkg_ok} Paket, ${ctr_ok} Konteyner) | ${ts_now}"
-        attach_to_send=""
-
-        {
-            printf 'Sk-Checker (Linux) v%s - Otomatik Güncelleme Raporu\n\n' "${SK_VERSION:-2.2}"
-            printf '====================================================================\n'
-            printf 'Ana Makine   : %s\n' "$host_name"
-            printf 'IP           : %s\n' "$host_ip"
-            printf 'OS           : %s (Kernel: %s)\n' "$(get_linux_os_label)" "${SYS_KERNEL_VERSION:-Bilinmiyor}"
-            printf 'Tarih / Saat : %s\n' "$ts_full"
-            printf 'Özet         : %d Paket Güncellendi | %d Konteyner Güncellendi | %d Başarısız\n' "$pkg_ok" "$ctr_ok" "$total_failed"
-            printf 'Kalan CVE    : OS=%d | 3. Parti Servis=%d | Konteyner=%d\n' \
-                "${OS_CVE_COUNT:-0}" "${SVC_MISSING_FINDINGS:-0}" "${CTR_CVE_COUNT:-0}"
-            printf '====================================================================\n'
-
-            if [[ "$needs_manual_restart" -eq 1 ]]; then
-                printf '\n*** [UYARI] YENİDEN BAŞLATMA (RESTART) GEREKLİ - MANUEL YAPILMALIDIR ***\n'
-                printf 'Güvenlik gereği otomatik sistem yeniden başlatması yapılmamıştır.\n'
-                if (( ${#reboot_items[@]} > 0 )); then
-                    local IFS=', '
-                    printf 'Restart gerektiren güncellemeler : %s\n' "${reboot_items[*]}"
-                    unset IFS
-                fi
-                if [[ "${SYS_REBOOT_PENDING:-0}" -eq 1 ]]; then
-                    printf 'Sistem durumu                    : Linux çekirdek/kütüphane güncellemesi nedeniyle reboot bekliyor.\n'
-                fi
-                if (( ${#manual_ssh_svcs[@]} > 0 )); then
-                    local IFS=', '
-                    printf 'Manuel restart gereken SSH servisi: %s\n' "${manual_ssh_svcs[*]}"
-                    unset IFS
-                fi
-                printf 'Lütfen uygun bakım penceresinde yeniden başlatmayı manuel olarak gerçekleştirin.\n'
-            else
-                printf '\nYeniden Başlatma Durumu: Yapılan güncellemeler sistem yeniden başlatması (reboot) gerektirmiyor.\n'
-            fi
-
-            if (( pkg_ok > 0 )) && [[ -s "$inst_file" ]]; then
-                printf '\n[GÜNCELLENEN OS PAKETLERİ VE GÜNCELLEME NEDENLERİ]\n'
-                printf -- '--------------------------------------------------------------------\n'
-                awk -F'\t' -v tf="$pre_tgt" '
-                BEGIN {
-                    if (tf != "") {
-                        while ((getline l < tf) > 0) {
-                            split(l, t, "\t")
-                            if (t[1] != "") {
-                                p_cur[t[1]] = t[2]
-                                p_cand[t[1]] = t[3]
-                                p_cnt[t[1]] = t[6]
-                                p_sev[t[1]] = t[9]
-                                p_cve[t[1]] = t[10]
-                            }
-                        }
-                        close(tf)
-                    }
-                }
-                ($3 == "Güncellendi" || $3 == "Kuruldu") {
-                    pkg = $1
-                    ver_info = (pkg in p_cur) ? (p_cur[pkg] " -> " p_cand[pkg]) : "Güncel sürüm"
-                    why = (pkg in p_cve && p_cve[pkg] != "") ? (p_cnt[pkg] " CVE (" p_sev[pkg] "): " p_cve[pkg]) : "Güvenlik / CVE yaması"
-                    rst_note = ($6 == 1 || $5 == "Evet") ? " [RESTART GEREKLİ]" : ""
-                    printf "* %s (%s)%s\n  Neden: %s\n", pkg, ver_info, rst_note, why
-                }' "$inst_file" 2>/dev/null
-            fi
-
-            if (( ctr_ok > 0 )) && [[ -s "$ctr_res" ]]; then
-                printf '\n[GÜNCELLENEN KONTEYNERLER VE GÜNCELLEME NEDENLERİ]\n'
-                printf -- '--------------------------------------------------------------------\n'
-                awk -F'\t' -v cf="$pre_ctr_cve" '
-                BEGIN {
-                    if (cf != "") {
-                        while ((getline l < cf) > 0) {
-                            split(l, c, "\t")
-                            if (c[2] != "") {
-                                cnt[c[2]]++
-                                if (c_list[c[2]] == "") {
-                                    c_list[c[2]] = c[4]
-                                    c_shown[c[2]] = 1
-                                } else if (c_shown[c[2]] < 4 && index(c_list[c[2]], c[4]) == 0) {
-                                    c_list[c[2]] = c_list[c[2]] ", " c[4]
-                                    c_shown[c[2]]++
-                                }
-                            }
-                        }
-                        close(cf)
-                    }
-                }
-                ($4 == "Güncellendi") {
-                    tgt = $2
-                    matched_cnt = 0
-                    matched_cves = ""
-                    for (k in cnt) {
-                        if (tgt == k || index(tgt, "(" k ")") > 0 || index(tgt, k) > 0) {
-                            matched_cnt += cnt[k]
-                            if (matched_cves == "") matched_cves = c_list[k]
-                        }
-                    }
-                    why = (matched_cnt > 0) ? (matched_cnt " CVE açığı tespit edildi (" matched_cves ")") : "Konteyner CVE güvenlik güncellemesi"
-                    printf "* [%s] %s (%s)\n  Neden     : %s\n  İşlem     : %s\n  Doğrulama : %s\n", $1, tgt, $3, why, $5, $6
-                }' "$ctr_res" 2>/dev/null
-            fi
-
-            if [[ "${SVC_RESTART_RAN:-0}" -eq 1 && -s "$rst_file" ]]; then
-                printf '\n[ETKİLENEN SERVİSLER VE DOĞRULAMA]\n'
-                printf -- '--------------------------------------------------------------------\n'
-                local s_svc s_st s_rsn s_det s_hlt
-                while IFS=$'\t' read -r s_svc s_st s_rsn s_det s_hlt; do
-                    [[ -z "$s_svc" ]] && continue
-                    printf '* %-24s | Durum: %-22s | Doğrulama: %s (%s)\n' "$s_svc" "$s_st" "${s_hlt:--}" "$s_rsn"
-                done < "$rst_file"
-            fi
-
-            printf '\n====================================================================\n'
-            printf 'Rapor Dosyası : %s\n' "$log_path"
-        } > "$body_file"
     fi
+
+    # E-posta gövdesi doğrudan .log dosyasının içeriğidir ([E-POSTA GÖNDERİMİ] satırı hariç, dosya eki eklenmez)
+    {
+        if [[ "$needs_manual_restart" -eq 1 ]]; then
+            printf '*** [UYARI] YENİDEN BAŞLATMA (RESTART) GEREKLİ - MANUEL YAPILMALIDIR ***\n'
+            printf 'Güvenlik gereği otomatik sistem yeniden başlatması yapılmamıştır.\n'
+            if (( ${#reboot_items[@]} > 0 )); then
+                local IFS=', '
+                printf 'Restart gerektiren güncellemeler : %s\n' "${reboot_items[*]}"
+                unset IFS
+            fi
+            if [[ "${SYS_REBOOT_PENDING:-0}" -eq 1 ]]; then
+                printf 'Sistem durumu                    : Linux çekirdek/kütüphane güncellemesi nedeniyle reboot bekliyor.\n'
+            fi
+            if (( ${#manual_ssh_svcs[@]} > 0 )); then
+                local IFS=', '
+                printf 'Manuel restart gereken SSH servisi: %s\n' "${manual_ssh_svcs[*]}"
+                unset IFS
+            fi
+            printf 'Lütfen uygun bakım penceresinde yeniden başlatmayı manuel olarak gerçekleştirin.\n\n'
+        fi
+        awk '!/^[[:space:]]*\[E-POSTA GÖNDERİMİ\]/' "$log_path" 2>/dev/null
+    } > "$body_file"
 
     if send_smtp_email "$subject" "$body_file" "$attach_to_send" "$err_file"; then
         {

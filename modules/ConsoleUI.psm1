@@ -773,12 +773,28 @@ function Write-SkCheckerLogReport {
     $line = '=' * 76
     $dash = '-' * 76
 
+    $hostIp = 'Bilinmiyor'
+    try {
+        $addrs = [System.Net.Dns]::GetHostAddresses($env:COMPUTERNAME) |
+            Where-Object { $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork } |
+            ForEach-Object { $_.IPAddressToString } |
+            Where-Object { $_ -and $_ -notlike '127.*' -and $_ -notlike '169.254.*' }
+        $firstIp = @($addrs | Select-Object -Unique | Select-Object -First 1)
+        if ($firstIp.Count -gt 0 -and $firstIp[0]) { $hostIp = [string]$firstIp[0] }
+    }
+    catch { }
+
     [void]$sb.AppendLine($line)
     [void]$sb.AppendLine(("SK-CHECKER (WINDOWS) v{0} - İŞLEM RAPORU" -f $Version))
     [void]$sb.AppendLine($line)
     [void]$sb.AppendLine(("Tarih / Saat       : {0}" -f $tsHuman))
     [void]$sb.AppendLine(("Çalışma Modu       : {0} ({1})" -f $(if ($Mode -eq 'Remote') { 'Uzak Sunucu (WinRM / Çoklu IP)' } else { 'Lokal Sunucu' }), $ModeFlags))
-    [void]$sb.AppendLine(("Başlatan Makine    : {0}" -f $env:COMPUTERNAME))
+    [void]$sb.AppendLine(("Ana Makine         : {0}" -f $env:COMPUTERNAME))
+    [void]$sb.AppendLine(("IP                 : {0}" -f $hostIp))
+    if ($Mode -ne 'Remote' -and $VersionInfo) {
+        [void]$sb.AppendLine(("OS                 : {0} {1} (Tam Versiyon: {2}, Mimari: {3})" -f $VersionInfo.OSName, $VersionInfo.DisplayVersion, $VersionInfo.FullVersion, $VersionInfo.Architecture))
+        [void]$sb.AppendLine(("PowerShell Sürümü  : {0}" -f $VersionInfo.PowerShellVersion))
+    }
     [void]$sb.AppendLine(("Toplam Süre        : {0:N2} sn" -f $ElapsedSeconds))
 
     if ($Mode -eq 'Remote' -and $RemoteBundle) {
@@ -851,11 +867,6 @@ function Write-SkCheckerLogReport {
         }
     }
     else {
-        if ($VersionInfo) {
-            [void]$sb.AppendLine(("İşletim Sistemi    : {0} {1} (Tam Versiyon: {2}, Mimari: {3})" -f $VersionInfo.OSName, $VersionInfo.DisplayVersion, $VersionInfo.FullVersion, $VersionInfo.Architecture))
-            [void]$sb.AppendLine(("PowerShell Sürümü  : {0}" -f $VersionInfo.PowerShellVersion))
-        }
-
         [void]$sb.AppendLine('')
         [void]$sb.AppendLine($dash)
         [void]$sb.AppendLine('1. WINDOWS OS CVE VE KB TARAMA ÖZETİ')

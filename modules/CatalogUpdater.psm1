@@ -361,27 +361,39 @@ function Install-CatalogKbUpdates {
 
                 $dismDetail = ''
                 if ($ext -in @('.msu', '.cab')) {
-                    $tmpOut = Join-Path -Path $env:TEMP -ChildPath ("sk_dism_out_{0}.txt" -f ([Guid]::NewGuid().ToString('N')))
-                    $tmpErr = Join-Path -Path $env:TEMP -ChildPath ("sk_dism_err_{0}.txt" -f ([Guid]::NewGuid().ToString('N')))
-                    try {
-                        $proc = Start-Process -FilePath $dismExe `
-                            -ArgumentList ('/Online /Add-Package /PackagePath:"{0}" /Quiet /NoRestart' -f $pkgPath) `
-                            -RedirectStandardOutput $tmpOut `
-                            -RedirectStandardError $tmpErr `
-                            -NoNewWindow -Wait -PassThru -ErrorAction Stop
-                        $kbExitCode = $proc.ExitCode
-                        $outTxt = ''
-                        if (Test-Path -Path $tmpOut -PathType Leaf) { $outTxt += ([System.IO.File]::ReadAllText($tmpOut) + "`n") }
-                        if (Test-Path -Path $tmpErr -PathType Leaf) { $outTxt += [System.IO.File]::ReadAllText($tmpErr) }
-                        $errLine = @($outTxt -split "`r?`n" | Where-Object { $_ -match 'Error:|Hata:|0x[0-9a-fA-F]{8}' } | Select-Object -First 2) -join ' | '
-                        if ($errLine) { $dismDetail = $errLine.Trim() }
-                    }
-                    finally {
-                        Remove-Item -Path $tmpOut, $tmpErr -Force -ErrorAction SilentlyContinue
+                    $maxBusyRetries = 3
+                    for ($attempt = 1; $attempt -le $maxBusyRetries; $attempt++) {
+                        $dismDetail = ''
+                        $tmpOut = Join-Path -Path $env:TEMP -ChildPath ("sk_dism_out_{0}.txt" -f ([Guid]::NewGuid().ToString('N')))
+                        $tmpErr = Join-Path -Path $env:TEMP -ChildPath ("sk_dism_err_{0}.txt" -f ([Guid]::NewGuid().ToString('N')))
+                        try {
+                            $proc = Start-Process -FilePath $dismExe `
+                                -ArgumentList ('/Online /Add-Package /PackagePath:"{0}" /Quiet /NoRestart' -f $pkgPath) `
+                                -RedirectStandardOutput $tmpOut `
+                                -RedirectStandardError $tmpErr `
+                                -NoNewWindow -Wait -PassThru -ErrorAction Stop
+                            $kbExitCode = $proc.ExitCode
+                            $outTxt = ''
+                            if (Test-Path -Path $tmpOut -PathType Leaf) { $outTxt += ([System.IO.File]::ReadAllText($tmpOut) + "`n") }
+                            if (Test-Path -Path $tmpErr -PathType Leaf) { $outTxt += [System.IO.File]::ReadAllText($tmpErr) }
+                            $errLine = @($outTxt -split "`r?`n" | Where-Object { $_ -match 'Error:|Hata:|0x[0-9a-fA-F]{8}' } | Select-Object -First 2) -join ' | '
+                            if ($errLine) { $dismDetail = $errLine.Trim() }
+                        }
+                        finally {
+                            Remove-Item -Path $tmpOut, $tmpErr -Force -ErrorAction SilentlyContinue
+                        }
+
+                        # 1618 (ERROR_INSTALL_ALREADY_RUNNING): Başka bir MSI/WUSA/TrustedInstaller kurulumu sürüyor -> bekleyip tekrar dene
+                        if ($kbExitCode -eq 1618 -and $attempt -lt $maxBusyRetries) {
+                            Write-Host ("      [BİLGİ] Başka bir Windows kurulumu devam ediyor (Kod: 1618); 30 sn beklenip tekrar deneniyor ({0}/{1})..." -f $attempt, ($maxBusyRetries - 1)) -ForegroundColor Yellow
+                            Start-Sleep -Seconds 30
+                            continue
+                        }
+                        break
                     }
 
                     # Eski Windows Server 2016/2019 DISM doğrudan .msu kabul etmezse .cab çıkarıp DISM ile dene
-                    $knownDoneCodes = @(0, 3010, 1641, 2359302, -2146498512, -2145124329, -2146498530)
+                    $knownDoneCodes = @(0, 3010, 1641, 1618, 2359302, -2146498512, -2145124329, -2146498530)
                     if ($ext -eq '.msu' -and ($kbExitCode -notin $knownDoneCodes)) {
                         $cabTmpDir = Join-Path -Path $env:TEMP -ChildPath ("sk_msu_cab_{0}" -f ([Guid]::NewGuid().ToString('N')))
                         $cabApplied = $false
@@ -426,6 +438,10 @@ function Install-CatalogKbUpdates {
                         $kbStatus = 'Kuruldu (Restart Gerekli)'
                         $kbMessage = "Başarıyla kuruldu - etkinleşmesi için yeniden başlatma gerekli (Kod: $kbExitCode)"
                         $kbNeedsReboot = $true
+                    }
+                    1618 {
+                        $kbStatus = 'Hata'
+                        $kbMessage = 'Başka bir Windows kurulumu/güncellemesi (TrustedInstaller/MSI/WUSA) halen devam ediyor (Kod: 1618 / ERROR_INSTALL_ALREADY_RUNNING). Mevcut kurulum bitince sonraki çalıştırmada kurulacaktır.'
                     }
                     { $_ -in @(2359302, -2146498512) } {
                         $kbStatus = 'Zaten Kurulu'

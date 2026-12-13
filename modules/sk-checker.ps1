@@ -575,6 +575,15 @@ function Save-LocalExecutionLog {
         -Silent $Silent
 
     if (($SendMail -or $ScheduledRun) -and $savedLogPath) {
+        $osRebootPending = $false
+        try {
+            if ((Test-Path -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+                (Test-Path -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')) {
+                $osRebootPending = $true
+            }
+        }
+        catch { }
+
         Send-WindowsReportEmailIfEnabled `
             -RootDir $rootDir `
             -LogPath $savedLogPath `
@@ -584,7 +593,7 @@ function Save-LocalExecutionLog {
             -ContainerReport $containerReport `
             -UpdateReports @($sessionUpdateReports) `
             -ContainerUpdateReports @($sessionContainerUpdateReports) `
-            -PendingRebootRequired $script:pendingRebootRequired `
+            -PendingRebootRequired ($script:pendingRebootRequired -or $osRebootPending) `
             -PendingRebootItems @($script:pendingRebootKbs) `
             -UpdateReasons $script:appliedUpdateReasons `
             -ContainerReasons $script:appliedContainerReasons `

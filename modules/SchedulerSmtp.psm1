@@ -1287,7 +1287,7 @@ catch {
         $taskDef.Settings.StartWhenAvailable = $true
         $taskDef.Settings.AllowDemandStart = $true
         $taskDef.Settings.AllowHardTerminate = $true
-        $taskDef.Settings.MultipleInstances = 3 # TASK_INSTANCES_STOP_EXISTING (önceki çalışma takıldıysa 0x800710e0 yerine durdurup yeniden başlat)
+        $taskDef.Settings.MultipleInstances = 1 # TASK_INSTANCES_QUEUE (devam eden KB kurulumunu kesmez, 0x800710e0 veya 1618 çakışması yaratmaz)
         $taskDef.Settings.DisallowStartIfOnBatteries = $false
         $taskDef.Settings.StopIfGoingOnBatteries = $false
         $taskDef.Settings.RunOnlyIfIdle = $false
@@ -1832,180 +1832,35 @@ function Send-WindowsReportEmailIfEnabled {
     $remCves = $osCveCnt + $svcCveCnt + $ctrCveCnt
 
     $attachPath = ''
-    $sb = New-Object System.Text.StringBuilder
-
+    $rstPrefix = if ($anyReboot) { '[RESTART GEREKLİ] ' } else { '' }
     if ($totalUpdated -eq 0) {
         if ($totalFailed -eq 0 -and $remCves -eq 0 -and -not $anyReboot) {
             $subject = "[Sk-Checker Windows] $($env:COMPUTERNAME) - Sisteminiz Güncel ($tsNow)"
-            [void]$sb.AppendLine('Sk-Checker (Windows) v2.2 - Zamanlanmış Kontrol Bilgilendirmesi')
-            [void]$sb.AppendLine('')
-            [void]$sb.AppendLine('====================================================================')
-            [void]$sb.AppendLine(("Ana Makine   : {0}" -f $env:COMPUTERNAME))
-            [void]$sb.AppendLine(("IP           : {0}" -f $hostIp))
-            [void]$sb.AppendLine(("OS           : {0}" -f $osTxt))
-            [void]$sb.AppendLine(("Tarih / Saat : {0}" -f $tsFull))
-            [void]$sb.AppendLine('Durum        : Sisteminiz güncel. Herhangi bir güncelleme yapılmadı.')
-            [void]$sb.AppendLine('====================================================================')
-            $attachPath = ''
         }
         else {
-            $rstPrefix = if ($anyReboot) { '[RESTART GEREKLİ] ' } else { '' }
             $subject = "[Sk-Checker Windows] $rstPrefix$($env:COMPUTERNAME) - Güncelleme Yapılmadı ($tsNow)"
-            [void]$sb.AppendLine('Sk-Checker (Windows) v2.2 - Zamanlanmış Kontrol Bilgilendirmesi')
-            [void]$sb.AppendLine('')
-            [void]$sb.AppendLine('====================================================================')
-            [void]$sb.AppendLine(("Ana Makine   : {0}" -f $env:COMPUTERNAME))
-            [void]$sb.AppendLine(("IP           : {0}" -f $hostIp))
-            [void]$sb.AppendLine(("OS           : {0}" -f $osTxt))
-            [void]$sb.AppendLine(("Tarih / Saat : {0}" -f $tsFull))
-            if ($remCves -eq 0 -and $totalFailed -eq 0) {
-                [void]$sb.AppendLine('Durum        : Sisteminiz güncel. Herhangi bir güncelleme yapılmadı.')
-            }
-            else {
-                [void]$sb.AppendLine('Durum        : Otomatik güncelleme uygulanmadı.')
-                [void]$sb.AppendLine(("Kalan Bulgu  : OS CVE={0} | Servis CVE={1} | Konteyner CVE={2} | Başarısız={3}" -f $osCveCnt, $svcCveCnt, $ctrCveCnt, $totalFailed))
-            }
-            if ($anyReboot) {
-                [void]$sb.AppendLine('')
-                [void]$sb.AppendLine('*** [UYARI] YENİDEN BAŞLATMA (RESTART) GEREKLİ - MANUEL YAPILMALIDIR ***')
-                if ($rebootItemsList.Count -gt 0) {
-                    [void]$sb.AppendLine(("Restart gerektiren öğeler : {0}" -f ($rebootItemsList -join ', ')))
-                }
-                [void]$sb.AppendLine('Restart her koşulda manuel olarak yapılmalıdır.')
-            }
-            if ($totalFailed -gt 0) {
-                [void]$sb.AppendLine('')
-                [void]$sb.AppendLine('[BAŞARISIZ GÜNCELLEME DETAYLARI]')
-                [void]$sb.AppendLine('--------------------------------------------------------------------')
-                foreach ($ur in $uList) {
-                    foreach ($item in @($ur.Results)) {
-                        if ($item.Status -in @('Hata', 'Bulunamadı', 'Link Alınamadı', 'Uygulanamaz', 'Winget Yok')) {
-                            [void]$sb.AppendLine(("* {0} [{1}]" -f $item.KB, $item.Status))
-                            if ($item.Message) { [void]$sb.AppendLine(("  Sebep : {0}" -f $item.Message)) }
-                        }
-                    }
-                }
-                foreach ($cur in $cuList) {
-                    foreach ($ci in @($cur.Results)) {
-                        if ($ci.Status -eq 'Hata') {
-                            [void]$sb.AppendLine(("* [{0}] {1} [Hata]" -f $ci.Runtime, $ci.Target))
-                            if ($ci.Detail) { [void]$sb.AppendLine(("  Sebep : {0}" -f $ci.Detail)) }
-                        }
-                    }
-                }
-            }
-            if ($osCveCnt -gt 0 -and $CveReport -and $CveReport.PSObject.Properties['Cves'] -and $CveReport.Cves) {
-                $remOsCves = @($CveReport.Cves | Where-Object { $_.Status -eq 'Eksik' } | Select-Object -First 10)
-                if ($remOsCves.Count -gt 0) {
-                    [void]$sb.AppendLine('')
-                    [void]$sb.AppendLine('[KALAN OS CVE BULGULARI]')
-                    [void]$sb.AppendLine('--------------------------------------------------------------------')
-                    foreach ($rc in $remOsCves) {
-                        [void]$sb.AppendLine(("* {0} ({1}) | KB: {2} | {3}" -f $rc.CVE, $rc.Severity, $rc.KB, $rc.Title))
-                    }
-                    if ($osCveCnt -gt $remOsCves.Count) {
-                        [void]$sb.AppendLine(("... ve {0} eksik CVE daha." -f ($osCveCnt - $remOsCves.Count)))
-                    }
-                }
-            }
-            [void]$sb.AppendLine('====================================================================')
-            [void]$sb.AppendLine(("Rapor Dosyası : {0}" -f $LogPath))
-            $attachPath = ''
         }
     }
     else {
-        $rstPrefix = if ($anyReboot) { '[RESTART GEREKLİ] ' } else { '' }
         $subject = "[Sk-Checker Windows] $rstPrefix$($env:COMPUTERNAME) - Güncelleme Yapıldı ($uInst KB/Servis, $cOk Konteyner) | $tsNow"
-        $attachPath = ''
-
-        [void]$sb.AppendLine('Sk-Checker (Windows) v2.2 - Otomatik Güncelleme Raporu')
-        [void]$sb.AppendLine('')
-        [void]$sb.AppendLine('====================================================================')
-        [void]$sb.AppendLine(("Ana Makine   : {0}" -f $env:COMPUTERNAME))
-        [void]$sb.AppendLine(("IP           : {0}" -f $hostIp))
-        [void]$sb.AppendLine(("OS           : {0}" -f $osTxt))
-        [void]$sb.AppendLine(("Tarih / Saat : {0}" -f $tsFull))
-        [void]$sb.AppendLine(("Özet         : {0} KB/Servis Güncellendi | {1} Konteyner Güncellendi | {2} Başarısız" -f $uInst, $cOk, $totalFailed))
-        [void]$sb.AppendLine(("Kalan CVE    : OS={0} | Servis={1} | Konteyner={2}" -f $osCveCnt, $svcCveCnt, $ctrCveCnt))
-        [void]$sb.AppendLine('====================================================================')
-
-        if ($anyReboot) {
-            [void]$sb.AppendLine('')
-            [void]$sb.AppendLine('*** [UYARI] YENİDEN BAŞLATMA (RESTART) GEREKLİ - MANUEL YAPILMALIDIR ***')
-            [void]$sb.AppendLine('Güvenlik gereği otomatik sistem yeniden başlatması yapılmamıştır.')
-            if ($rebootItemsList.Count -gt 0) {
-                [void]$sb.AppendLine(("Restart gerektiren güncellemeler : {0}" -f ($rebootItemsList -join ', ')))
-            }
-            [void]$sb.AppendLine('Lütfen uygun bakım penceresinde sistemi manuel olarak yeniden başlatın.')
-        }
-        else {
-            [void]$sb.AppendLine('')
-            [void]$sb.AppendLine('Yeniden Başlatma Durumu: Yapılan güncellemeler sistem yeniden başlatması gerektirmiyor.')
-        }
-
-        if ($uInst -gt 0) {
-            [void]$sb.AppendLine('')
-            [void]$sb.AppendLine('[GÜNCELLENEN WINDOWS KB / SERVİSLER VE GÜNCELLEME NEDENLERİ]')
-            [void]$sb.AppendLine('--------------------------------------------------------------------')
-            foreach ($ur in $uList) {
-                foreach ($item in @($ur.Results)) {
-                    if ($item.Status -in @('Kuruldu', 'Kuruldu (Restart Gerekli)', 'Güncellendi')) {
-                        $key = [string]$item.KB
-                        $why = if ($UpdateReasons -and $UpdateReasons.ContainsKey($key)) { [string]$UpdateReasons[$key] } else { 'Güvenlik / CVE yaması' }
-                        $rFlag = if ($rebootItemsList.Contains($key) -or $item.Status -like '*Restart*') { ' [RESTART GEREKLİ]' } else { '' }
-                        [void]$sb.AppendLine(("* {0} ({1}){2}" -f $key, $item.Status, $rFlag))
-                        [void]$sb.AppendLine(("  Neden : {0}" -f $why))
-                        if ($item.Message) { [void]$sb.AppendLine(("  Not   : {0}" -f $item.Message)) }
-                    }
-                }
-            }
-        }
-
-        if ($cOk -gt 0) {
-            [void]$sb.AppendLine('')
-            [void]$sb.AppendLine('[GÜNCELLENEN KONTEYNERLER VE GÜNCELLEME NEDENLERİ]')
-            [void]$sb.AppendLine('--------------------------------------------------------------------')
-            foreach ($cur in $cuList) {
-                foreach ($ci in @($cur.Results)) {
-                    if ($ci.Status -eq 'Güncellendi') {
-                        $tKey = [string]$ci.Target
-                        $cWhy = if ($ContainerReasons -and $ContainerReasons.ContainsKey($tKey)) { [string]$ContainerReasons[$tKey] } else { 'Konteyner CVE güvenlik güncellemesi' }
-                        $hTxt = if ($ci.PSObject.Properties['Health'] -and $ci.Health) { [string]$ci.Health } else { '-' }
-                        [void]$sb.AppendLine(("* [{0}] {1} ({2})" -f $ci.Runtime, $tKey, $ci.Method))
-                        [void]$sb.AppendLine(("  Neden     : {0}" -f $cWhy))
-                        [void]$sb.AppendLine(("  İşlem     : {0}" -f $ci.Detail))
-                        [void]$sb.AppendLine(("  Doğrulama : {0}" -f $hTxt))
-                    }
-                }
-            }
-        }
-
-        if ($totalFailed -gt 0) {
-            [void]$sb.AppendLine('')
-            [void]$sb.AppendLine('[BAŞARISIZ GÜNCELLEME DETAYLARI]')
-            [void]$sb.AppendLine('--------------------------------------------------------------------')
-            foreach ($ur in $uList) {
-                foreach ($item in @($ur.Results)) {
-                    if ($item.Status -in @('Hata', 'Bulunamadı', 'Link Alınamadı', 'Uygulanamaz', 'Winget Yok')) {
-                        [void]$sb.AppendLine(("* {0} [{1}]" -f $item.KB, $item.Status))
-                        if ($item.Message) { [void]$sb.AppendLine(("  Sebep : {0}" -f $item.Message)) }
-                    }
-                }
-            }
-            foreach ($cur in $cuList) {
-                foreach ($ci in @($cur.Results)) {
-                    if ($ci.Status -eq 'Hata') {
-                        [void]$sb.AppendLine(("* [{0}] {1} [Hata]" -f $ci.Runtime, $ci.Target))
-                        if ($ci.Detail) { [void]$sb.AppendLine(("  Sebep : {0}" -f $ci.Detail)) }
-                    }
-                }
-            }
-        }
-
-        [void]$sb.AppendLine('')
-        [void]$sb.AppendLine('====================================================================')
-        [void]$sb.AppendLine(("Rapor Dosyası : {0}" -f $LogPath))
     }
+
+    # E-posta gövdesi doğrudan .log dosyasının içeriğidir ([E-POSTA GÖNDERİMİ] satırı dahil edilmez, dosya eki eklenmez)
+    $rawLog = [System.IO.File]::ReadAllText($LogPath, [System.Text.Encoding]::UTF8)
+    $cleanLogLines = @($rawLog -split "`r?`n" | Where-Object { $_ -notmatch '^\s*\[E-POSTA GÖNDERİMİ\]' })
+    $cleanLogText = ($cleanLogLines -join "`r`n").TrimEnd()
+
+    $sb = New-Object System.Text.StringBuilder
+    if ($anyReboot) {
+        [void]$sb.AppendLine('*** [UYARI] YENİDEN BAŞLATMA (RESTART) GEREKLİ - MANUEL YAPILMALIDIR ***')
+        [void]$sb.AppendLine('Güvenlik gereği otomatik sistem yeniden başlatması yapılmamıştır.')
+        if ($rebootItemsList.Count -gt 0) {
+            [void]$sb.AppendLine(("Restart gerektiren güncellemeler : {0}" -f ($rebootItemsList -join ', ')))
+        }
+        [void]$sb.AppendLine('Lütfen uygun bakım penceresinde sistemi manuel olarak yeniden başlatın.')
+        [void]$sb.AppendLine('')
+    }
+    [void]$sb.AppendLine($cleanLogText)
 
     $body = $sb.ToString()
 

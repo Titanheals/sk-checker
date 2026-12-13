@@ -609,13 +609,19 @@ write_linux_execution_log() {
     local line="========================================================================"
     local dash="------------------------------------------------------------------------"
 
+    local host_ip="Bilinmiyor"
+    if declare -F get_linux_host_ip >/dev/null 2>&1; then
+        host_ip="$(get_linux_host_ip)"
+    fi
+
     {
         printf '%s\n' "$line"
         printf 'SK-CHECKER (LINUX) v%s - İŞLEM RAPORU\n' "${SK_VERSION:-2.2}"
         printf '%s\n' "$line"
         printf 'Tarih / Saat       : %s\n' "$ts_human"
         printf 'Ana Makine         : %s\n' "$host_name"
-        printf 'İşletim Sistemi    : %s (Kernel: %s, Mimari: %s)\n' "${SYS_OS_NAME:-Bilinmiyor}" "${SYS_KERNEL_VERSION:-Bilinmiyor}" "${SYS_ARCH:-Bilinmiyor}"
+        printf 'IP                 : %s\n' "$host_ip"
+        printf 'OS                 : %s (Kernel: %s, Mimari: %s)\n' "${SYS_OS_NAME:-Bilinmiyor}" "${SYS_KERNEL_VERSION:-Bilinmiyor}" "${SYS_ARCH:-Bilinmiyor}"
         printf 'Paket Yöneticisi   : %s | Init: %s | Root: %s\n' "${SYS_PKG_MANAGER:-unknown}" "${SYS_INIT_SYSTEM:-unknown}" "$( [[ "${SYS_IS_ROOT:-0}" -eq 1 ]] && echo 'Evet' || echo 'Hayır' )"
         printf 'Tarama Süresi      : %s sn\n' "$elapsed_sec"
         printf 'Çalışma Modu       : %s\n' "$mode_text"
