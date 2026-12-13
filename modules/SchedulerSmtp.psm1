@@ -227,11 +227,13 @@ function Send-SkGraphMail {
     }
 
     $toObjs = @($recipients | ForEach-Object { @{ emailAddress = @{ address = $_ } } })
+    $htmlEsc = [System.Net.WebUtility]::HtmlEncode($Body)
+    $htmlContent = "<!DOCTYPE html><html><body style=`"margin:0;padding:12px;`"><pre style=`"font-family:Consolas,'Courier New',monospace;font-size:13px;line-height:1.5;white-space:pre-wrap;margin:0;`">$htmlEsc</pre></body></html>"
     $msgObj = [ordered]@{
         subject      = $Subject
         body         = @{
-            contentType = 'Text'
-            content     = $Body
+            contentType = 'HTML'
+            content     = $htmlContent
         }
         toRecipients = $toObjs
     }
@@ -316,6 +318,8 @@ function Send-SkSmtpMail {
     $mail = New-Object System.Net.Mail.MailMessage
     $smtp = New-Object System.Net.Mail.SmtpClient($SmtpHost, $Port)
     $att = $null
+    $plainView = $null
+    $htmlView = $null
     try {
         $mail.From = $fromAddr
         foreach ($rcpt in $recipients) {
@@ -326,6 +330,13 @@ function Send-SkSmtpMail {
         $mail.Body = $Body
         $mail.BodyEncoding = [System.Text.Encoding]::UTF8
         $mail.IsBodyHtml = $false
+
+        $plainView = [System.Net.Mail.AlternateView]::CreateAlternateViewFromString($Body, [System.Text.Encoding]::UTF8, 'text/plain')
+        $htmlEsc = [System.Net.WebUtility]::HtmlEncode($Body)
+        $htmlContent = "<!DOCTYPE html><html><body style=`"margin:0;padding:12px;`"><pre style=`"font-family:Consolas,'Courier New',monospace;font-size:13px;line-height:1.5;white-space:pre-wrap;margin:0;`">$htmlEsc</pre></body></html>"
+        $htmlView = [System.Net.Mail.AlternateView]::CreateAlternateViewFromString($htmlContent, [System.Text.Encoding]::UTF8, 'text/html')
+        [void]$mail.AlternateViews.Add($plainView)
+        [void]$mail.AlternateViews.Add($htmlView)
 
         if (-not [string]::IsNullOrWhiteSpace($AttachmentPath) -and (Test-Path -Path $AttachmentPath -PathType Leaf)) {
             $att = New-Object System.Net.Mail.Attachment($AttachmentPath)
@@ -352,6 +363,8 @@ function Send-SkSmtpMail {
         return $true
     }
     finally {
+        if ($null -ne $plainView) { try { $plainView.Dispose() } catch { } }
+        if ($null -ne $htmlView) { try { $htmlView.Dispose() } catch { } }
         if ($null -ne $att) { try { $att.Dispose() } catch { } }
         if ($null -ne $mail) { try { $mail.Dispose() } catch { } }
         if ($null -ne $smtp) { try { $smtp.Dispose() } catch { } }
@@ -658,10 +671,189 @@ Durum      : SMTP bağlantısı ve kimlik doğrulaması başarıyla tamamlandı.
     return [PSCustomObject]@{ Enabled = $false; Host = ''; Port = 0; To = '' }
 }
 
+function Update-SkMailRecipients {
+    <#
+    .SYNOPSIS
+        Kayıtlı e-posta yapılandırmasına alıcı ekler veya çıkarır (mevcut SMTP/Graph gizli bilgilerini koruyarak).
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory = $true)][string]$RootDir,
+        [Parameter(Mandatory = $true)][ValidateSet('Add', 'Remove')][string]$Action,
+        [Parameter(Mandatory = $true)][string]$InputValue
+    )
+
+    $cfg = Get-SkSmtpConfig -RootDir $RootDir
+    if (-not (Test-SkMailConfigActive -Config $cfg)) {
+        Write-Host '  [UYARI] Kayıtlı aktif SMTP / Microsoft Graph ayarı bulunamadı. Önce [1] ile ekleyin.' -ForegroundColor Yellow
+        return $false
+    }
+
+    $curList = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($addr in @($cfg.To -split '[,;]+')) {
+        $t = $addr.Trim()
+        if ($t) { $curList.Add($t) }
+    }
+
+    if ($Action -eq 'Add') {
+        $added = New-Object 'System.Collections.Generic.List[string]'
+        $skipped = New-Object 'System.Collections.Generic.List[string]'
+        $invalid = New-Object 'System.Collections.Generic.List[string]'
+
+        foreach ($addr in @($InputValue -split '[,;]+')) {
+            $t = $addr.Trim()
+            if (-not $t) { continue }
+            if ($t -notmatch '^[^\s@]+@[^\s@]+\.[^\s@]+$') {
+                $invalid.Add($t)
+                continue
+            }
+            $exists = $false
+            foreach ($ex in $curList) {
+                if ($ex.Equals($t, [System.StringComparison]::OrdinalIgnoreCase)) { $exists = $true; break }
+            }
+            if ($exists) { $skipped.Add($t) }
+            else { $curList.Add($t); $added.Add($t) }
+        }
+
+        if ($invalid.Count -gt 0) {
+            Write-Host ("  [UYARI] Geçersiz e-posta adresi atlandı: {0}" -f ($invalid -join ', ')) -ForegroundColor Yellow
+        }
+        if ($skipped.Count -gt 0) {
+            Write-Host ("  [BİLGİ] Zaten listede mevcut: {0}" -f ($skipped -join ', ')) -ForegroundColor DarkGray
+        }
+        if ($added.Count -eq 0) {
+            Write-Host '  [BİLGİ] Yeni alıcı eklenmedi.' -ForegroundColor Yellow
+            return $false
+        }
+
+        $newTo = ($curList -join ',')
+        Save-SkSmtpConfig `
+            -RootDir $RootDir `
+            -Enabled $true `
+            -Provider $cfg.Provider `
+            -HostName $cfg.Host `
+            -Port $cfg.Port `
+            -UseSsl $cfg.UseSsl `
+            -Username $cfg.Username `
+            -SecurePassword $cfg.SecurePassword `
+            -From $cfg.From `
+            -To $newTo `
+            -GraphTenantId $cfg.GraphTenantId `
+            -GraphClientId $cfg.GraphClientId `
+            -GraphSecureSecret $cfg.GraphSecureSecret
+
+        Write-Host ("  [OK] Alıcı(lar) eklendi: {0}" -f ($added -join ', ')) -ForegroundColor Green
+        return $true
+    }
+    else {
+        $target = $InputValue.Trim()
+        if (-not $target) { return $false }
+
+        if ($curList.Count -le 1) {
+            Write-Host '  [UYARI] En az 1 alıcı kalmalıdır. E-postayı tamamen kapatmak için menüden [4] Kaldır seçeneğini kullanın.' -ForegroundColor Yellow
+            return $false
+        }
+
+        $removed = ''
+        $newList = New-Object 'System.Collections.Generic.List[string]'
+        $numIdx = 0
+        if ([int]::TryParse($target, [ref]$numIdx) -and $numIdx -ge 1 -and $numIdx -le $curList.Count) {
+            for ($i = 0; $i -lt $curList.Count; $i++) {
+                if (($i + 1) -eq $numIdx) { $removed = $curList[$i] }
+                else { $newList.Add($curList[$i]) }
+            }
+        }
+        else {
+            foreach ($ex in $curList) {
+                if ($ex.Equals($target, [System.StringComparison]::OrdinalIgnoreCase)) { $removed = $ex }
+                else { $newList.Add($ex) }
+            }
+        }
+
+        if (-not $removed) {
+            Write-Host ("  [UYARI] Belirtilen alıcı listede bulunamadı: {0}" -f $target) -ForegroundColor Yellow
+            return $false
+        }
+
+        $newTo = ($newList -join ',')
+        Save-SkSmtpConfig `
+            -RootDir $RootDir `
+            -Enabled $true `
+            -Provider $cfg.Provider `
+            -HostName $cfg.Host `
+            -Port $cfg.Port `
+            -UseSsl $cfg.UseSsl `
+            -Username $cfg.Username `
+            -SecurePassword $cfg.SecurePassword `
+            -From $cfg.From `
+            -To $newTo `
+            -GraphTenantId $cfg.GraphTenantId `
+            -GraphClientId $cfg.GraphClientId `
+            -GraphSecureSecret $cfg.GraphSecureSecret
+
+        Write-Host ("  [OK] Alıcı listeden çıkarıldı: {0}" -f $removed) -ForegroundColor Green
+        return $true
+    }
+}
+
+function Invoke-WindowsRecipientsMenu {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$RootDir)
+
+    $line = '=' * 72
+    while ($true) {
+        $cfg = Get-SkSmtpConfig -RootDir $RootDir
+        if (-not (Test-SkMailConfigActive -Config $cfg)) {
+            Write-Host ''
+            Write-Host '  [UYARI] Kayıtlı aktif SMTP / Microsoft Graph ayarı bulunamadı. Önce [1] ile ekleyin.' -ForegroundColor Yellow
+            return
+        }
+
+        $curList = @($cfg.To -split '[,;]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+        Write-Host ''
+        Write-Host $line -ForegroundColor Cyan
+        Write-Host '                    E-POSTA ALICI LİSTESİ YÖNETİMİ                      ' -ForegroundColor White
+        Write-Host $line -ForegroundColor Cyan
+        Write-Host ("  Kayıtlı Alıcılar ({0}):" -f $curList.Count) -ForegroundColor Gray
+        for ($i = 0; $i -lt $curList.Count; $i++) {
+            Write-Host ("    {0}. " -f ($i + 1)) -NoNewline -ForegroundColor Green
+            Write-Host $curList[$i] -ForegroundColor White
+        }
+        Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
+        Write-Host '  [1] Alıcı Ekle (tekli veya virgülle çoklu)' -ForegroundColor White
+        Write-Host '  [2] Alıcı Çıkar (numara veya e-posta adresiyle)' -ForegroundColor Yellow
+        Write-Host '  [0] E-Posta Menüsüne Dön' -ForegroundColor DarkGray
+        Write-Host ''
+
+        Write-Host '  Seçiminiz (0-2): ' -NoNewline -ForegroundColor Yellow
+        $rc = Read-Host
+        if ($null -eq $rc) { return }
+        switch ($rc.Trim()) {
+            '1' {
+                Write-Host '  Eklenecek e-posta adresi (çoklu için virgül, iptal için boş): ' -NoNewline -ForegroundColor Yellow
+                $inAdd = Read-Host
+                if ($inAdd -and $inAdd.Trim()) {
+                    $null = Update-SkMailRecipients -RootDir $RootDir -Action 'Add' -InputValue $inAdd
+                }
+            }
+            '2' {
+                Write-Host '  Çıkarılacak alıcı numarası veya e-posta adresi (iptal için boş): ' -NoNewline -ForegroundColor Yellow
+                $inRem = Read-Host
+                if ($inRem -and $inRem.Trim()) {
+                    $null = Update-SkMailRecipients -RootDir $RootDir -Action 'Remove' -InputValue $inRem
+                }
+            }
+            '0' { return }
+            default { Write-Host '  Lütfen 0, 1 veya 2 girin.' -ForegroundColor Red }
+        }
+    }
+}
+
 function Invoke-WindowsSmtpMenu {
     <#
     .SYNOPSIS
-        Ayrı SMTP yönetim alt menüsü (Ekle / Değiştir / Test Et / Kaldır).
+        Ayrı E-Posta (SMTP / Microsoft Graph) yönetim alt menüsü (Ekle / Değiştir / Alıcı Yönet / Test Et / Kaldır).
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$RootDir)
@@ -693,12 +885,13 @@ function Invoke-WindowsSmtpMenu {
         }
         Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
         Write-Host '  [1] E-Posta Ayarı Gir / Değiştir (SMTP veya Microsoft Graph)' -ForegroundColor White
-        Write-Host '  [2] Mevcut Ayarlarla Test E-Postası Gönder' -ForegroundColor Cyan
-        Write-Host '  [3] E-Posta Ayarlarını Kaldır / Devre Dışı Bırak' -ForegroundColor Yellow
+        Write-Host '  [2] Alıcı Ekle / Çıkar (Alıcı Listesini Yönet)' -ForegroundColor Green
+        Write-Host '  [3] Mevcut Ayarlarla Test E-Postası Gönder' -ForegroundColor Cyan
+        Write-Host '  [4] E-Posta Ayarlarını Kaldır / Devre Dışı Bırak' -ForegroundColor Yellow
         Write-Host '  [0] Zamanlanmış Görev Menüsüne Dön' -ForegroundColor DarkGray
         Write-Host ''
 
-        Write-Host '  Seçiminiz (0-3): ' -NoNewline -ForegroundColor Yellow
+        Write-Host '  Seçiminiz (0-4): ' -NoNewline -ForegroundColor Yellow
         $sc = Read-Host
         if ($null -eq $sc) { return }
         switch ($sc.Trim()) {
@@ -707,6 +900,9 @@ function Invoke-WindowsSmtpMenu {
                 $null = Invoke-SmtpSetupWizard -RootDir $RootDir -SkipInitialPrompt
             }
             '2' {
+                Invoke-WindowsRecipientsMenu -RootDir $RootDir
+            }
+            '3' {
                 Write-Host ''
                 if (-not (Test-SkMailConfigActive -Config $cfg)) {
                     Write-Host '  [UYARI] Kayıtlı aktif SMTP / Microsoft Graph ayarı bulunamadı. Önce [1] ile ekleyin.' -ForegroundColor Yellow
@@ -756,7 +952,7 @@ Durum      : Mevcut e-posta yapılandırması sorunsuz çalışıyor.
                     }
                 }
             }
-            '3' {
+            '4' {
                 Write-Host ''
                 Save-SkSmtpConfig -RootDir $RootDir -Enabled $false
                 Write-Host '  [OK] E-posta (SMTP / Graph) ayarları kaldırıldı. Düzenli görevler yalnızca .log dosyası yazacaktır.' -ForegroundColor Green
@@ -766,7 +962,7 @@ Durum      : Mevcut e-posta yapılandırması sorunsuz çalışıyor.
                 return
             }
             default {
-                Write-Host '  Lütfen 0 ile 3 arasında bir değer girin.' -ForegroundColor Red
+                Write-Host '  Lütfen 0 ile 4 arasında bir değer girin.' -ForegroundColor Red
             }
         }
     }
@@ -1186,7 +1382,7 @@ function Invoke-WindowsScheduleWizard {
             Write-Host ("  Sıklık / Saat   : {0} - {1}" -f $freqLabel, $timeFmt) -ForegroundColor White
         }
         Write-Host '  Otomatik Mod    : Tam Otomatik (Tarama + KB/Servis/Konteyner Güncelleme + Doğrulama + Yeniden Tarama)' -ForegroundColor Green
-        Write-Host ("  Log Klasörü     : {0}" -f $RootDir) -ForegroundColor Cyan
+        Write-Host ("  Log Klasörü     : {0}" -f (Join-Path -Path $RootDir -ChildPath 'logs')) -ForegroundColor Cyan
         if ($smtpRes.Enabled) {
             if ($smtpRes.Provider -eq 'graph') {
                 Write-Host ("  E-Posta (Graph) : Aktif -> {0} (Gönderici: {1})" -f $smtpRes.To, $smtpRes.From) -ForegroundColor Green
@@ -1214,7 +1410,7 @@ function Send-WindowsReportEmailIfEnabled {
         Doğrulanmış SMTP / Microsoft Graph yapılandırması varsa akıllı durum raporu gönderir:
         - Güncelleme yapılmadıysa: tarih/saat ile kısa "Sisteminiz güncel" bildirimi.
         - Güncelleme yapıldıysa: güncellenen KB/servis/konteyner detayları, neden güncellendiği (CVE)
-          ve restart gerekiyorsa MANUEL RESTART uyarısı + .log eki.
+          ve restart gerekiyorsa MANUEL RESTART uyarısı (ek dosya gönderilmez).
     #>
     [CmdletBinding()]
     param(
@@ -1292,6 +1488,7 @@ function Send-WindowsReportEmailIfEnabled {
         if ($totalFailed -eq 0 -and $remCves -eq 0 -and -not $anyReboot) {
             $subject = "[Sk-Checker Windows] $($env:COMPUTERNAME) - Sisteminiz Güncel ($tsNow)"
             [void]$sb.AppendLine('Sk-Checker (Windows) v1.2 - Zamanlanmış Kontrol Bilgilendirmesi')
+            [void]$sb.AppendLine('')
             [void]$sb.AppendLine('====================================================================')
             [void]$sb.AppendLine(("Ana Makine   : {0} (IP: {1} | {2})" -f $env:COMPUTERNAME, $hostIp, $osTxt))
             [void]$sb.AppendLine(("Tarih / Saat : {0}" -f $tsFull))
@@ -1303,6 +1500,7 @@ function Send-WindowsReportEmailIfEnabled {
             $rstPrefix = if ($anyReboot) { '[RESTART GEREKLİ] ' } else { '' }
             $subject = "[Sk-Checker Windows] $rstPrefix$($env:COMPUTERNAME) - Güncelleme Yapılmadı ($tsNow)"
             [void]$sb.AppendLine('Sk-Checker (Windows) v1.2 - Zamanlanmış Kontrol Bilgilendirmesi')
+            [void]$sb.AppendLine('')
             [void]$sb.AppendLine('====================================================================')
             [void]$sb.AppendLine(("Ana Makine   : {0} (IP: {1} | {2})" -f $env:COMPUTERNAME, $hostIp, $osTxt))
             [void]$sb.AppendLine(("Tarih / Saat : {0}" -f $tsFull))
@@ -1322,16 +1520,17 @@ function Send-WindowsReportEmailIfEnabled {
                 [void]$sb.AppendLine('Restart her koşulda manuel olarak yapılmalıdır.')
             }
             [void]$sb.AppendLine('====================================================================')
-            [void]$sb.AppendLine(("Ayrıntılı log dosyası ektedir ({0})." -f (Split-Path -Leaf $LogPath)))
-            $attachPath = $LogPath
+            [void]$sb.AppendLine(("Rapor Dosyası : {0}" -f $LogPath))
+            $attachPath = ''
         }
     }
     else {
         $rstPrefix = if ($anyReboot) { '[RESTART GEREKLİ] ' } else { '' }
         $subject = "[Sk-Checker Windows] $rstPrefix$($env:COMPUTERNAME) - Güncelleme Yapıldı ($uInst KB/Servis, $cOk Konteyner) | $tsNow"
-        $attachPath = $LogPath
+        $attachPath = ''
 
         [void]$sb.AppendLine('Sk-Checker (Windows) v1.2 - Otomatik Güncelleme Raporu')
+        [void]$sb.AppendLine('')
         [void]$sb.AppendLine('====================================================================')
         [void]$sb.AppendLine(("Ana Makine      : {0} (IP: {1})" -f $env:COMPUTERNAME, $hostIp))
         [void]$sb.AppendLine(("İşletim Sistemi : {0}" -f $osTxt))
@@ -1394,7 +1593,6 @@ function Send-WindowsReportEmailIfEnabled {
         [void]$sb.AppendLine('')
         [void]$sb.AppendLine('====================================================================')
         [void]$sb.AppendLine(("Rapor Dosyası : {0}" -f $LogPath))
-        [void]$sb.AppendLine(("Ayrıntılı işlem logu ektedir ({0})." -f (Split-Path -Leaf $LogPath)))
     }
 
     $body = $sb.ToString()
@@ -1446,4 +1644,4 @@ function Send-WindowsReportEmailIfEnabled {
     }
 }
 
-Export-ModuleMember -Function Get-SkSmtpConfig, Test-SkMailConfigActive, Save-SkSmtpConfig, Send-SkSmtpMail, Send-SkGraphMail, Invoke-SmtpSetupWizard, Invoke-WindowsSmtpMenu, Get-SkScheduledTaskStatus, Register-SkScheduledTask, Unregister-SkScheduledTask, Invoke-WindowsScheduleWizard, Send-WindowsReportEmailIfEnabled
+Export-ModuleMember -Function Get-SkSmtpConfig, Test-SkMailConfigActive, Save-SkSmtpConfig, Send-SkSmtpMail, Send-SkGraphMail, Update-SkMailRecipients, Invoke-SmtpSetupWizard, Invoke-WindowsSmtpMenu, Get-SkScheduledTaskStatus, Register-SkScheduledTask, Unregister-SkScheduledTask, Invoke-WindowsScheduleWizard, Send-WindowsReportEmailIfEnabled

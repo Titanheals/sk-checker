@@ -236,6 +236,7 @@ if ($ScheduledRun) {
 $isInteractiveOutput = (-not $Json) -and (-not $Raw) -and (-not $ScheduledRun)
 $isVerbose = $PSBoundParameters.ContainsKey('Verbose')
 $cacheDir = Join-Path -Path $rootDir -ChildPath 'cache'
+$logsDir = Join-Path -Path $rootDir -ChildPath 'logs'
 
 $runRemoteMode = [bool]($Remote -or ($Targets -and $Targets.Count -gt 0))
 
@@ -344,7 +345,7 @@ if ($runRemoteMode) {
 
     if ($Json) {
         $null = Write-SkCheckerLogReport `
-            -OutputDir $rootDir `
+            -OutputDir $logsDir `
             -Mode 'Remote' `
             -Version '1.2' `
             -RemoteBundle $remoteBundle `
@@ -359,7 +360,7 @@ if ($runRemoteMode) {
 
     if ($Raw) {
         $null = Write-SkCheckerLogReport `
-            -OutputDir $rootDir `
+            -OutputDir $logsDir `
             -Mode 'Remote' `
             -Version '1.2' `
             -RemoteBundle $remoteBundle `
@@ -379,7 +380,7 @@ if ($runRemoteMode) {
     }
 
     $null = Write-SkCheckerLogReport `
-        -OutputDir $rootDir `
+        -OutputDir $logsDir `
         -Mode 'Remote' `
         -Version '1.2' `
         -RemoteBundle $remoteBundle `
@@ -540,7 +541,7 @@ function Save-LocalExecutionLog {
     if ($script:localLogWritten) { return }
     $script:localLogWritten = $true
     $savedLogPath = Write-SkCheckerLogReport `
-        -OutputDir $rootDir `
+        -OutputDir $logsDir `
         -Mode 'Local' `
         -Version '1.2' `
         -VersionInfo $versionInfo `

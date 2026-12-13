@@ -758,6 +758,12 @@ function Write-SkCheckerLogReport {
     $fileName = "sk-checker-windows-$tsFile.log"
 
     $targetDir = $OutputDir
+    if (-not [string]::IsNullOrWhiteSpace($targetDir) -and -not (Test-Path -Path $targetDir -PathType Container)) {
+        try {
+            [void](New-Item -Path $targetDir -ItemType Directory -Force)
+        }
+        catch { }
+    }
     if ([string]::IsNullOrWhiteSpace($targetDir) -or -not (Test-Path -Path $targetDir -PathType Container)) {
         $targetDir = (Get-Location).Path
     }

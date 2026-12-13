@@ -136,7 +136,7 @@ send_graph_email() {
         SK_MAIL_BODY_FILE="$body_file" \
         SK_MAIL_ATTACH="$attach_file" \
         python3 - <<'PYEOF' 2>"$err_log"
-import base64, json, os, sys, urllib.error, urllib.parse, urllib.request
+import base64, html, json, os, sys, urllib.error, urllib.parse, urllib.request
 
 tenant = os.environ["SK_GRAPH_TENANT"].strip()
 client_id = os.environ["SK_GRAPH_CLIENT_ID"].strip()
@@ -183,10 +183,16 @@ if not access_token:
     sys.stderr.write("Microsoft Graph access_token alınamadı.\n")
     sys.exit(1)
 
-# 2. sendMail JSON gövdesini hazırla
+# 2. sendMail JSON gövdesini hazırla (HTML <pre> ile Outlook/OWA satır sonu korunur)
+html_body = (
+    '<!DOCTYPE html><html><body style="margin:0;padding:12px;">'
+    '<pre style="font-family:Consolas,\'Courier New\',monospace;font-size:13px;line-height:1.5;white-space:pre-wrap;margin:0;">'
+    + html.escape(body_text)
+    + '</pre></body></html>'
+)
 message = {
     "subject": subject,
-    "body": {"contentType": "Text", "content": body_text},
+    "body": {"contentType": "HTML", "content": html_body},
     "toRecipients": [{"emailAddress": {"address": r}} for r in mail_to_list],
 }
 
@@ -277,7 +283,10 @@ PYEOF
                 message: (
                     {
                         subject: $subj,
-                        body: { contentType: "Text", content: $body },
+                        body: {
+                            contentType: "HTML",
+                            content: ("<!DOCTYPE html><html><body style=\"margin:0;padding:12px;\"><pre style=\"font-family:Consolas,'Courier New',monospace;font-size:13px;line-height:1.5;white-space:pre-wrap;margin:0;\">" + ($body | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")) + "</pre></body></html>")
+                        },
                         toRecipients: ($to | gsub(";"; ",") | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | map({emailAddress: {address: .}}))
                     }
                     + (if ($att_name != "" and $att_b64 != "") then {
@@ -359,7 +368,7 @@ send_smtp_email() {
         SK_MAIL_BODY_FILE="$body_file" \
         SK_MAIL_ATTACH="$attach_file" \
         python3 - <<'PYEOF' 2>"$err_log"
-import os, smtplib, ssl
+import html, os, smtplib, ssl
 from email.message import EmailMessage
 
 host = os.environ["SK_SMTP_HOST"]
@@ -382,6 +391,13 @@ msg["Subject"] = subject
 msg["From"] = mail_from
 msg["To"] = ", ".join(mail_to_list)
 msg.set_content(body_text, charset="utf-8")
+html_body = (
+    '<!DOCTYPE html><html><body style="margin:0;padding:12px;">'
+    '<pre style="font-family:Consolas,\'Courier New\',monospace;font-size:13px;line-height:1.5;white-space:pre-wrap;margin:0;">'
+    + html.escape(body_text)
+    + '</pre></body></html>'
+)
+msg.add_alternative(html_body, subtype="html", charset="utf-8")
 
 if attach_path and os.path.isfile(attach_path):
     with open(attach_path, "rb") as af:
@@ -678,7 +694,176 @@ prompt_and_verify_smtp() {
     done
 }
 
-# Ayrı E-Posta (SMTP / Microsoft Graph) yönetim alt menüsü (Ekle / Değiştir / Test Et / Kaldır)
+# Alıcı listesine e-posta ekler veya çıkarır ($1=add|remove, $2=girdi)
+# Başarılıysa 0 ve SMTP_TO güncellenip kaydedilir; hata/uyarıda 1 döner
+linux_modify_mail_recipients() {
+    local action="$1"
+    local raw_input="$2"
+
+    load_smtp_config || return 1
+    is_mail_config_active || return 1
+
+    local cur_list=()
+    local item
+    local old_ifs="$IFS"
+    IFS=','
+    for item in ${SMTP_TO//;/,}; do
+        item="$(trim_str "$item")"
+        [[ -n "$item" ]] && cur_list+=( "$item" )
+    done
+    IFS="$old_ifs"
+
+    if [[ "$action" == "add" ]]; then
+        local added=() skipped=() invalid=()
+        IFS=','
+        for item in ${raw_input//;/,}; do
+            item="$(trim_str "$item")"
+            [[ -z "$item" ]] && continue
+            if [[ ! "$item" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]]; then
+                invalid+=( "$item" )
+                continue
+            fi
+            local exists=0 ex
+            for ex in "${cur_list[@]+"${cur_list[@]}"}"; do
+                if [[ "${ex,,}" == "${item,,}" ]]; then
+                    exists=1
+                    break
+                fi
+            done
+            if [[ "$exists" -eq 1 ]]; then
+                skipped+=( "$item" )
+            else
+                cur_list+=( "$item" )
+                added+=( "$item" )
+            fi
+        done
+        IFS="$old_ifs"
+
+        if (( ${#invalid[@]} > 0 )); then
+            printf '  %b[UYARI] Geçersiz e-posta adresi atlandı: %s%b\n' "$C_YELLOW" "${invalid[*]}" "$C_RESET"
+        fi
+        if (( ${#skipped[@]} > 0 )); then
+            printf '  %b[BİLGİ] Zaten listede mevcut: %s%b\n' "$C_DARKGRAY" "${skipped[*]}" "$C_RESET"
+        fi
+        if (( ${#added[@]} == 0 )); then
+            printf '  %b[BİLGİ] Yeni alıcı eklenmedi.%b\n' "$C_YELLOW" "$C_RESET"
+            return 1
+        fi
+
+        local IFS=','
+        SMTP_TO="${cur_list[*]}"
+        IFS="$old_ifs"
+        save_smtp_config || return 1
+        printf '  %b[OK] Alıcı(lar) eklendi: %s%b\n' "$C_GREEN" "${added[*]}" "$C_RESET"
+        return 0
+    elif [[ "$action" == "remove" ]]; then
+        local target
+        target="$(trim_str "$raw_input")"
+        [[ -z "$target" ]] && return 1
+
+        if (( ${#cur_list[@]} <= 1 )); then
+            printf '  %b[UYARI] En az 1 alıcı kalmalıdır. E-postayı tamamen kapatmak için menüden [4] Kaldır seçeneğini kullanın.%b\n' "$C_YELLOW" "$C_RESET"
+            return 1
+        fi
+
+        local new_list=() removed="" idx=0
+        if [[ "$target" =~ ^[0-9]+$ ]] && (( target >= 1 && target <= ${#cur_list[@]} )); then
+            local i
+            for (( i = 0; i < ${#cur_list[@]}; i++ )); do
+                if (( i + 1 == target )); then
+                    removed="${cur_list[$i]}"
+                else
+                    new_list+=( "${cur_list[$i]}" )
+                fi
+            done
+        else
+            local ex
+            for ex in "${cur_list[@]}"; do
+                if [[ "${ex,,}" == "${target,,}" ]]; then
+                    removed="$ex"
+                else
+                    new_list+=( "$ex" )
+                fi
+            done
+        fi
+
+        if [[ -z "$removed" ]]; then
+            printf '  %b[UYARI] Belirtilen alıcı listede bulunamadı: %s%b\n' "$C_YELLOW" "$target" "$C_RESET"
+            return 1
+        fi
+
+        local IFS=','
+        SMTP_TO="${new_list[*]}"
+        IFS="$old_ifs"
+        save_smtp_config || return 1
+        printf '  %b[OK] Alıcı listeden çıkarıldı: %s%b\n' "$C_GREEN" "$removed" "$C_RESET"
+        return 0
+    fi
+    return 1
+}
+
+# Alıcı ekleme / çıkarma alt menüsü
+run_linux_recipients_menu() {
+    local line="========================================================================"
+    while true; do
+        load_smtp_config || true
+        if ! is_mail_config_active; then
+            printf '\n  %b[UYARI] Kayıtlı aktif SMTP / Microsoft Graph ayarı bulunamadı. Önce [1] ile ekleyin.%b\n' "$C_YELLOW" "$C_RESET"
+            return 0
+        fi
+
+        local cur_list=() item
+        local old_ifs="$IFS"
+        IFS=','
+        for item in ${SMTP_TO//;/,}; do
+            item="$(trim_str "$item")"
+            [[ -n "$item" ]] && cur_list+=( "$item" )
+        done
+        IFS="$old_ifs"
+
+        printf '\n%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '%b                    E-POSTA ALICI LİSTESİ YÖNETİMİ                      %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '  %bKayıtlı Alıcılar (%d):%b\n' "$C_GRAY" "${#cur_list[@]}" "$C_RESET"
+        local i
+        for (( i = 0; i < ${#cur_list[@]}; i++ )); do
+            printf '    %b%d.%b %s\n' "$C_GREEN" "$(( i + 1 ))" "$C_RESET" "${cur_list[$i]}"
+        done
+        printf '%b%s%b\n' "$C_DARKGRAY" "  --------------------------------------------------------------------" "$C_RESET"
+        printf '  %b[1] Alıcı Ekle (tekli veya virgülle çoklu)%b\n' "$C_WHITE" "$C_RESET"
+        printf '  %b[2] Alıcı Çıkar (numara veya e-posta adresiyle)%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b[0] E-Posta Menüsüne Dön%b\n\n' "$C_DARKGRAY" "$C_RESET"
+
+        local rc_ch=""
+        printf '  %bSeçiminiz (0-2): %b' "$C_YELLOW" "$C_RESET"
+        IFS= read -r rc_ch || return 0
+        rc_ch="$(trim_str "$rc_ch")"
+        case "$rc_ch" in
+            1)
+                printf '  %bEklenecek e-posta adresi (çoklu için virgül, iptal için boş): %b' "$C_YELLOW" "$C_RESET"
+                local in_add=""
+                IFS= read -r in_add || return 0
+                in_add="$(trim_str "$in_add")"
+                [[ -n "$in_add" ]] && linux_modify_mail_recipients "add" "$in_add" || true
+                ;;
+            2)
+                printf '  %bÇıkarılacak alıcı numarası veya e-posta adresi (iptal için boş): %b' "$C_YELLOW" "$C_RESET"
+                local in_rem=""
+                IFS= read -r in_rem || return 0
+                in_rem="$(trim_str "$in_rem")"
+                [[ -n "$in_rem" ]] && linux_modify_mail_recipients "remove" "$in_rem" || true
+                ;;
+            0)
+                return 0
+                ;;
+            *)
+                printf '  %bLütfen 0, 1 veya 2 girin.%b\n' "$C_RED" "$C_RESET"
+                ;;
+        esac
+    done
+}
+
+# Ayrı E-Posta (SMTP / Microsoft Graph) yönetim alt menüsü (Ekle / Değiştir / Alıcı Yönet / Test Et / Kaldır)
 run_linux_smtp_menu() {
     local line="========================================================================"
     while true; do
@@ -701,12 +886,13 @@ run_linux_smtp_menu() {
         fi
         printf '%b%s%b\n' "$C_DARKGRAY" "  --------------------------------------------------------------------" "$C_RESET"
         printf '  %b[1] E-Posta Ayarı Gir / Değiştir (SMTP veya Microsoft Graph)%b\n' "$C_WHITE" "$C_RESET"
-        printf '  %b[2] Mevcut Ayarlarla Test E-Postası Gönder%b\n' "$C_CYAN" "$C_RESET"
-        printf '  %b[3] E-Posta Ayarlarını Kaldır / Devre Dışı Bırak%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b[2] Alıcı Ekle / Çıkar (Alıcı Listesini Yönet)%b\n' "$C_GREEN" "$C_RESET"
+        printf '  %b[3] Mevcut Ayarlarla Test E-Postası Gönder%b\n' "$C_CYAN" "$C_RESET"
+        printf '  %b[4] E-Posta Ayarlarını Kaldır / Devre Dışı Bırak%b\n' "$C_YELLOW" "$C_RESET"
         printf '  %b[0] Zamanlanmış Görev Menüsüne Dön%b\n\n' "$C_DARKGRAY" "$C_RESET"
 
         local sc=""
-        printf '  %bSeçiminiz (0-3): %b' "$C_YELLOW" "$C_RESET"
+        printf '  %bSeçiminiz (0-4): %b' "$C_YELLOW" "$C_RESET"
         IFS= read -r sc || return 0
         sc="$(trim_str "$sc")"
         case "$sc" in
@@ -715,6 +901,9 @@ run_linux_smtp_menu() {
                 prompt_and_verify_smtp 1 || true
                 ;;
             2)
+                run_linux_recipients_menu
+                ;;
+            3)
                 printf '\n'
                 if ! load_smtp_config || ! is_mail_config_active; then
                     printf '  %b[UYARI] Kayıtlı aktif SMTP / Microsoft Graph ayarı bulunamadı. Önce [1] ile ekleyin.%b\n' "$C_YELLOW" "$C_RESET"
@@ -741,7 +930,7 @@ run_linux_smtp_menu() {
                     fi
                 fi
                 ;;
-            3)
+            4)
                 printf '\n'
                 SMTP_ENABLED=0; MAIL_PROVIDER="smtp"; SMTP_HOST=""; SMTP_PORT="587"; SMTP_TLS=1; SMTP_USER=""; SMTP_PASS=""; SMTP_FROM=""; SMTP_TO=""
                 GRAPH_TENANT_ID=""; GRAPH_CLIENT_ID=""; GRAPH_CLIENT_SECRET=""
@@ -753,7 +942,7 @@ run_linux_smtp_menu() {
                 return 0
                 ;;
             *)
-                printf '  %bLütfen 0 ile 3 arasında bir değer girin.%b\n' "$C_RED" "$C_RESET"
+                printf '  %bLütfen 0 ile 4 arasında bir değer girin.%b\n' "$C_RED" "$C_RESET"
                 ;;
         esac
     done
@@ -1063,7 +1252,7 @@ run_linux_schedule_wizard() {
             printf '  %bSıklık / Saat   : %s - %s:%s (%s)%b\n' "$C_WHITE" "$freq_label" "$hh" "$mm" "$cron_expr" "$C_RESET"
         fi
         printf '  %bOtomatik Mod    : Tam Otomatik (Tarama + Paket/Konteyner Güncelleme + Servis Doğrulama + Yeniden Tarama)%b\n' "$C_GREEN" "$C_RESET"
-        printf '  %bLog Klasörü     : %s%b\n' "$C_CYAN" "$SK_ROOT_DIR" "$C_RESET"
+        printf '  %bLog Klasörü     : %s%b\n' "$C_CYAN" "${SK_LOG_DIR:-${SK_ROOT_DIR}/logs}" "$C_RESET"
         if is_mail_config_active; then
             if [[ "${MAIL_PROVIDER:-smtp}" == "graph" ]]; then
                 printf '  %bE-Posta (Graph) : Aktif -> %s (Gönderici: %s)%b\n' "$C_GREEN" "$SMTP_TO" "$SMTP_FROM" "$C_RESET"
@@ -1159,7 +1348,7 @@ send_linux_report_email_if_enabled() {
         if (( total_failed == 0 && rem_cves == 0 && needs_manual_restart == 0 )); then
             subject="[Sk-Checker Linux] ${host_name} - Sisteminiz Güncel (${ts_now})"
             {
-                printf 'Sk-Checker (Linux) v%s - Zamanlanmış Kontrol Bilgilendirmesi\n' "${SK_VERSION:-2.0}"
+                printf 'Sk-Checker (Linux) v%s - Zamanlanmış Kontrol Bilgilendirmesi\n\n' "${SK_VERSION:-2.0}"
                 printf '====================================================================\n'
                 printf 'Ana Makine   : %s (IP: %s | %s)\n' "$host_name" "$host_ip" "${SYS_OS_NAME:-Linux}"
                 printf 'Tarih / Saat : %s\n' "$ts_full"
@@ -1173,7 +1362,7 @@ send_linux_report_email_if_enabled() {
                 subject="[Sk-Checker Linux] [RESTART GEREKLİ] ${host_name} (${ts_now})"
             fi
             {
-                printf 'Sk-Checker (Linux) v%s - Zamanlanmış Kontrol Bilgilendirmesi\n' "${SK_VERSION:-2.0}"
+                printf 'Sk-Checker (Linux) v%s - Zamanlanmış Kontrol Bilgilendirmesi\n\n' "${SK_VERSION:-2.0}"
                 printf '====================================================================\n'
                 printf 'Ana Makine   : %s (IP: %s | %s)\n' "$host_name" "$host_ip" "${SYS_OS_NAME:-Linux}"
                 printf 'Tarih / Saat : %s\n' "$ts_full"
@@ -1190,19 +1379,19 @@ send_linux_report_email_if_enabled() {
                     printf 'Restart her koşulda manuel olarak yapılmalıdır.\n'
                 fi
                 printf '====================================================================\n'
-                printf 'Ayrıntılı log dosyası ektedir (%s).\n' "$(basename "$log_path")"
+                printf 'Rapor Dosyası : %s\n' "$log_path"
             } > "$body_file"
-            attach_to_send="$log_path"
+            attach_to_send=""
         fi
     else
         # Güncelleme yapıldı -> Güncellenen öğeler, neden güncellendiği (CVE) ve manuel restart bilgisi
         local rst_tag=""
         [[ "$needs_manual_restart" -eq 1 ]] && rst_tag="[RESTART GEREKLİ] "
         subject="[Sk-Checker Linux] ${rst_tag}${host_name} - Güncelleme Yapıldı (${pkg_ok} Paket, ${ctr_ok} Konteyner) | ${ts_now}"
-        attach_to_send="$log_path"
+        attach_to_send=""
 
         {
-            printf 'Sk-Checker (Linux) v%s - Otomatik Güncelleme Raporu\n' "${SK_VERSION:-2.0}"
+            printf 'Sk-Checker (Linux) v%s - Otomatik Güncelleme Raporu\n\n' "${SK_VERSION:-2.0}"
             printf '====================================================================\n'
             printf 'Ana Makine      : %s (IP: %s)\n' "$host_name" "$host_ip"
             printf 'İşletim Sistemi : %s (Kernel: %s)\n' "${SYS_OS_NAME:-Bilinmiyor}" "${SYS_KERNEL_VERSION:-Bilinmiyor}"
@@ -1310,7 +1499,6 @@ send_linux_report_email_if_enabled() {
 
             printf '\n====================================================================\n'
             printf 'Rapor Dosyası : %s\n' "$log_path"
-            printf 'Ayrıntılı işlem logu ektedir (%s).\n' "$(basename "$log_path")"
         } > "$body_file"
     fi
 

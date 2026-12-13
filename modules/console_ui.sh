@@ -569,9 +569,12 @@ write_linux_execution_log() {
     ts_human="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
     host_name="$(hostname 2>/dev/null || uname -n 2>/dev/null || echo 'unknown')"
 
-    log_dir="${SK_ROOT_DIR:-.}"
-    if [[ ! -w "$log_dir" ]]; then
-        if [[ -w "${PWD:-/tmp}" ]]; then
+    log_dir="${SK_LOG_DIR:-${SK_ROOT_DIR:-.}/logs}"
+    mkdir -p "$log_dir" 2>/dev/null || true
+    if [[ ! -d "$log_dir" || ! -w "$log_dir" ]]; then
+        if [[ -w "${SK_ROOT_DIR:-.}" ]]; then
+            log_dir="${SK_ROOT_DIR:-.}"
+        elif [[ -w "${PWD:-/tmp}" ]]; then
             log_dir="$PWD"
         else
             log_dir="/tmp"

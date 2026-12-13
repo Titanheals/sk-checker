@@ -14,13 +14,14 @@ Her iki işletim sistemi sürümü tek bir Git deposu altında yer alır ancak �
 
 - Linux ortamında yalnızca `modules/sk-checker.sh` ve `modules/*.sh` dosyaları kullanılır; PowerShell gerektirmez.
 - Windows ortamında yalnızca `modules/sk-checker.ps1` ve `modules/*.psm1` dosyaları kullanılır; Bash/WSL gerektirmez.
-- İki sürüm aynı dizinde çakışma olmadan birlikte barınır; çalışma zamanı önbellekleri (`cache/`), indirilen paketler (`downloads/`) ve her işlem sonunda betik dizinine tarih-saatli olarak kaydedilen rapor dosyaları (`sk-checker-linux-YYYY-MM-DD_HH-MM-SS.log` / `sk-checker-windows-YYYY-MM-DD_HH-MM-SS.log`) `.gitignore` ile Git takibi dışında tutulur.
+- İki sürüm aynı dizinde çakışma olmadan birlikte barınır; çalışma zamanı önbellekleri (`cache/`), indirilen paketler (`downloads/`) ve her işlem sonunda `logs/` klasörüne tarih-saatli olarak kaydedilen rapor dosyaları (`logs/sk-checker-linux-YYYY-MM-DD_HH-MM-SS.log` / `logs/sk-checker-windows-YYYY-MM-DD_HH-MM-SS.log`) `.gitignore` ile Git takibi dışında tutulur.
 
 ### Proje Dizin Yapısı
 
 ```text
 skchecker/
 ├── start.cmd                   # Çapraz platform otomatik başlatıcı (OS'u otomatik tespit eder)
+├── logs/                       # Tarih-saatli işlem raporları (.log)
 ├── modules/
 │   ├── sk-checker.sh           # Linux ana giriş betiği (Bash)
 │   ├── sk-checker.ps1          # Windows ana giriş betiği (PowerShell)

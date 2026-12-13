@@ -37,6 +37,7 @@ SK_MODULES_DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
 SK_ROOT_DIR="$(cd -P "${SK_MODULES_DIR}/.." >/dev/null 2>&1 && pwd)"
 SK_CACHE_DIR="${SK_ROOT_DIR}/cache"
 SK_DOWNLOAD_DIR="${SK_ROOT_DIR}/downloads"
+SK_LOG_DIR="${SK_ROOT_DIR}/logs"
 
 # Varsayılan seçenekler
 OPT_YES=0
