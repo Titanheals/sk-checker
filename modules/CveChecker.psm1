@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Get-DictValue {
@@ -881,28 +881,47 @@ function Show-WindowsCveReport {
     )
 
     process {
+        $isEn = ($env:SK_LANG -eq 'en')
         $line = '=' * 72
         Write-Host ''
         Write-Host $line -ForegroundColor Cyan
-        Write-Host '                 Sk Updater - CVE ve KB Güvenlik Raporu                 ' -ForegroundColor White
+        if ($isEn) {
+            Write-Host '                 Sk Checker - CVE & KB Security Report                  ' -ForegroundColor White
+        }
+        else {
+            Write-Host '                 Sk Checker - CVE ve KB Güvenlik Raporu                 ' -ForegroundColor White
+        }
         Write-Host $line -ForegroundColor Cyan
 
         $matchedText = if ($CveReport.MatchedProducts.Count -gt 0) {
             $CveReport.MatchedProducts -join ', '
         }
         else {
-            'Eşleşme bulunamadı'
+            if ($isEn) { 'No match found' } else { 'Eşleşme bulunamadı' }
         }
 
-        $summaryRows = @(
-            @{ Label = 'Taranan Bültenler'; Value = ($CveReport.ScannedReleases -join ', '); Color = 'White' }
-            @{ Label = 'Eşleşen MSRC Ürün'; Value = $matchedText; Color = if ($CveReport.MatchedProducts.Count -gt 0) { 'Green' } else { 'Yellow' } }
-            @{ Label = 'Mevcut Sürüm';      Value = "$($CveReport.OSName) $($CveReport.DisplayVersion) ($($CveReport.CurrentFullVersion))"; Color = 'White' }
-            @{ Label = 'Yüklü KB Sayısı';   Value = "$($CveReport.InstalledKbCount) adet tespit edildi"; Color = 'DarkGray' }
-            @{ Label = 'Toplam CVE';        Value = $CveReport.TotalCves; Color = 'White' }
-            @{ Label = 'Eksik (Savunmasız)';Value = "$($CveReport.MissingCveCount) (Critical: $($CveReport.CriticalMissingCount), Important: $($CveReport.ImportantMissingCount))"; Color = if ($CveReport.MissingCveCount -gt 0) { 'Red' } else { 'Green' } }
-            @{ Label = 'Yamalı (Güncel)';   Value = $CveReport.PatchedCveCount; Color = 'Green' }
-        )
+        if ($isEn) {
+            $summaryRows = @(
+                @{ Label = 'Scanned Bulletins'; Value = ($CveReport.ScannedReleases -join ', '); Color = 'White' }
+                @{ Label = 'Matched MSRC Prod'; Value = $matchedText; Color = if ($CveReport.MatchedProducts.Count -gt 0) { 'Green' } else { 'Yellow' } }
+                @{ Label = 'Current Version';   Value = "$($CveReport.OSName) $($CveReport.DisplayVersion) ($($CveReport.CurrentFullVersion))"; Color = 'White' }
+                @{ Label = 'Installed KBs';     Value = "$($CveReport.InstalledKbCount) detected"; Color = 'DarkGray' }
+                @{ Label = 'Total CVEs';        Value = $CveReport.TotalCves; Color = 'White' }
+                @{ Label = 'Missing (Vuln)';    Value = "$($CveReport.MissingCveCount) (Critical: $($CveReport.CriticalMissingCount), Important: $($CveReport.ImportantMissingCount))"; Color = if ($CveReport.MissingCveCount -gt 0) { 'Red' } else { 'Green' } }
+                @{ Label = 'Patched (Current)'; Value = $CveReport.PatchedCveCount; Color = 'Green' }
+            )
+        }
+        else {
+            $summaryRows = @(
+                @{ Label = 'Taranan Bültenler'; Value = ($CveReport.ScannedReleases -join ', '); Color = 'White' }
+                @{ Label = 'Eşleşen MSRC Ürün'; Value = $matchedText; Color = if ($CveReport.MatchedProducts.Count -gt 0) { 'Green' } else { 'Yellow' } }
+                @{ Label = 'Mevcut Sürüm';      Value = "$($CveReport.OSName) $($CveReport.DisplayVersion) ($($CveReport.CurrentFullVersion))"; Color = 'White' }
+                @{ Label = 'Yüklü KB Sayısı';   Value = "$($CveReport.InstalledKbCount) adet tespit edildi"; Color = 'DarkGray' }
+                @{ Label = 'Toplam CVE';        Value = $CveReport.TotalCves; Color = 'White' }
+                @{ Label = 'Eksik (Savunmasız)';Value = "$($CveReport.MissingCveCount) (Critical: $($CveReport.CriticalMissingCount), Important: $($CveReport.ImportantMissingCount))"; Color = if ($CveReport.MissingCveCount -gt 0) { 'Red' } else { 'Green' } }
+                @{ Label = 'Yamalı (Güncel)';   Value = $CveReport.PatchedCveCount; Color = 'Green' }
+            )
+        }
 
         foreach ($row in $summaryRows) {
             Write-Host ("  {0,-20}: " -f $row.Label) -NoNewline -ForegroundColor Gray
@@ -911,14 +930,27 @@ function Show-WindowsCveReport {
 
         if ($CveReport.MatchedProducts.Count -eq 0) {
             Write-Host ''
-            Write-Host "  [BİLGİ] Mevcut sürüm ($($CveReport.OSName) $($CveReport.DisplayVersion)) için taranan MSRC bülteninde birebir ürün eşleşmesi bulunamadı." -ForegroundColor Yellow
-            Write-Host '          Örn. Insider Preview veya yeni çıkan sürümler MSRC ürün ağacında henüz yer almayabilir.' -ForegroundColor DarkGray
-            if ($CveReport.AvailableWindowsSample.Count -gt 0) {
-                Write-Host '          Bu bültendeki benzer Windows ürünleri:' -ForegroundColor Gray
-                foreach ($sample in ($CveReport.AvailableWindowsSample | Select-Object -First 8)) {
-                    Write-Host "            - $sample" -ForegroundColor DarkGray
+            if ($isEn) {
+                Write-Host "  [INFO] No exact MSRC product match found for current version ($($CveReport.OSName) $($CveReport.DisplayVersion))." -ForegroundColor Yellow
+                Write-Host '         e.g. Insider Preview or newly released builds may not yet appear in the MSRC product tree.' -ForegroundColor DarkGray
+                if ($CveReport.AvailableWindowsSample.Count -gt 0) {
+                    Write-Host '         Similar Windows products in this bulletin:' -ForegroundColor Gray
+                    foreach ($sample in ($CveReport.AvailableWindowsSample | Select-Object -First 8)) {
+                        Write-Host "            - $sample" -ForegroundColor DarkGray
+                    }
+                    Write-Host '         Tip: Use -ProductFilter "Windows 11 Version 24H2 for x64" to query a specific product.' -ForegroundColor Cyan
                 }
-                Write-Host '          İpucu: -ProductFilter "Windows 11 Version 24H2 for x64" parametresi ile belirli bir ürünü sorgulayabilirsiniz.' -ForegroundColor Cyan
+            }
+            else {
+                Write-Host "  [BİLGİ] Mevcut sürüm ($($CveReport.OSName) $($CveReport.DisplayVersion)) için taranan MSRC bülteninde birebir ürün eşleşmesi bulunamadı." -ForegroundColor Yellow
+                Write-Host '          Örn. Insider Preview veya yeni çıkan sürümler MSRC ürün ağacında henüz yer almayabilir.' -ForegroundColor DarkGray
+                if ($CveReport.AvailableWindowsSample.Count -gt 0) {
+                    Write-Host '          Bu bültendeki benzer Windows ürünleri:' -ForegroundColor Gray
+                    foreach ($sample in ($CveReport.AvailableWindowsSample | Select-Object -First 8)) {
+                        Write-Host "            - $sample" -ForegroundColor DarkGray
+                    }
+                    Write-Host '          İpucu: -ProductFilter "Windows 11 Version 24H2 for x64" parametresi ile belirli bir ürünü sorgulayabilirsiniz.' -ForegroundColor Cyan
+                }
             }
             Write-Host $line -ForegroundColor Cyan
             Write-Host ''
@@ -928,21 +960,36 @@ function Show-WindowsCveReport {
         # Gerekli (Eksik) KB listesi
         if (@($CveReport.RequiredKbs).Count -gt 0) {
             Write-Host ''
-            Write-Host '  [!] YÜKLENMESİ GEREKEN KB GÜNCELLEMELERİ:' -ForegroundColor Red
+            if ($isEn) { Write-Host '  [!] REQUIRED KB UPDATES TO INSTALL:' -ForegroundColor Red }
+            else { Write-Host '  [!] YÜKLENMESİ GEREKEN KB GÜNCELLEMELERİ:' -ForegroundColor Red }
             Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
             foreach ($kb in @($CveReport.RequiredKbs)) {
-                $cvssText = if ($null -ne $kb.MaxCvss) { "Maks. CVSS: $($kb.MaxCvss)" } else { 'CVSS: -' }
-                $restartText = if ($kb.PSObject.Properties['RestartRequired'] -and $kb.RestartRequired) { $kb.RestartRequired } else { 'Bilinmiyor' }
+                $cvssText = if ($null -ne $kb.MaxCvss) { if ($isEn) { "Max CVSS: $($kb.MaxCvss)" } else { "Maks. CVSS: $($kb.MaxCvss)" } } else { 'CVSS: -' }
+                $rstRaw = if ($kb.PSObject.Properties['RestartRequired'] -and $kb.RestartRequired) { $kb.RestartRequired } else { 'Bilinmiyor' }
+                $restartText = if ($isEn) {
+                    switch ($rstRaw) { 'Evet' { 'Yes' } 'Muhtemel' { 'Likely' } 'Hayır' { 'No' } default { 'Unknown' } }
+                }
+                else { $rstRaw }
                 Write-Host ("  * {0,-11} | FixedBuild: {1,-16} | {2} CVE (Crit:{3}, Imp:{4}) | {5} | Restart: {6}" -f $kb.KB, $kb.FixedBuild, $kb.CveCount, $kb.CriticalCount, $kb.ImportantCount, $cvssText, $restartText) -ForegroundColor Yellow
-                Write-Host "    İndirme    : $($kb.DownloadUrl)" -ForegroundColor Cyan
+                if ($isEn) { Write-Host "    Download   : $($kb.DownloadUrl)" -ForegroundColor Cyan }
+                else { Write-Host "    İndirme    : $($kb.DownloadUrl)" -ForegroundColor Cyan }
             }
         }
         elseif ($CveReport.AllRelatedKbs.Count -gt 0) {
             Write-Host ''
-            Write-Host '  [OK] Taranan bültenlerde eksik güvenlik KB güncellemesi tespit edilmedi.' -ForegroundColor Green
-            Write-Host '       İlişkili (kapsanmış/yamalı) KB kayıtları:' -ForegroundColor Gray
-            foreach ($kb in $CveReport.AllRelatedKbs) {
-                Write-Host ("       - {0,-11} | FixedBuild: {1,-16} | {2} CVE | Durum: {3}" -f $kb.KB, $kb.FixedBuild, $kb.CveCount, $kb.Status) -ForegroundColor DarkGray
+            if ($isEn) {
+                Write-Host '  [OK] No missing security KB updates detected in scanned bulletins.' -ForegroundColor Green
+                Write-Host '       Related (covered/patched) KB entries:' -ForegroundColor Gray
+                foreach ($kb in $CveReport.AllRelatedKbs) {
+                    Write-Host ("       - {0,-11} | FixedBuild: {1,-16} | {2} CVE | Status: {3}" -f $kb.KB, $kb.FixedBuild, $kb.CveCount, $kb.Status) -ForegroundColor DarkGray
+                }
+            }
+            else {
+                Write-Host '  [OK] Taranan bültenlerde eksik güvenlik KB güncellemesi tespit edilmedi.' -ForegroundColor Green
+                Write-Host '       İlişkili (kapsanmış/yamalı) KB kayıtları:' -ForegroundColor Gray
+                foreach ($kb in $CveReport.AllRelatedKbs) {
+                    Write-Host ("       - {0,-11} | FixedBuild: {1,-16} | {2} CVE | Durum: {3}" -f $kb.KB, $kb.FixedBuild, $kb.CveCount, $kb.Status) -ForegroundColor DarkGray
+                }
             }
         }
 
@@ -951,40 +998,47 @@ function Show-WindowsCveReport {
         $missingCveRows = @($allCves | Where-Object { $_.Status -eq 'Eksik' })
 
         Write-Host ''
-        Write-Host '  CVE DETAYLARI (YALNIZCA EKSİK AÇIKLAR):' -ForegroundColor White
+        if ($isEn) { Write-Host '  CVE DETAILS (MISSING VULNERABILITIES ONLY):' -ForegroundColor White }
+        else { Write-Host '  CVE DETAYLARI (YALNIZCA EKSİK AÇIKLAR):' -ForegroundColor White }
         Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
 
         if ($missingCveRows.Count -gt 0) {
-            Write-Host ("  {0,-16} {1,-8} {2,-10} {3,-5} {4,-11} {5}" -f 'CVE', 'DURUM', 'ÖNEM', 'CVSS', 'KB', 'BAŞLIK') -ForegroundColor Gray
+            if ($isEn) { Write-Host ("  {0,-16} {1,-8} {2,-10} {3,-5} {4,-11} {5}" -f 'CVE', 'STATUS', 'SEVERITY', 'CVSS', 'KB', 'TITLE') -ForegroundColor Gray }
+            else { Write-Host ("  {0,-16} {1,-8} {2,-10} {3,-5} {4,-11} {5}" -f 'CVE', 'DURUM', 'ÖNEM', 'CVSS', 'KB', 'BAŞLIK') -ForegroundColor Gray }
             Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
 
             $shown = 0
             foreach ($cve in $missingCveRows) {
                 if ($MaxCveRows -gt 0 -and $shown -ge $MaxCveRows) {
                     $remaining = $missingCveRows.Count - $shown
-                    Write-Host "  ... ve $remaining eksik CVE daha. Tümünü görmek için -MaxCveRows 0 veya -Json kullanın." -ForegroundColor DarkGray
+                    if ($isEn) { Write-Host "  ... and $remaining more missing CVE(s). Use -MaxCveRows 0 or -Json to view all." -ForegroundColor DarkGray }
+                    else { Write-Host "  ... ve $remaining eksik CVE daha. Tümünü görmek için -MaxCveRows 0 veya -Json kullanın." -ForegroundColor DarkGray }
                     break
                 }
 
                 $cvssStr = if ($null -ne $cve.CvssBaseScore) { '{0:N1}' -f $cve.CvssBaseScore } else { '-' }
                 $shortTitle = if ($cve.Title.Length -gt 38) { $cve.Title.Substring(0, 35) + '...' } else { $cve.Title }
+                $stDisp = if ($isEn -and $cve.Status -eq 'Eksik') { 'Missing' } else { $cve.Status }
 
                 Write-Host ("  {0,-16} " -f $cve.CVE) -NoNewline -ForegroundColor White
-                Write-Host ("{0,-8} " -f $cve.Status) -NoNewline -ForegroundColor Red
+                Write-Host ("{0,-8} " -f $stDisp) -NoNewline -ForegroundColor Red
                 Write-Host ("{0,-10} {1,-5} {2,-11} {3}" -f $cve.Severity, $cvssStr, $cve.KB, $shortTitle) -ForegroundColor Gray
                 $shown++
             }
         }
         else {
-            Write-Host '  [OK] Eksik (yamalanmamış) Windows CVE bulunmadı.' -ForegroundColor Green
+            if ($isEn) { Write-Host '  [OK] No missing (unpatched) Windows CVEs found.' -ForegroundColor Green }
+            else { Write-Host '  [OK] Eksik (yamalanmamış) Windows CVE bulunmadı.' -ForegroundColor Green }
         }
 
         if ($CveReport.PatchedCveCount -gt 0) {
             Write-Host ''
-            Write-Host ("  [OK] Toplam {0} adet güvenlik açığı yamalanmış durumdadır." -f $CveReport.PatchedCveCount) -ForegroundColor Green
+            if ($isEn) { Write-Host ("  [OK] Total {0} vulnerability/vulnerabilities are patched." -f $CveReport.PatchedCveCount) -ForegroundColor Green }
+            else { Write-Host ("  [OK] Toplam {0} adet güvenlik açığı yamalanmış durumdadır." -f $CveReport.PatchedCveCount) -ForegroundColor Green }
         }
         if ($CveReport.UnknownCveCount -gt 0) {
-            Write-Host ("  [i]  Durumu belirlenemeyen {0} adet kayıt mevcuttur." -f $CveReport.UnknownCveCount) -ForegroundColor DarkGray
+            if ($isEn) { Write-Host ("  [i]  {0} entry/entries have undetermined status." -f $CveReport.UnknownCveCount) -ForegroundColor DarkGray }
+            else { Write-Host ("  [i]  Durumu belirlenemeyen {0} adet kayıt mevcuttur." -f $CveReport.UnknownCveCount) -ForegroundColor DarkGray }
         }
 
         Write-Host $line -ForegroundColor Cyan
@@ -1006,29 +1060,40 @@ function Show-PatchedWindowsCves {
         [int]$MaxRows = 0
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $patchedRows = @($CveReport.Cves | Where-Object { $_.Status -eq 'Yamalı' })
     $line = '=' * 72
     Write-Host ''
     Write-Host $line -ForegroundColor Green
-    Write-Host '            Sk Updater - Yamalanmış (Güncel) Windows CVE Listesi        ' -ForegroundColor White
-    Write-Host $line -ForegroundColor Green
-    Write-Host ("  Toplam Yamalı CVE: {0}" -f $patchedRows.Count) -ForegroundColor Green
+    if ($isEn) {
+        Write-Host '            Sk Checker - Patched (Up-to-Date) Windows CVE List          ' -ForegroundColor White
+        Write-Host $line -ForegroundColor Green
+        Write-Host ("  Total Patched CVEs: {0}" -f $patchedRows.Count) -ForegroundColor Green
+    }
+    else {
+        Write-Host '            Sk Checker - Yamalanmış (Güncel) Windows CVE Listesi        ' -ForegroundColor White
+        Write-Host $line -ForegroundColor Green
+        Write-Host ("  Toplam Yamalı CVE: {0}" -f $patchedRows.Count) -ForegroundColor Green
+    }
 
     if ($patchedRows.Count -eq 0) {
-        Write-Host '  Listelenecek yamalı CVE kaydı yok.' -ForegroundColor Gray
+        if ($isEn) { Write-Host '  No patched CVE entries to display.' -ForegroundColor Gray }
+        else { Write-Host '  Listelenecek yamalı CVE kaydı yok.' -ForegroundColor Gray }
         Write-Host $line -ForegroundColor Green
         Write-Host ''
         return
     }
 
     Write-Host ''
-    Write-Host ("  {0,-16} {1,-10} {2,-5} {3,-11} {4}" -f 'CVE', 'ÖNEM', 'CVSS', 'KB', 'BAŞLIK') -ForegroundColor Gray
+    if ($isEn) { Write-Host ("  {0,-16} {1,-10} {2,-5} {3,-11} {4}" -f 'CVE', 'SEVERITY', 'CVSS', 'KB', 'TITLE') -ForegroundColor Gray }
+    else { Write-Host ("  {0,-16} {1,-10} {2,-5} {3,-11} {4}" -f 'CVE', 'ÖNEM', 'CVSS', 'KB', 'BAŞLIK') -ForegroundColor Gray }
     Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
 
     $shown = 0
     foreach ($cve in $patchedRows) {
         if ($MaxRows -gt 0 -and $shown -ge $MaxRows) {
-            Write-Host ("  ... ve {0} yamalı CVE daha. Tümünü görmek için -MaxCveRows 0 kullanın." -f ($patchedRows.Count - $shown)) -ForegroundColor DarkGray
+            if ($isEn) { Write-Host ("  ... and {0} more patched CVE(s). Use -MaxCveRows 0 to view all." -f ($patchedRows.Count - $shown)) -ForegroundColor DarkGray }
+            else { Write-Host ("  ... ve {0} yamalı CVE daha. Tümünü görmek için -MaxCveRows 0 kullanın." -f ($patchedRows.Count - $shown)) -ForegroundColor DarkGray }
             break
         }
         $cvssStr = if ($null -ne $cve.CvssBaseScore) { '{0:N1}' -f $cve.CvssBaseScore } else { '-' }

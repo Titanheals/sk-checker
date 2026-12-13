@@ -679,7 +679,11 @@ run_service_cve_scan() {
     # 3. NVD API v2.0 Sorgusu (Öncelik: Repo dışı bilinen CPE > Aktif > Sürümü belli)
     if [[ "${OPT_SKIP_NVD:-0}" -eq 0 ]] && (( OPT_MAX_NVD_SERVICES > 0 || ${#OPT_OFFLINE_NVD} > 0 )) && [[ -s "$tp_prods" ]]; then
         if ! has_cmd jq && ! has_cmd python3; then
-            printf 'jq veya python3 kurulu olmadığı için NVD API v2.0 JSON ayrıştırması atlandı.\n' >> "${SK_WORKDIR}/nvd_errors.txt"
+            if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                printf 'Skipped NVD API v2.0 JSON parsing because neither jq nor python3 is installed.\n' >> "${SK_WORKDIR}/nvd_errors.txt"
+            else
+                printf 'jq veya python3 kurulu olmadığı için NVD API v2.0 JSON ayrıştırması atlandı.\n' >> "${SK_WORKDIR}/nvd_errors.txt"
+            fi
         else
             local prioritized="${SK_WORKDIR}/tp_prioritized.tsv"
             # Yalnızca repo dışı (is_repo_managed == 0) bilinen CPE servisleri NVD ile sorgulanır.
@@ -838,44 +842,77 @@ show_service_cve_report() {
     exp_cnt="$(count_lines "$exp_file")"
     tp_miss_cnt="$(awk -F'\t' '$8 == "Eksik" { c++ } END { print c+0 }' "$tp_finds")"
 
+    local is_en_s=0
+    [[ "${SK_LANG:-tr}" == "en" ]] && is_en_s=1
     local miss_c="$C_GREEN"; (( tp_miss_cnt > 0 || exp_cnt > 0 )) && miss_c="$C_RED"
 
     printf '\n%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-    printf '%b            Sk Checker - Eksik Servis CVE ve Maruziyet Raporu           %b\n' "$C_WHITE" "$C_RESET"
-    printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-    printf '  %b%-21s%b: %b%s%b\n' "$C_GRAY" "Keşif Kaynağı" "$C_RESET" "$C_DARKGRAY" "$SVC_DISCOVERY_SOURCE" "$C_RESET"
-    printf '  %b%-21s%b: %b%d servis (Aktif: %d, Repo: %d, Repo Dışı: %d, NVD: %d)%b\n' \
-        "$C_GRAY" "İncelenen Servisler" "$C_RESET" "$C_WHITE" \
-        "$SVC_TOTAL_COUNT" "$SVC_ACTIVE_COUNT" "$SVC_REPO_MANAGED_COUNT" "$SVC_NON_REPO_COUNT" "$nvd_chk_cnt" "$C_RESET"
-    printf '  %b%-21s%b: %b%d (Maruziyet: %d, NVD Eksik: %d)%b\n' \
-        "$C_GRAY" "Servis Güvenlik Riski" "$C_RESET" "$miss_c" $(( exp_cnt + tp_miss_cnt )) "$exp_cnt" "$tp_miss_cnt" "$C_RESET"
+    if (( is_en_s == 1 )); then
+        printf '%b            Sk Checker - Service CVE & Exposure Report                  %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '  %b%-21s%b: %b%s%b\n' "$C_GRAY" "Discovery Source" "$C_RESET" "$C_DARKGRAY" "$SVC_DISCOVERY_SOURCE" "$C_RESET"
+        printf '  %b%-21s%b: %b%d services (Active: %d, Repo: %d, Non-Repo: %d, NVD: %d)%b\n' \
+            "$C_GRAY" "Scanned Services" "$C_RESET" "$C_WHITE" \
+            "$SVC_TOTAL_COUNT" "$SVC_ACTIVE_COUNT" "$SVC_REPO_MANAGED_COUNT" "$SVC_NON_REPO_COUNT" "$nvd_chk_cnt" "$C_RESET"
+        printf '  %b%-21s%b: %b%d (Exposure: %d, NVD Missing: %d)%b\n' \
+            "$C_GRAY" "Service Security Risk" "$C_RESET" "$miss_c" $(( exp_cnt + tp_miss_cnt )) "$exp_cnt" "$tp_miss_cnt" "$C_RESET"
+    else
+        printf '%b            Sk Checker - Eksik Servis CVE ve Maruziyet Raporu           %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '  %b%-21s%b: %b%s%b\n' "$C_GRAY" "Keşif Kaynağı" "$C_RESET" "$C_DARKGRAY" "$SVC_DISCOVERY_SOURCE" "$C_RESET"
+        printf '  %b%-21s%b: %b%d servis (Aktif: %d, Repo: %d, Repo Dışı: %d, NVD: %d)%b\n' \
+            "$C_GRAY" "İncelenen Servisler" "$C_RESET" "$C_WHITE" \
+            "$SVC_TOTAL_COUNT" "$SVC_ACTIVE_COUNT" "$SVC_REPO_MANAGED_COUNT" "$SVC_NON_REPO_COUNT" "$nvd_chk_cnt" "$C_RESET"
+        printf '  %b%-21s%b: %b%d (Maruziyet: %d, NVD Eksik: %d)%b\n' \
+            "$C_GRAY" "Servis Güvenlik Riski" "$C_RESET" "$miss_c" $(( exp_cnt + tp_miss_cnt )) "$exp_cnt" "$tp_miss_cnt" "$C_RESET"
+    fi
 
     # 1. Distro Repo CVE -> Servis Maruziyet Analizi
     if (( exp_cnt > 0 )); then
-        printf '\n  %b[i] EKSİK DİSTRO CVE SERVİS MARUZİYET ANALİZİ:%b\n' "$C_YELLOW" "$C_RESET"
+        if (( is_en_s == 1 )); then
+            printf '\n  %b[i] MISSING DISTRO CVE SERVICE EXPOSURE ANALYSIS:%b\n' "$C_YELLOW" "$C_RESET"
+        else
+            printf '\n  %b[i] EKSİK DİSTRO CVE SERVİS MARUZİYET ANALİZİ:%b\n' "$C_YELLOW" "$C_RESET"
+        fi
         printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
         local e_cve e_pkg e_svcs e_lvl e_sev e_fix
         while IFS=$'\t' read -r e_cve e_pkg e_svcs e_lvl e_sev e_fix; do
             local lc="$C_GREEN"
             [[ "$e_lvl" == Yüksek* ]] && lc="$C_RED"
             [[ "$e_lvl" == Orta* ]] && lc="$C_YELLOW"
-            printf '  %b* %-18s | Paket: %s (%s)%b\n' "$C_WHITE" "$e_cve" "$e_pkg" "$e_sev" "$C_RESET"
-            printf '    %bServis Durumu   : %s -> %b%s%b\n' "$C_GRAY" "$e_svcs" "$lc" "$e_lvl" "$C_RESET"
-            printf '    %bHedef Repo Sürüm: %s%b\n' "$C_CYAN" "$e_fix" "$C_RESET"
+            if (( is_en_s == 1 )); then
+                printf '  %b* %-18s | Package: %s (%s)%b\n' "$C_WHITE" "$e_cve" "$e_pkg" "$e_sev" "$C_RESET"
+                printf '    %bService Status  : %s -> %b%s%b\n' "$C_GRAY" "$e_svcs" "$lc" "$e_lvl" "$C_RESET"
+                printf '    %bTarget Repo Ver : %s%b\n' "$C_CYAN" "$e_fix" "$C_RESET"
+            else
+                printf '  %b* %-18s | Paket: %s (%s)%b\n' "$C_WHITE" "$e_cve" "$e_pkg" "$e_sev" "$C_RESET"
+                printf '    %bServis Durumu   : %s -> %b%s%b\n' "$C_GRAY" "$e_svcs" "$lc" "$e_lvl" "$C_RESET"
+                printf '    %bHedef Repo Sürüm: %s%b\n' "$C_CYAN" "$e_fix" "$C_RESET"
+            fi
         done < "$exp_file"
     fi
 
     # 2. 3. Parti / NVD Servis Bulguları
     if (( tp_miss_cnt > 0 )); then
-        printf '\n  %b[!] EKSİK 3. PARTİ / DAEMON SERVİS CVE BULGULARI (NVD API v2.0):%b\n' "$C_RED" "$C_RESET"
-        printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
-        printf '  %b%-16s %-10s %-5s %-18s %s%b\n' "$C_GRAY" "CVE" "ÖNEM" "CVSS" "ÜRÜN / SÜRÜM" "ÇÖZÜM" "$C_RESET"
+        if (( is_en_s == 1 )); then
+            printf '\n  %b[!] MISSING 3RD-PARTY / DAEMON SERVICE CVE FINDINGS (NVD API v2.0):%b\n' "$C_RED" "$C_RESET"
+            printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
+            printf '  %b%-16s %-10s %-5s %-18s %s%b\n' "$C_GRAY" "CVE" "SEVERITY" "CVSS" "PRODUCT / VER" "REMEDIATION" "$C_RESET"
+        else
+            printf '\n  %b[!] EKSİK 3. PARTİ / DAEMON SERVİS CVE BULGULARI (NVD API v2.0):%b\n' "$C_RED" "$C_RESET"
+            printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
+            printf '  %b%-16s %-10s %-5s %-18s %s%b\n' "$C_GRAY" "CVE" "ÖNEM" "CVSS" "ÜRÜN / SÜRÜM" "ÇÖZÜM" "$C_RESET"
+        fi
         local shown=0
         local f_cve f_sev f_cvss f_comp f_unit f_st f_ver f_stat f_rem f_rsn f_url f_up f_pkg f_rst f_title
         while IFS=$'\t' read -r f_cve f_sev f_cvss f_comp f_unit f_st f_ver f_stat f_rem f_rsn f_url f_up f_pkg f_rst f_title; do
             [[ "$f_stat" != "Eksik" ]] && continue
             if (( max_rows > 0 && shown >= max_rows )); then
-                printf '  %b... ve %d eksik bulgu daha.%b\n' "$C_DARKGRAY" $(( tp_miss_cnt - shown )) "$C_RESET"
+                if (( is_en_s == 1 )); then
+                    printf '  %b... and %d more missing finding(s).%b\n' "$C_DARKGRAY" $(( tp_miss_cnt - shown )) "$C_RESET"
+                else
+                    printf '  %b... ve %d eksik bulgu daha.%b\n' "$C_DARKGRAY" $(( tp_miss_cnt - shown )) "$C_RESET"
+                fi
                 break
             fi
             local sc="$C_GRAY"
@@ -889,11 +926,19 @@ show_service_cve_report() {
             shown=$(( shown + 1 ))
         done < "$tp_finds"
     elif (( nvd_chk_cnt > 0 && nvd_err_cnt == 0 )); then
-        printf '\n  %b[OK] NVD üzerinden taranan %d adet serviste eksik CVE bulunmadı.%b\n' "$C_GREEN" "$nvd_chk_cnt" "$C_RESET"
+        if (( is_en_s == 1 )); then
+            printf '\n  %b[OK] No missing CVEs found across %d service(s) checked via NVD.%b\n' "$C_GREEN" "$nvd_chk_cnt" "$C_RESET"
+        else
+            printf '\n  %b[OK] NVD üzerinden taranan %d adet serviste eksik CVE bulunmadı.%b\n' "$C_GREEN" "$nvd_chk_cnt" "$C_RESET"
+        fi
     fi
 
     if (( nvd_err_cnt > 0 )); then
-        printf '\n  %b[UYARI] NVD sorgusu notları (%d adet):%b\n' "$C_YELLOW" "$nvd_err_cnt" "$C_RESET"
+        if (( is_en_s == 1 )); then
+            printf '\n  %b[WARN] NVD query notes (%d):%b\n' "$C_YELLOW" "$nvd_err_cnt" "$C_RESET"
+        else
+            printf '\n  %b[UYARI] NVD sorgusu notları (%d adet):%b\n' "$C_YELLOW" "$nvd_err_cnt" "$C_RESET"
+        fi
         head -n 3 "$nvd_err" | while IFS= read -r err_l; do
             printf '          %b- %s%b\n' "$C_DARKGRAY" "$err_l" "$C_RESET"
         done
@@ -911,27 +956,48 @@ show_third_party_inventory() {
     total="$(count_lines "$tp_prods")"
     local line="========================================================================"
     local dash="--------------------------------------------------------------------"
+    local is_en_s=0
+    [[ "${SK_LANG:-tr}" == "en" ]] && is_en_s=1
 
     printf '\n%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-    printf '%b          Sk Checker - 3. Parti ve Uygulama Servis Envanteri            %b\n' "$C_WHITE" "$C_RESET"
-    printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-    printf '  %bToplam Ürün/Servis: %d  |  Repo Dışı Servis: %d  |  NVD Taranan: %d%b\n\n' \
-        "$C_GRAY" "$total" "$SVC_NON_REPO_COUNT" "$nvd_cnt" "$C_RESET"
+    if (( is_en_s == 1 )); then
+        printf '%b          Sk Checker - 3rd-Party & Application Service Inventory        %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '  %bTotal Products/Services: %d  |  Non-Repo Services: %d  |  NVD Checked: %d%b\n\n' \
+            "$C_GRAY" "$total" "$SVC_NON_REPO_COUNT" "$nvd_cnt" "$C_RESET"
+    else
+        printf '%b          Sk Checker - 3. Parti ve Uygulama Servis Envanteri            %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '  %bToplam Ürün/Servis: %d  |  Repo Dışı Servis: %d  |  NVD Taranan: %d%b\n\n' \
+            "$C_GRAY" "$total" "$SVC_NON_REPO_COUNT" "$nvd_cnt" "$C_RESET"
+    fi
 
     if (( total == 0 )); then
-        printf '  %bListelenecek 3. parti veya uygulama servisi bulunmadı.%b\n' "$C_GRAY" "$C_RESET"
+        if (( is_en_s == 1 )); then
+            printf '  %bNo 3rd-party or application services found to display.%b\n' "$C_GRAY" "$C_RESET"
+        else
+            printf '  %bListelenecek 3. parti veya uygulama servisi bulunmadı.%b\n' "$C_GRAY" "$C_RESET"
+        fi
         printf '%b%s%b\n\n' "$C_CYAN" "$line" "$C_RESET"
         return 0
     fi
 
-    printf '  %b%-22s %-14s %-10s %-11s %s%b\n' "$C_GRAY" "ÜRÜN / SERVİS" "SÜRÜM" "DURUM" "KAYNAK" "SERVİS ADI" "$C_RESET"
+    if (( is_en_s == 1 )); then
+        printf '  %b%-22s %-14s %-10s %-11s %s%b\n' "$C_GRAY" "PRODUCT / SERVICE" "VERSION" "STATE" "SOURCE" "SERVICE NAME" "$C_RESET"
+    else
+        printf '  %b%-22s %-14s %-10s %-11s %s%b\n' "$C_GRAY" "ÜRÜN / SERVİS" "SÜRÜM" "DURUM" "KAYNAK" "SERVİS ADI" "$C_RESET"
+    fi
     printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
 
     local shown=0
     local u st act v p lbl kw ver pkg repo up rst kn ex
     while IFS=$'\t' read -r u st act v p lbl kw ver pkg repo up rst kn ex; do
         if (( max_rows > 0 && shown >= max_rows )); then
-            printf '  %b... ve %d ürün daha.%b\n' "$C_DARKGRAY" $(( total - shown )) "$C_RESET"
+            if (( is_en_s == 1 )); then
+                printf '  %b... and %d more product(s).%b\n' "$C_DARKGRAY" $(( total - shown )) "$C_RESET"
+            else
+                printf '  %b... ve %d ürün daha.%b\n' "$C_DARKGRAY" $(( total - shown )) "$C_RESET"
+            fi
             break
         fi
         local lbl_s ver_s st_s src_txt src_c
@@ -941,7 +1007,8 @@ show_third_party_inventory() {
         if [[ "$repo" -eq 1 ]]; then
             src_txt="Distro Repo"; src_c="$C_GREEN"
         else
-            src_txt="Repo Dışı"; src_c="$C_YELLOW"
+            if (( is_en_s == 1 )); then src_txt="Non-Repo"; else src_txt="Repo Dışı"; fi
+            src_c="$C_YELLOW"
         fi
         printf '  %b%-22s %-14s %-10s%b %b%-11s%b %b%s%b\n' \
             "$C_WHITE" "$lbl_s" "$ver_s" "$st_s" "$C_RESET" "$src_c" "$src_txt" "$C_RESET" "$C_DARKGRAY" "$u" "$C_RESET"

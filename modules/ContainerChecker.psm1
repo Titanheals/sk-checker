@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Invoke-CtrProcessWithTimeout {
@@ -615,29 +615,45 @@ function Show-ContainerCveReport {
         [int]$MaxRows = 0
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $line = '=' * 72
     $dash = '-' * 68
 
     Write-Host ''
     Write-Host $line -ForegroundColor Cyan
-    Write-Host '            KONTEYNER & KUBERNETES CVE DENETİM RAPORU                   ' -ForegroundColor White
+    if ($isEn) {
+        Write-Host '             CONTAINER & KUBERNETES CVE AUDIT REPORT                    ' -ForegroundColor White
+    }
+    else {
+        Write-Host '            KONTEYNER & KUBERNETES CVE DENETİM RAPORU                   ' -ForegroundColor White
+    }
     Write-Host $line -ForegroundColor Cyan
 
     if ($ContainerReport.TotalContainers -eq 0) {
-        Write-Host '  [BİLGİ] Çalışan Docker / Podman / Kubernetes konteyneri tespit edilmedi.' -ForegroundColor DarkGray
+        if ($isEn) { Write-Host '  [INFO] No running Docker / Podman / Kubernetes containers detected.' -ForegroundColor DarkGray }
+        else { Write-Host '  [BİLGİ] Çalışan Docker / Podman / Kubernetes konteyneri tespit edilmedi.' -ForegroundColor DarkGray }
         Write-Host $line -ForegroundColor Cyan
         Write-Host ''
         return
     }
 
     $rtStr = if ($ContainerReport.Runtimes -and @($ContainerReport.Runtimes).Count -gt 0) { $ContainerReport.Runtimes -join ', ' } else { '-' }
-    Write-Host ("  Ortamlar          : {0}  |  Tarayıcı: {1}" -f $rtStr, $ContainerReport.Scanner) -ForegroundColor White
-    Write-Host ("  Çalışan Konteyner : {0} ({1} benzersiz imaj)  |  CVE: {2} (Critical: {3}, Important: {4})" -f `
-            $ContainerReport.TotalContainers, $ContainerReport.UniqueImages, $ContainerReport.TotalCves, $ContainerReport.CriticalCount, $ContainerReport.ImportantCount) -ForegroundColor White
-    Write-Host ''
-
-    Write-Host '  [Çalışan Konteyner / Pod Envanteri]' -ForegroundColor Yellow
-    Write-Host ("  {0,-11} {1,-20} {2,-24} {3}" -f 'ORTAM', 'KONTEYNER / POD', 'İMAJ', 'DURUM / NOT') -ForegroundColor Gray
+    if ($isEn) {
+        Write-Host ("  Runtimes          : {0}  |  Scanner: {1}" -f $rtStr, $ContainerReport.Scanner) -ForegroundColor White
+        Write-Host ("  Running Containers: {0} ({1} unique images)  |  CVEs: {2} (Critical: {3}, Important: {4})" -f `
+                $ContainerReport.TotalContainers, $ContainerReport.UniqueImages, $ContainerReport.TotalCves, $ContainerReport.CriticalCount, $ContainerReport.ImportantCount) -ForegroundColor White
+        Write-Host ''
+        Write-Host '  [Running Container / Pod Inventory]' -ForegroundColor Yellow
+        Write-Host ("  {0,-11} {1,-20} {2,-24} {3}" -f 'RUNTIME', 'CONTAINER / POD', 'IMAGE', 'STATUS / NOTE') -ForegroundColor Gray
+    }
+    else {
+        Write-Host ("  Ortamlar          : {0}  |  Tarayıcı: {1}" -f $rtStr, $ContainerReport.Scanner) -ForegroundColor White
+        Write-Host ("  Çalışan Konteyner : {0} ({1} benzersiz imaj)  |  CVE: {2} (Critical: {3}, Important: {4})" -f `
+                $ContainerReport.TotalContainers, $ContainerReport.UniqueImages, $ContainerReport.TotalCves, $ContainerReport.CriticalCount, $ContainerReport.ImportantCount) -ForegroundColor White
+        Write-Host ''
+        Write-Host '  [Çalışan Konteyner / Pod Envanteri]' -ForegroundColor Yellow
+        Write-Host ("  {0,-11} {1,-20} {2,-24} {3}" -f 'ORTAM', 'KONTEYNER / POD', 'İMAJ', 'DURUM / NOT') -ForegroundColor Gray
+    }
     Write-Host ('  ' + $dash) -ForegroundColor DarkGray
 
     foreach ($c in @($ContainerReport.Containers)) {
@@ -653,14 +669,21 @@ function Show-ContainerCveReport {
     $finds = @($ContainerReport.Findings)
     if ($finds.Count -gt 0) {
         Write-Host ''
-        Write-Host '  [Tespit Edilen Konteyner CVE Bulguları]' -ForegroundColor Red
-        Write-Host ("  {0,-16} {1,-10} {2,-16} {3,-18} {4}" -f 'CVE KODU', 'ÖNEM', 'PAKET', 'İMAJ', 'ÇÖZÜM SÜRÜMÜ') -ForegroundColor Gray
+        if ($isEn) {
+            Write-Host '  [Detected Container CVE Findings]' -ForegroundColor Red
+            Write-Host ("  {0,-16} {1,-10} {2,-16} {3,-18} {4}" -f 'CVE ID', 'SEVERITY', 'PACKAGE', 'IMAGE', 'FIXED VERSION') -ForegroundColor Gray
+        }
+        else {
+            Write-Host '  [Tespit Edilen Konteyner CVE Bulguları]' -ForegroundColor Red
+            Write-Host ("  {0,-16} {1,-10} {2,-16} {3,-18} {4}" -f 'CVE KODU', 'ÖNEM', 'PAKET', 'İMAJ', 'ÇÖZÜM SÜRÜMÜ') -ForegroundColor Gray
+        }
         Write-Host ('  ' + $dash) -ForegroundColor DarkGray
 
         $shown = 0
         foreach ($f in $finds) {
             if ($MaxRows -gt 0 -and $shown -ge $MaxRows) {
-                Write-Host ("  ... ve {0} konteyner CVE daha." -f ($finds.Count - $shown)) -ForegroundColor DarkGray
+                if ($isEn) { Write-Host ("  ... and {0} more container CVE(s)." -f ($finds.Count - $shown)) -ForegroundColor DarkGray }
+                else { Write-Host ("  ... ve {0} konteyner CVE daha." -f ($finds.Count - $shown)) -ForegroundColor DarkGray }
                 break
             }
             $sc = switch ($f.Severity) { 'Critical' { 'Red' } 'Important' { 'Yellow' } default { 'Gray' } }
@@ -677,12 +700,19 @@ function Show-ContainerCveReport {
         }
 
         Write-Host ''
-        Write-Host '  [i] Konteynerler immutable yapıda olduğundan içlerinde paket güncellemesi yapılmaz;' -ForegroundColor DarkGray
-        Write-Host '      imajları güncelleyip konteyner/pod yeniden dağıtılmalıdır (pull + recreate / rollout).' -ForegroundColor DarkGray
+        if ($isEn) {
+            Write-Host '  [i] Containers are immutable; packages are not upgraded inside running containers.' -ForegroundColor DarkGray
+            Write-Host '      Update images and redeploy containers/pods (pull + recreate / rollout).' -ForegroundColor DarkGray
+        }
+        else {
+            Write-Host '  [i] Konteynerler immutable yapıda olduğundan içlerinde paket güncellemesi yapılmaz;' -ForegroundColor DarkGray
+            Write-Host '      imajları güncelleyip konteyner/pod yeniden dağıtılmalıdır (pull + recreate / rollout).' -ForegroundColor DarkGray
+        }
     }
     else {
         Write-Host ''
-        Write-Host '  [OK] Taranan konteyner imajlarında eksik CVE kaydı tespit edilmedi.' -ForegroundColor Green
+        if ($isEn) { Write-Host '  [OK] No missing CVE entries detected in scanned container images.' -ForegroundColor Green }
+        else { Write-Host '  [OK] Taranan konteyner imajlarında eksik CVE kaydı tespit edilmedi.' -ForegroundColor Green }
     }
 
     Write-Host $line -ForegroundColor Cyan
@@ -691,13 +721,26 @@ function Show-ContainerCveReport {
 
 function Get-ContainerMethodLabel {
     param([string]$Method)
-    switch ($Method) {
-        'docker-compose'    { 'Docker Compose (Otomatik)' }
-        'k8s-rollout'       { 'Kubernetes Rollout (Otomatik)' }
-        'podman-autoupdate' { 'Podman Auto-Update (Otomatik)' }
-        'docker-standalone' { 'Tekil Docker (Güvenli Pull)' }
-        'podman-standalone' { 'Tekil Podman (Güvenli Pull)' }
-        default             { 'Manuel / Rebuild Gerekli' }
+    $isEn = ($env:SK_LANG -eq 'en')
+    if ($isEn) {
+        switch ($Method) {
+            'docker-compose'    { 'Docker Compose (Auto)' }
+            'k8s-rollout'       { 'Kubernetes Rollout (Auto)' }
+            'podman-autoupdate' { 'Podman Auto-Update (Auto)' }
+            'docker-standalone' { 'Standalone Docker (Safe Pull)' }
+            'podman-standalone' { 'Standalone Podman (Safe Pull)' }
+            default             { 'Manual / Rebuild Required' }
+        }
+    }
+    else {
+        switch ($Method) {
+            'docker-compose'    { 'Docker Compose (Otomatik)' }
+            'k8s-rollout'       { 'Kubernetes Rollout (Otomatik)' }
+            'podman-autoupdate' { 'Podman Auto-Update (Otomatik)' }
+            'docker-standalone' { 'Tekil Docker (Güvenli Pull)' }
+            'podman-standalone' { 'Tekil Podman (Güvenli Pull)' }
+            default             { 'Manuel / Rebuild Gerekli' }
+        }
     }
 }
 
@@ -835,10 +878,12 @@ function Confirm-ContainerUpdates {
         [PSCustomObject[]]$Targets
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $list = @($Targets | Where-Object { $null -ne $_ })
     if ($list.Count -eq 0) {
         Write-Host ''
-        Write-Host '  [OK] Güncellenecek CVE kodlu çalışan konteyner/pod bulunmadı.' -ForegroundColor Green
+        if ($isEn) { Write-Host '  [OK] No vulnerable running containers/pods found to update.' -ForegroundColor Green }
+        else { Write-Host '  [OK] Güncellenecek CVE kodlu çalışan konteyner/pod bulunmadı.' -ForegroundColor Green }
         Write-Host ''
         return $false
     }
@@ -847,9 +892,16 @@ function Confirm-ContainerUpdates {
     $dash = '-' * 68
     Write-Host ''
     Write-Host $line -ForegroundColor Yellow
-    Write-Host '         KONTEYNER & KUBERNETES OTOMATİK GÜNCELLEME ONAYI              ' -ForegroundColor White
-    Write-Host $line -ForegroundColor Yellow
-    Write-Host ("  {0,-22} {1,-18} {2,-6} {3}" -f 'KONTEYNER / İŞ YÜKÜ', 'İMAJ', 'CVE', 'GÜNCELLEME YÖNTEMİ') -ForegroundColor Gray
+    if ($isEn) {
+        Write-Host '          CONTAINER & KUBERNETES AUTO-UPDATE CONFIRMATION               ' -ForegroundColor White
+        Write-Host $line -ForegroundColor Yellow
+        Write-Host ("  {0,-22} {1,-18} {2,-6} {3}" -f 'CONTAINER / WORKLOAD', 'IMAGE', 'CVE', 'UPDATE METHOD') -ForegroundColor Gray
+    }
+    else {
+        Write-Host '         KONTEYNER & KUBERNETES OTOMATİK GÜNCELLEME ONAYI              ' -ForegroundColor White
+        Write-Host $line -ForegroundColor Yellow
+        Write-Host ("  {0,-22} {1,-18} {2,-6} {3}" -f 'KONTEYNER / İŞ YÜKÜ', 'İMAJ', 'CVE', 'GÜNCELLEME YÖNTEMİ') -ForegroundColor Gray
+    }
     Write-Host ('  ' + $dash) -ForegroundColor DarkGray
 
     foreach ($t in $list) {
@@ -863,23 +915,36 @@ function Confirm-ContainerUpdates {
     }
 
     Write-Host ''
-    Write-Host '  [i] Docker Compose / Kubernetes / Podman Auto-Update iş yükleri sıfır veri kaybıyla güncellenir.' -ForegroundColor DarkGray
-    Write-Host '  [i] Tekil (docker run) konteynerler silinmez; yeni imaj kontrol edilip indirilir.' -ForegroundColor DarkGray
+    if ($isEn) {
+        Write-Host '  [i] Docker Compose / Kubernetes / Podman Auto-Update workloads are updated with zero data loss.' -ForegroundColor DarkGray
+        Write-Host '  [i] Standalone (docker run) containers are not deleted; new images are checked and pulled.' -ForegroundColor DarkGray
+    }
+    else {
+        Write-Host '  [i] Docker Compose / Kubernetes / Podman Auto-Update iş yükleri sıfır veri kaybıyla güncellenir.' -ForegroundColor DarkGray
+        Write-Host '  [i] Tekil (docker run) konteynerler silinmez; yeni imaj kontrol edilip indirilir.' -ForegroundColor DarkGray
+    }
     Write-Host ''
 
     while ($true) {
-        Write-Host '  Yukarıdaki CVE kodlu konteyner/iş yükleri için güncellemeyi başlatmak istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow
+        if ($isEn) {
+            Write-Host '  Do you want to start updating the vulnerable containers/workloads above? (Y/N): ' -NoNewline -ForegroundColor Yellow
+        }
+        else {
+            Write-Host '  Yukarıdaki CVE kodlu konteyner/iş yükleri için güncellemeyi başlatmak istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow
+        }
         $ans = Read-Host
         if ($null -eq $ans) { return $false }
         $up = $ans.Trim().ToUpperInvariant()
         if ($up -in @('E', 'EVET', 'Y', 'YES')) { Write-Host ''; return $true }
         if ($up -in @('H', 'HAYIR', 'HAYİR', 'N', 'NO')) {
             Write-Host ''
-            Write-Host '  [BİLGİ] Konteyner güncellemesi iptal edildi.' -ForegroundColor Yellow
+            if ($isEn) { Write-Host '  [INFO] Container update cancelled.' -ForegroundColor Yellow }
+            else { Write-Host '  [BİLGİ] Konteyner güncellemesi iptal edildi.' -ForegroundColor Yellow }
             Write-Host ''
             return $false
         }
-        Write-Host '  Lütfen yalnızca E (Evet) veya H (Hayır) girin.' -ForegroundColor Red
+        if ($isEn) { Write-Host '  Please enter Y (Yes) or N (No).' -ForegroundColor Red }
+        else { Write-Host '  Lütfen yalnızca E (Evet) veya H (Hayır) girin.' -ForegroundColor Red }
     }
 }
 
@@ -1093,11 +1158,13 @@ function Invoke-ComposeServiceOsPatch {
         if ($origUser) { $dfLines += "USER $origUser" }
         [System.IO.File]::WriteAllText((Join-Path $patchDir 'Dockerfile'), ($dfLines -join "`n") + "`n", [System.Text.Encoding]::UTF8)
 
-        Write-Host ("      [*] Sabit tag / upstream yama yok; {0} taban OS paketleri otomatik yamalanıyor ({1})..." -f $Service, $Image) -ForegroundColor Cyan
+        $isEnPatch = ($env:SK_LANG -eq 'en')
+        if ($isEnPatch) { Write-Host ("      [*] Pinned tag / no upstream patch; auto-patching base OS packages for {0} ({1})..." -f $Service, $Image) -ForegroundColor Cyan }
+        else { Write-Host ("      [*] Sabit tag / upstream yama yok; {0} taban OS paketleri otomatik yamalanıyor ({1})..." -f $Service, $Image) -ForegroundColor Cyan }
         $bRes = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "build --no-cache -t $Image `"$patchDir`"" -TimeoutSeconds 300
         if (-not $bRes.Success) {
             $null = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "rmi $backupTag" -TimeoutSeconds 10
-            $errMsg = if ($bRes.StdErr -match 'SK_NO_PKG_MGR') { 'Distroless/paket yöneticisi olmayan imaj' } else { (($bRes.StdErr -replace '[\r\n]+', ' ').Trim()) }
+            $errMsg = if ($bRes.StdErr -match 'SK_NO_PKG_MGR') { if ($isEnPatch) { 'Distroless / image without a package manager' } else { 'Distroless/paket yöneticisi olmayan imaj' } } else { (($bRes.StdErr -replace '[\r\n]+', ' ').Trim()) }
             if ($errMsg.Length -gt 120) { $errMsg = $errMsg.Substring(0, 117) + '...' }
             return [PSCustomObject]@{ Success = $false; RolledBack = $false; PatchedTag = ''; Health = ''; Error = $errMsg }
         }
@@ -1110,14 +1177,15 @@ function Invoke-ComposeServiceOsPatch {
                 $null = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "rmi $backupTag" -TimeoutSeconds 10
                 return [PSCustomObject]@{ Success = $true; RolledBack = $false; PatchedTag = $Image; Health = $chk.Label; Error = '' }
             }
-            $failReason = "Yamalı konteyner ayakta kalamadı ($($chk.Label)); orijinal imaja geri alındı"
+            $failReason = if ($isEnPatch) { "Patched container failed to stay running ($($chk.Label)); rolled back to original image" } else { "Yamalı konteyner ayakta kalamadı ($($chk.Label)); orijinal imaja geri alındı" }
         }
         else {
-            $failReason = "Yamalı servis başlatılamadı: $(($pUpRes.StdErr -replace '[\r\n]+', ' ').Trim())"
+            $failReason = if ($isEnPatch) { "Failed to start patched service: $(($pUpRes.StdErr -replace '[\r\n]+', ' ').Trim())" } else { "Yamalı servis başlatılamadı: $(($pUpRes.StdErr -replace '[\r\n]+', ' ').Trim())" }
         }
 
         # Otomatik geri alma (rollback)
-        Write-Host ("      [UYARI] {0} yamalı sürüm başlatılamadı; orijinal imaja geri alınıyor..." -f $Service) -ForegroundColor Yellow
+        if ($isEnPatch) { Write-Host ("      [WARN] Failed to start patched {0}; rolling back to original image..." -f $Service) -ForegroundColor Yellow }
+        else { Write-Host ("      [UYARI] {0} yamalı sürüm başlatılamadı; orijinal imaja geri alınıyor..." -f $Service) -ForegroundColor Yellow }
         $null = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "tag $backupTag $Image" -TimeoutSeconds 15
         $rbArgs = ("$Prefix$CleanArgs up -d --no-deps --force-recreate $Service").Trim()
         $null = Invoke-CtrProcessWithTimeout -FileName $Exe -Arguments $rbArgs -TimeoutSeconds 90 -WorkingDirectory $WorkDir
@@ -1145,6 +1213,7 @@ function Update-VulnerableContainers {
         [switch]$WhatIfInstall
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $results = New-Object 'System.Collections.Generic.List[PSCustomObject]'
     $okCnt = 0
     $manualCnt = 0
@@ -1196,19 +1265,21 @@ function Update-VulnerableContainers {
 
             if ($WhatIfInstall) {
                 $simExe = if ($exe) { "$exe $prefix".Trim() } else { 'docker compose' }
-                Write-Host ("  [TEST MODU] ({0}) {1}{2} pull {3} && up -d --no-deps {3}" -f $wdir, $simExe, $fArgStr, $csvc) -ForegroundColor Cyan
+                if ($isEn) { Write-Host ("  [WHAT-IF] ({0}) {1}{2} pull {3} && up -d --no-deps {3}" -f $wdir, $simExe, $fArgStr, $csvc) -ForegroundColor Cyan }
+                else { Write-Host ("  [TEST MODU] ({0}) {1}{2} pull {3} && up -d --no-deps {3}" -f $wdir, $simExe, $fArgStr, $csvc) -ForegroundColor Cyan }
                 $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Simüle Edildi'; Health = 'Simülasyon'; Detail = "Test modu: compose pull + up -d ($csvc)" })
                 $okCnt++
                 continue
             }
 
             if (-not $exe) {
-                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata'; Health = 'Doğrulanamadı'; Detail = 'docker compose komutu bulunamadı' })
+                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata'; Health = 'Doğrulanamadı'; Detail = $(if ($isEn) { 'docker compose command not found' } else { 'docker compose komutu bulunamadı' }) })
                 $failCnt++
                 continue
             }
 
-            Write-Host ("  [*] Docker Compose güncelleniyor: {0} ({1})..." -f $csvc, $wdir) -ForegroundColor Cyan
+            if ($isEn) { Write-Host ("  [*] Updating Docker Compose service: {0} ({1})..." -f $csvc, $wdir) -ForegroundColor Cyan }
+            else { Write-Host ("  [*] Docker Compose güncelleniyor: {0} ({1})..." -f $csvc, $wdir) -ForegroundColor Cyan }
             $pullArgs = ("$prefix$fArgStr pull $csvc").Trim()
             $upArgs = ("$prefix$fArgStr up -d --no-deps $csvc").Trim()
             $pullRes = Invoke-CtrProcessWithTimeout -FileName $exe -Arguments $pullArgs -TimeoutSeconds 120 -WorkingDirectory $wdir
@@ -1240,13 +1311,15 @@ function Update-VulnerableContainers {
                 $newInsp = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "image inspect --format `"{{.Id}}`" $($t.Image)" -TimeoutSeconds 8
                 $newId = if ($newInsp.Success) { $newInsp.StdOut.Trim() } else { '' }
                 if (-not $chk.Running) {
-                    Write-Host ("      [HATA] {0} güncellendi ancak şu anda ÇALIŞMIYOR ({1})!" -f $csvc, $chk.Label) -ForegroundColor Red
-                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata (Çalışmıyor)'; Health = $chk.Label; Detail = 'Güncelleme sonrası konteyner çalışır durumda değil' })
+                    if ($isEn) { Write-Host ("      [ERROR] {0} was updated but is NOT RUNNING ({1})!" -f $csvc, $chk.Label) -ForegroundColor Red }
+                    else { Write-Host ("      [HATA] {0} güncellendi ancak şu anda ÇALIŞMIYOR ({1})!" -f $csvc, $chk.Label) -ForegroundColor Red }
+                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata (Çalışmıyor)'; Health = $chk.Label; Detail = $(if ($isEn) { 'Container is not running after update' } else { 'Güncelleme sonrası konteyner çalışır durumda değil' }) })
                     $failCnt++
                 }
                 elseif (($pullMethod -eq 'compose-build') -or ($newId -and $oldImgId -and $newId -ne $oldImgId)) {
-                    Write-Host ("      [OK] {0} yeni imajla güncellendi -> Doğrulama: {1}." -f $csvc, $chk.Label) -ForegroundColor Green
-                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Güncellendi'; Health = $chk.Label; Detail = 'Yeni imaj çekildi ve servis yeniden oluşturuldu' })
+                    if ($isEn) { Write-Host ("      [OK] {0} updated with new image -> Verification: {1}." -f $csvc, $chk.Label) -ForegroundColor Green }
+                    else { Write-Host ("      [OK] {0} yeni imajla güncellendi -> Doğrulama: {1}." -f $csvc, $chk.Label) -ForegroundColor Green }
+                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Güncellendi'; Health = $chk.Label; Detail = $(if ($isEn) { 'Pulled new image and recreated service' } else { 'Yeni imaj çekildi ve servis yeniden oluşturuldu' }) })
                     $okCnt++
                 }
                 else {
@@ -1269,29 +1342,33 @@ function Update-VulnerableContainers {
                     }
                     $pRes = Invoke-ComposeServiceOsPatch -WorkDir $wdir -Project $cproj -Service $csvc -ContainerId $t.ContainerId -Image $t.Image -Exe $exe -Prefix $prefix -CleanArgs $cleanArgStr -Meta $t.Meta
                     if ($pRes.Success) {
-                        Write-Host ("      [OK] {0} taban OS paketleri otomatik yamalandı ({1}) -> Doğrulama: {2}." -f $csvc, $pRes.PatchedTag, $pRes.Health) -ForegroundColor Green
-                        $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Güncellendi'; Health = $pRes.Health; Detail = "Taban OS paketleri otomatik yamalandı ($($pRes.PatchedTag))" })
+                        if ($isEn) { Write-Host ("      [OK] Base OS packages auto-patched for {0} ({1}) -> Verification: {2}." -f $csvc, $pRes.PatchedTag, $pRes.Health) -ForegroundColor Green }
+                        else { Write-Host ("      [OK] {0} taban OS paketleri otomatik yamalandı ({1}) -> Doğrulama: {2}." -f $csvc, $pRes.PatchedTag, $pRes.Health) -ForegroundColor Green }
+                        $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Güncellendi'; Health = $pRes.Health; Detail = $(if ($isEn) { "Base OS packages auto-patched ($($pRes.PatchedTag))" } else { "Taban OS paketleri otomatik yamalandı ($($pRes.PatchedTag))" }) })
                         $okCnt++
                     }
                     elseif ($pRes.RolledBack) {
-                        Write-Host ("      [HATA] {0} otomatik yama sonrası geri alındı: {1} (Durum: {2})" -f $csvc, $pRes.Error, $pRes.Health) -ForegroundColor Red
+                        if ($isEn) { Write-Host ("      [ERROR] {0} rolled back after auto-patch: {1} (Status: {2})" -f $csvc, $pRes.Error, $pRes.Health) -ForegroundColor Red }
+                        else { Write-Host ("      [HATA] {0} otomatik yama sonrası geri alındı: {1} (Durum: {2})" -f $csvc, $pRes.Error, $pRes.Health) -ForegroundColor Red }
                         $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata (Geri Alındı)'; Health = $pRes.Health; Detail = $pRes.Error })
                         $failCnt++
                     }
                     else {
-                        Write-Host ("      [BİLGİ] {0} için aynı imaj ve otomatik OS yaması uygulanamadı ({1}) -> Doğrulama: {2}." -f $csvc, $pRes.Error, $chk.Label) -ForegroundColor Yellow
+                        if ($isEn) { Write-Host ("      [INFO] Same image for {0} and auto OS patch could not be applied ({1}) -> Verification: {2}." -f $csvc, $pRes.Error, $chk.Label) -ForegroundColor Yellow }
+                        else { Write-Host ("      [BİLGİ] {0} için aynı imaj ve otomatik OS yaması uygulanamadı ({1}) -> Doğrulama: {2}." -f $csvc, $pRes.Error, $chk.Label) -ForegroundColor Yellow }
                         $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Aynı İmaj (Sabit Tag)'; Health = $chk.Label; Detail = $pRes.Error })
                         $manualCnt++
                     }
                 }
             }
             else {
-                $errTxt = if (-not $pullOk) { $pullRes.StdErr } elseif ($upRes) { $upRes.StdErr } else { 'Bilinmeyen hata' }
+                $errTxt = if (-not $pullOk) { $pullRes.StdErr } elseif ($upRes) { $upRes.StdErr } elseif ($isEn) { 'Unknown error' } else { 'Bilinmeyen hata' }
                 $errShort = (($errTxt -replace '[\r\n]+', ' ').Trim())
                 if ($errShort.Length -gt 120) { $errShort = $errShort.Substring(0, 117) + '...' }
                 $chk = Test-ContainerRunningAfterUpdate -Method 'docker-compose' -Meta $t.Meta -ContainerId $t.ContainerId -Name $t.Name -MaxAttempts 1
-                $hTxt = if ($chk.Running) { 'Çalışıyor (Eski İmaj)' } else { $chk.Label }
-                Write-Host ("      [HATA] {0} Compose güncellemesi başarısız: {1} (Durum: {2})" -f $csvc, $errShort, $hTxt) -ForegroundColor Red
+                $hTxt = if ($chk.Running) { if ($isEn) { 'Running (Old Image)' } else { 'Çalışıyor (Eski İmaj)' } } else { $chk.Label }
+                if ($isEn) { Write-Host ("      [ERROR] Compose update failed for {0}: {1} (Status: {2})" -f $csvc, $errShort, $hTxt) -ForegroundColor Red }
+                else { Write-Host ("      [HATA] {0} Compose güncellemesi başarısız: {1} (Durum: {2})" -f $csvc, $errShort, $hTxt) -ForegroundColor Red }
                 $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata'; Health = $hTxt; Detail = $errShort })
                 $failCnt++
             }
@@ -1302,39 +1379,45 @@ function Update-VulnerableContainers {
             $kName = [string]$t.Meta.Name
 
             if ($WhatIfInstall) {
-                Write-Host ("  [TEST MODU] kubectl rollout restart {0}/{1} -n {2}" -f $kKind, $kName, $kNs) -ForegroundColor Cyan
+                if ($isEn) { Write-Host ("  [WHAT-IF] kubectl rollout restart {0}/{1} -n {2}" -f $kKind, $kName, $kNs) -ForegroundColor Cyan }
+                else { Write-Host ("  [TEST MODU] kubectl rollout restart {0}/{1} -n {2}" -f $kKind, $kName, $kNs) -ForegroundColor Cyan }
                 $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Simüle Edildi'; Health = 'Simülasyon'; Detail = 'Test modu: kubectl rollout restart' })
                 $okCnt++
                 continue
             }
 
-            Write-Host ("  [*] Kubernetes rollout başlatılıyor: {0}/{1} (-n {2})..." -f $kKind, $kName, $kNs) -ForegroundColor Cyan
+            if ($isEn) { Write-Host ("  [*] Starting Kubernetes rollout: {0}/{1} (-n {2})..." -f $kKind, $kName, $kNs) -ForegroundColor Cyan }
+            else { Write-Host ("  [*] Kubernetes rollout başlatılıyor: {0}/{1} (-n {2})..." -f $kKind, $kName, $kNs) -ForegroundColor Cyan }
             $rr = Invoke-CtrProcessWithTimeout -FileName 'kubectl' -Arguments "rollout restart $kKind/$kName -n $kNs --request-timeout=10s" -TimeoutSeconds 20
             $rs = if ($rr.Success) { Invoke-CtrProcessWithTimeout -FileName 'kubectl' -Arguments "rollout status $kKind/$kName -n $kNs --timeout=90s" -TimeoutSeconds 100 } else { $null }
 
             if ($rr.Success -and $rs -and $rs.Success) {
                 $chk = Test-ContainerRunningAfterUpdate -Method 'k8s-rollout' -Meta $t.Meta -ContainerId $t.ContainerId -Name $t.Name
                 if ($chk.Running) {
-                    Write-Host ("      [OK] {0}/{1} başarıyla yenilendi -> Doğrulama: {2}." -f $kKind, $kName, $chk.Label) -ForegroundColor Green
+                    if ($isEn) { Write-Host ("      [OK] {0}/{1} rolled out successfully -> Verification: {2}." -f $kKind, $kName, $chk.Label) -ForegroundColor Green }
+                    else { Write-Host ("      [OK] {0}/{1} başarıyla yenilendi -> Doğrulama: {2}." -f $kKind, $kName, $chk.Label) -ForegroundColor Green }
                     $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Güncellendi'; Health = $chk.Label; Detail = 'kubectl rollout restart + status OK' })
                     $okCnt++
                 }
                 else {
-                    Write-Host ("      [HATA] {0}/{1} rollout sonrası ÇALIŞMIYOR ({2})!" -f $kKind, $kName, $chk.Label) -ForegroundColor Red
-                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata (Çalışmıyor)'; Health = $chk.Label; Detail = "Rollout sonrası hazır pod doğrulanamadı ($($chk.Label))" })
+                    if ($isEn) { Write-Host ("      [ERROR] {0}/{1} is NOT RUNNING after rollout ({2})!" -f $kKind, $kName, $chk.Label) -ForegroundColor Red }
+                    else { Write-Host ("      [HATA] {0}/{1} rollout sonrası ÇALIŞMIYOR ({2})!" -f $kKind, $kName, $chk.Label) -ForegroundColor Red }
+                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata (Çalışmıyor)'; Health = $chk.Label; Detail = $(if ($isEn) { "No ready pod verified after rollout ($($chk.Label))" } else { "Rollout sonrası hazır pod doğrulanamadı ($($chk.Label))" }) })
                     $failCnt++
                 }
             }
             else {
                 $chk = Test-ContainerRunningAfterUpdate -Method 'k8s-rollout' -Meta $t.Meta -ContainerId $t.ContainerId -Name $t.Name -MaxAttempts 1
-                Write-Host ("      [HATA] {0}/{1} rollout hatası (Durum: {3} | geri al: kubectl rollout undo {0}/{1} -n {2})." -f $kKind, $kName, $kNs, $chk.Label) -ForegroundColor Red
-                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata'; Health = $chk.Label; Detail = "Rollout hatası; geri al: kubectl rollout undo $kKind/$kName -n $kNs" })
+                if ($isEn) { Write-Host ("      [ERROR] Rollout failed for {0}/{1} (Status: {3} | rollback: kubectl rollout undo {0}/{1} -n {2})." -f $kKind, $kName, $kNs, $chk.Label) -ForegroundColor Red }
+                else { Write-Host ("      [HATA] {0}/{1} rollout hatası (Durum: {3} | geri al: kubectl rollout undo {0}/{1} -n {2})." -f $kKind, $kName, $kNs, $chk.Label) -ForegroundColor Red }
+                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata'; Health = $chk.Label; Detail = "Rollout error; undo: kubectl rollout undo $kKind/$kName -n $kNs" })
                 $failCnt++
             }
         }
         elseif ($t.Method -eq 'podman-autoupdate') {
             if ($WhatIfInstall) {
-                Write-Host '  [TEST MODU] podman auto-update --dry-run' -ForegroundColor Cyan
+                if ($isEn) { Write-Host '  [WHAT-IF] podman auto-update --dry-run' -ForegroundColor Cyan }
+                else { Write-Host '  [TEST MODU] podman auto-update --dry-run' -ForegroundColor Cyan }
                 $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Simüle Edildi'; Health = 'Simülasyon'; Detail = 'Test modu: podman auto-update' })
                 $okCnt++
                 continue
@@ -1343,56 +1426,63 @@ function Update-VulnerableContainers {
             if ($pa.Success) {
                 $chk = Test-ContainerRunningAfterUpdate -Method 'podman-autoupdate' -Meta $t.Meta -ContainerId $t.ContainerId -Name $t.Name
                 if ($chk.Running) {
-                    Write-Host ("      [OK] Podman auto-update tamamlandı -> Doğrulama: {0}." -f $chk.Label) -ForegroundColor Green
-                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Güncellendi'; Health = $chk.Label; Detail = 'podman auto-update tamamlandı' })
+                    if ($isEn) { Write-Host ("      [OK] Podman auto-update completed -> Verification: {0}." -f $chk.Label) -ForegroundColor Green }
+                    else { Write-Host ("      [OK] Podman auto-update tamamlandı -> Doğrulama: {0}." -f $chk.Label) -ForegroundColor Green }
+                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Güncellendi'; Health = $chk.Label; Detail = 'podman auto-update OK' })
                     $okCnt++
                 }
                 else {
-                    Write-Host ("      [HATA] Podman auto-update sonrası konteyner ÇALIŞMIYOR ({0})!" -f $chk.Label) -ForegroundColor Red
-                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata (Çalışmıyor)'; Health = $chk.Label; Detail = 'podman auto-update sonrası konteyner aktif değil' })
+                    if ($isEn) { Write-Host ("      [ERROR] Container is NOT RUNNING after podman auto-update ({0})!" -f $chk.Label) -ForegroundColor Red }
+                    else { Write-Host ("      [HATA] Podman auto-update sonrası konteyner ÇALIŞMIYOR ({0})!" -f $chk.Label) -ForegroundColor Red }
+                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata (Çalışmıyor)'; Health = $chk.Label; Detail = $(if ($isEn) { 'Container not active after podman auto-update' } else { 'podman auto-update sonrası konteyner aktif değil' }) })
                     $failCnt++
                 }
             }
             else {
                 $chk = Test-ContainerRunningAfterUpdate -Method 'podman-autoupdate' -Meta $t.Meta -ContainerId $t.ContainerId -Name $t.Name -MaxAttempts 1
-                Write-Host ("      [HATA] Podman auto-update başarısız oldu (Durum: {0})." -f $chk.Label) -ForegroundColor Red
-                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata'; Health = $chk.Label; Detail = 'podman auto-update hata döndürdü' })
+                if ($isEn) { Write-Host ("      [ERROR] Podman auto-update failed (Status: {0})." -f $chk.Label) -ForegroundColor Red }
+                else { Write-Host ("      [HATA] Podman auto-update başarısız oldu (Durum: {0})." -f $chk.Label) -ForegroundColor Red }
+                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Hata'; Health = $chk.Label; Detail = 'podman auto-update error' })
                 $failCnt++
             }
         }
         elseif ($t.Method -in @('docker-standalone', 'podman-standalone')) {
             $cli = if ($t.Method -eq 'podman-standalone') { 'podman' } else { 'docker' }
             if ($WhatIfInstall) {
-                Write-Host ("  [TEST MODU] {0} pull {1} (tekil konteyner silinmez)" -f $cli, $t.Image) -ForegroundColor Cyan
-                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Simüle Edildi'; Health = 'Simülasyon'; Detail = "Test modu: $cli pull $($t.Image) (manuel recreate)" })
+                if ($isEn) { Write-Host ("  [WHAT-IF] {0} pull {1} (standalone container not removed)" -f $cli, $t.Image) -ForegroundColor Cyan }
+                else { Write-Host ("  [TEST MODU] {0} pull {1} (tekil konteyner silinmez)" -f $cli, $t.Image) -ForegroundColor Cyan }
+                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Simüle Edildi'; Health = 'Simülasyon'; Detail = "Test modu: $cli pull $($t.Image)" })
                 $manualCnt++
                 continue
             }
 
-            Write-Host ("  [*] Tekil konteyner için imaj kontrol ediliyor: {0} ({1})..." -f $t.Image, $t.Name) -ForegroundColor Gray
+            if ($isEn) { Write-Host ("  [*] Checking image for standalone container: {0} ({1})..." -f $t.Image, $t.Name) -ForegroundColor Gray }
+            else { Write-Host ("  [*] Tekil konteyner için imaj kontrol ediliyor: {0} ({1})..." -f $t.Image, $t.Name) -ForegroundColor Gray }
             $pr = Invoke-CtrProcessWithTimeout -FileName $cli -Arguments "pull $($t.Image)" -TimeoutSeconds 120
             $chk = Test-ContainerRunningAfterUpdate -Method $t.Method -Meta $t.Meta -ContainerId $t.ContainerId -Name $t.Name -MaxAttempts 1
-            $hTxt = if ($chk.Running) { 'Çalışıyor (Dokunulmadı)' } else { $chk.Label }
+            $hTxt = if ($chk.Running) { if ($isEn) { 'Running (Untouched)' } else { 'Çalışıyor (Dokunulmadı)' } } else { $chk.Label }
             if ($pr.Success) {
                 $ni = Invoke-CtrProcessWithTimeout -FileName $cli -Arguments "image inspect --format `"{{.Id}}`" $($t.Image)" -TimeoutSeconds 8
                 $newId = if ($ni.Success) { $ni.StdOut.Trim() } else { '' }
                 $oldId = [string]$t.Meta.OldImageId
                 if ($newId -and $oldId -and $newId -ne $oldId) {
-                    Write-Host ("      [BİLGİ] Yeni imaj indirildi ({0}); ayar kaybı olmaması için konteyneri manuel yeniden oluşturun (Durum: {1})." -f $t.Image, $hTxt) -ForegroundColor Yellow
-                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Yeni İmaj İndirildi'; Health = $hTxt; Detail = 'Konteyner silinmedi; yeni imajla yeniden oluşturun' })
+                    if ($isEn) { Write-Host ("      [INFO] New image pulled ({0}); recreate the container manually to preserve settings (Status: {1})." -f $t.Image, $hTxt) -ForegroundColor Yellow }
+                    else { Write-Host ("      [BİLGİ] Yeni imaj indirildi ({0}); ayar kaybı olmaması için konteyneri manuel yeniden oluşturun (Durum: {1})." -f $t.Image, $hTxt) -ForegroundColor Yellow }
+                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Yeni İmaj İndirildi'; Health = $hTxt; Detail = $(if ($isEn) { 'Container not removed; recreate with new image' } else { 'Konteyner silinmedi; yeni imajla yeniden oluşturun' }) })
                 }
                 else {
-                    Write-Host ("      [BİLGİ] Aynı imaj (sabit tag/yerel build): {0} (Durum: {1})" -f $t.Image, $hTxt) -ForegroundColor Yellow
-                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Aynı İmaj (Sabit Tag)'; Health = $hTxt; Detail = 'Tag yükseltmesi veya Dockerfile rebuild gerekli' })
+                    if ($isEn) { Write-Host ("      [INFO] Same image (pinned tag / local build): {0} (Status: {1})" -f $t.Image, $hTxt) -ForegroundColor Yellow }
+                    else { Write-Host ("      [BİLGİ] Aynı imaj (sabit tag/yerel build): {0} (Durum: {1})" -f $t.Image, $hTxt) -ForegroundColor Yellow }
+                    $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Aynı İmaj (Sabit Tag)'; Health = $hTxt; Detail = $(if ($isEn) { 'Tag upgrade or Dockerfile rebuild required' } else { 'Tag yükseltmesi veya Dockerfile rebuild gerekli' }) })
                 }
             }
             else {
-                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Manuel / Rebuild'; Health = $hTxt; Detail = 'Registry erişilemedi veya yerel Dockerfile imajı' })
+                $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Manuel / Rebuild'; Health = $hTxt; Detail = $(if ($isEn) { 'Registry unreachable or local Dockerfile image' } else { 'Registry erişilemedi veya yerel Dockerfile imajı' }) })
             }
             $manualCnt++
         }
         else {
-            $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Manuel Gerekli'; Health = '-'; Detail = 'Kontrolcü (Compose/Deployment) bulunamadı; manuel yeniden dağıtım gerekli' })
+            $results.Add([PSCustomObject]@{ Runtime = $t.Runtime; Target = $t.Name; Method = $t.MethodLabel; Status = 'Manuel Gerekli'; Health = '-'; Detail = $(if ($isEn) { 'No controller (Compose/Deployment) found; manual redeploy required' } else { 'Kontrolcü (Compose/Deployment) bulunamadı; manuel yeniden dağıtım gerekli' }) })
             $manualCnt++
         }
     }
@@ -1412,15 +1502,25 @@ function Show-ContainerUpdateSummary {
         [PSCustomObject]$UpdateReport
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $line = '=' * 72
     $dash = '-' * 68
     Write-Host ''
     Write-Host $line -ForegroundColor Cyan
-    Write-Host '            KONTEYNER & KUBERNETES GÜNCELLEME ÖZETİ                     ' -ForegroundColor White
-    Write-Host $line -ForegroundColor Cyan
-    Write-Host ("  Güncellenen: {0}  |  Manuel/Sabit Tag: {1}  |  Hata: {2}" -f $UpdateReport.UpdatedCount, $UpdateReport.ManualCount, $UpdateReport.FailedCount) -ForegroundColor White
-    Write-Host ''
-    Write-Host ("  {0,-20} {1,-22} {2,-24} {3}" -f 'KONTEYNER / İŞ YÜKÜ', 'DURUM', 'DOĞRULAMA', 'NOT') -ForegroundColor Gray
+    if ($isEn) {
+        Write-Host '            CONTAINER & KUBERNETES UPDATE SUMMARY                       ' -ForegroundColor White
+        Write-Host $line -ForegroundColor Cyan
+        Write-Host ("  Updated: {0}  |  Manual/Pinned Tag: {1}  |  Failed: {2}" -f $UpdateReport.UpdatedCount, $UpdateReport.ManualCount, $UpdateReport.FailedCount) -ForegroundColor White
+        Write-Host ''
+        Write-Host ("  {0,-20} {1,-22} {2,-24} {3}" -f 'CONTAINER / WORKLOAD', 'STATUS', 'VERIFICATION', 'NOTE') -ForegroundColor Gray
+    }
+    else {
+        Write-Host '            KONTEYNER & KUBERNETES GÜNCELLEME ÖZETİ                     ' -ForegroundColor White
+        Write-Host $line -ForegroundColor Cyan
+        Write-Host ("  Güncellenen: {0}  |  Manuel/Sabit Tag: {1}  |  Hata: {2}" -f $UpdateReport.UpdatedCount, $UpdateReport.ManualCount, $UpdateReport.FailedCount) -ForegroundColor White
+        Write-Host ''
+        Write-Host ("  {0,-20} {1,-22} {2,-24} {3}" -f 'KONTEYNER / İŞ YÜKÜ', 'DURUM', 'DOĞRULAMA', 'NOT') -ForegroundColor Gray
+    }
     Write-Host ('  ' + $dash) -ForegroundColor DarkGray
 
     foreach ($r in @($UpdateReport.Results)) {

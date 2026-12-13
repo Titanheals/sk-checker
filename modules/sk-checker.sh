@@ -217,7 +217,11 @@ run_post_update_rescan() {
     r_start="$(date +%s)"
 
     printf '  %b====================================================================%b\n' "$C_CYAN" "$C_RESET"
-    printf '  %b[*] Güncelleme sonrası doğrulama taraması başlatılıyor...%b\n' "$C_WHITE" "$C_RESET"
+    if is_en; then
+        printf '  %b[*] Starting post-update verification scan...%b\n' "$C_WHITE" "$C_RESET"
+    else
+        printf '  %b[*] Güncelleme sonrası doğrulama taraması başlatılıyor...%b\n' "$C_WHITE" "$C_RESET"
+    fi
     printf '  %b====================================================================%b\n' "$C_CYAN" "$C_RESET"
 
     collect_system_info
@@ -226,15 +230,18 @@ run_post_update_rescan() {
     OPT_REFRESH_REPO=0
 
     if [[ "$OPT_SKIP_CVE" -eq 0 ]]; then
-        printf '  %b[1/3] Güncel paket ve CVE durumu yeniden kontrol ediliyor...%b\n' "$C_CYAN" "$C_RESET"
+        if is_en; then printf '  %b[1/3] Rechecking current packages and CVE status...%b\n' "$C_CYAN" "$C_RESET"
+        else printf '  %b[1/3] Güncel paket ve CVE durumu yeniden kontrol ediliyor...%b\n' "$C_CYAN" "$C_RESET"; fi
         run_os_cve_scan || true
     fi
     if [[ "$OPT_SKIP_SERVICES" -eq 0 ]]; then
-        printf '  %b[2/3] Servis envanteri ve maruziyet durumu yeniden kontrol ediliyor...%b\n' "$C_CYAN" "$C_RESET"
+        if is_en; then printf '  %b[2/3] Rechecking service inventory and exposure...%b\n' "$C_CYAN" "$C_RESET"
+        else printf '  %b[2/3] Servis envanteri ve maruziyet durumu yeniden kontrol ediliyor...%b\n' "$C_CYAN" "$C_RESET"; fi
         run_service_cve_scan || true
     fi
     if [[ "$OPT_SKIP_CONTAINERS" -eq 0 ]]; then
-        printf '  %b[3/3] Konteyner / Kubernetes durumu yeniden kontrol ediliyor...%b\n' "$C_CYAN" "$C_RESET"
+        if is_en; then printf '  %b[3/3] Rechecking container / Kubernetes status...%b\n' "$C_CYAN" "$C_RESET"
+        else printf '  %b[3/3] Konteyner / Kubernetes durumu yeniden kontrol ediliyor...%b\n' "$C_CYAN" "$C_RESET"; fi
         local prev_no_cache="$OPT_NO_CACHE"
         OPT_NO_CACHE=1
         run_container_cve_scan || true
@@ -260,7 +267,8 @@ invoke_auto_update_flow() {
         local tgt_cnt
         tgt_cnt="$(count_lines "${SK_WORKDIR}/cve_targets.tsv")"
         if (( tgt_cnt == 0 )); then
-            printf '  %b[OK] Distro deposunda (%s) güncellenecek CVE kodlu paket/servis yok.%b\n\n' "$C_GREEN" "$SYS_PKG_MANAGER" "$C_RESET"
+            if is_en; then printf '  %b[OK] No CVE-tagged package/service updates in distro repo (%s).%b\n\n' "$C_GREEN" "$SYS_PKG_MANAGER" "$C_RESET"
+            else printf '  %b[OK] Distro deposunda (%s) güncellenecek CVE kodlu paket/servis yok.%b\n\n' "$C_GREEN" "$SYS_PKG_MANAGER" "$C_RESET"; fi
             return 0
         fi
     fi
@@ -276,7 +284,8 @@ invoke_auto_update_flow() {
         restart_affected_services 1 || true
         show_service_restart_summary
     elif [[ "$OPT_DOWNLOAD_ONLY" -eq 0 && "$OPT_NO_RESTART" -eq 1 && "${INSTALL_OK_COUNT:-0}" -gt 0 ]]; then
-        printf '  %b[BİLGİ] --no-restart parametresi nedeniyle güncelleme sonrası servisler yeniden başlatılmadı.%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        if is_en; then printf '  %b[INFO] Services were not restarted after update due to --no-restart.%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        else printf '  %b[BİLGİ] --no-restart parametresi nedeniyle güncelleme sonrası servisler yeniden başlatılmadı.%b\n\n' "$C_DARKGRAY" "$C_RESET"; fi
     fi
 
     if [[ "$defer_post_steps" -eq 1 ]]; then
@@ -366,8 +375,13 @@ main() {
         if [[ "$OPT_JSON" -eq 1 ]]; then
             printf '{"status":"skipped","reason":"already_running","holderPid":"%s"}\n' "${SK_LOCK_HOLDER_PID:-}"
         elif [[ "$is_interactive" -eq 1 ]]; then
-            printf '  %b[UYARI] Başka bir Sk-Checker (Linux) işlemi halihazırda çalışıyor%s. Çakışmayı önlemek için bu çalıştırma atlandı.%b\n\n' \
-                "$C_YELLOW" "${SK_LOCK_HOLDER_PID:+ (PID: $SK_LOCK_HOLDER_PID)}" "$C_RESET"
+            if is_en; then
+                printf '  %b[WARN] Another Sk-Checker (Linux) instance is already running%s. Skipping this run to prevent overlap.%b\n\n' \
+                    "$C_YELLOW" "${SK_LOCK_HOLDER_PID:+ (PID: $SK_LOCK_HOLDER_PID)}" "$C_RESET"
+            else
+                printf '  %b[UYARI] Başka bir Sk-Checker (Linux) işlemi halihazırda çalışıyor%s. Çakışmayı önlemek için bu çalıştırma atlandı.%b\n\n' \
+                    "$C_YELLOW" "${SK_LOCK_HOLDER_PID:+ (PID: $SK_LOCK_HOLDER_PID)}" "$C_RESET"
+            fi
         fi
         exit 0
     fi
@@ -507,7 +521,8 @@ main() {
                     if (( os_tgt_cnt > 0 )); then
                         invoke_auto_update_flow 0 1
                     else
-                        printf '\n  %b[OK] Distro deposunda (%s) güncellenecek CVE kodlu OS paketi yok.%b\n\n' "$C_GREEN" "$SYS_PKG_MANAGER" "$C_RESET"
+                        if is_en; then printf '\n  %b[OK] No CVE-tagged OS packages to update in distro repo (%s).%b\n\n' "$C_GREEN" "$SYS_PKG_MANAGER" "$C_RESET"
+                        else printf '\n  %b[OK] Distro deposunda (%s) güncellenecek CVE kodlu OS paketi yok.%b\n\n' "$C_GREEN" "$SYS_PKG_MANAGER" "$C_RESET"; fi
                     fi
 
                     if [[ "$OPT_SKIP_CONTAINERS" -eq 0 && "${CTR_CVE_COUNT:-0}" -gt 0 ]]; then
@@ -520,14 +535,23 @@ main() {
                     fi
 
                     if [[ "$OPT_DOWNLOAD_ONLY" -eq 0 && "$OPT_WHAT_IF" -eq 0 ]] && (( ${INSTALL_OK_COUNT:-0} > 0 || ${CTR_UPD_OK_COUNT:-0} > 0 )); then
-                        printf '  %b[i] Güncel CVE durumunu doğrulamak için menüden [9] Sistemi Tekrar Tara seçeneğini kullanabilirsiniz.%b\n\n' "$C_CYAN" "$C_RESET"
+                        if is_en; then printf '  %b[i] Select [9] Rescan System from the menu to verify current CVE status.%b\n\n' "$C_CYAN" "$C_RESET"
+                        else printf '  %b[i] Güncel CVE durumunu doğrulamak için menüden [9] Sistemi Tekrar Tara seçeneğini kullanabilirsiniz.%b\n\n' "$C_CYAN" "$C_RESET"; fi
                     fi
 
                     if [[ "$OPT_DOWNLOAD_ONLY" -eq 0 && "$OPT_NO_RESTART" -eq 0 && "$OPT_WHAT_IF" -eq 0 ]]; then
                         restart_deferred_ssh_services || true
                     fi
 
-                    if ! confirm_yes_no "İşlem menüsüne dönmek ister misiniz? (E = Menü / Tekrar Tara, H = Çıkış ve Raporu Kaydet)" "Güncelleme işlemi tamamlandı; rapor kaydediliyor..."; then
+                    local ret_q ret_c
+                    if is_en; then
+                        ret_q="Do you want to return to the action menu? (Y = Menu / Rescan, N = Exit and Save Report)"
+                        ret_c="Update completed; saving report..."
+                    else
+                        ret_q="İşlem menüsüne dönmek ister misiniz? (E = Menü / Tekrar Tara, H = Çıkış ve Raporu Kaydet)"
+                        ret_c="Güncelleme işlemi tamamlandı; rapor kaydediliyor..."
+                    fi
+                    if ! confirm_yes_no "$ret_q" "$ret_c"; then
                         break
                     fi
                     ;;
@@ -535,7 +559,7 @@ main() {
                     if [[ "$OPT_SKIP_CVE" -eq 0 && -z "$OS_SCAN_ERROR" ]]; then
                         show_os_cve_report "$OPT_MAX_CVE_ROWS"
                     else
-                        write_scan_error "OsCve" "${OS_SCAN_ERROR:-OS repo/CVE taraması atlandı.}"
+                        write_scan_error "OsCve" "${OS_SCAN_ERROR:-$( is_en && echo 'OS repo/CVE scan was skipped.' || echo 'OS repo/CVE taraması atlandı.' )}"
                     fi
                     ;;
                 3)
@@ -545,28 +569,29 @@ main() {
                     if [[ "$OPT_SKIP_SERVICES" -eq 0 && -z "$SVC_SCAN_ERROR" ]]; then
                         show_service_cve_report "$OPT_MAX_CVE_ROWS"
                     else
-                        write_scan_error "Services" "${SVC_SCAN_ERROR:-Servis taraması atlandı.}"
+                        write_scan_error "Services" "${SVC_SCAN_ERROR:-$( is_en && echo 'Service scan was skipped.' || echo 'Servis taraması atlandı.' )}"
                     fi
                     ;;
                 5)
                     if [[ "$OPT_SKIP_SERVICES" -eq 0 && -z "$SVC_SCAN_ERROR" ]]; then
                         show_third_party_inventory 0
                     else
-                        write_scan_error "Services" "${SVC_SCAN_ERROR:-Servis taraması atlandı.}"
+                        write_scan_error "Services" "${SVC_SCAN_ERROR:-$( is_en && echo 'Service scan was skipped.' || echo 'Servis taraması atlandı.' )}"
                     fi
                     ;;
                 6)
                     if [[ "$OPT_SKIP_CVE" -eq 0 && -z "$OS_SCAN_ERROR" ]]; then
                         show_upgradable_packages 0
                     else
-                        write_scan_error "OsCve" "${OS_SCAN_ERROR:-OS repo/CVE taraması atlandı.}"
+                        write_scan_error "OsCve" "${OS_SCAN_ERROR:-$( is_en && echo 'OS repo/CVE scan was skipped.' || echo 'OS repo/CVE taraması atlandı.' )}"
                     fi
                     ;;
                 7)
                     if [[ "$OPT_SKIP_CONTAINERS" -eq 0 ]]; then
                         show_container_cve_report "$OPT_MAX_CVE_ROWS"
                     else
-                        printf '\n  %b[BİLGİ] Konteyner/Kubernetes taraması --skip-containers ile atlandı.%b\n\n' "$C_YELLOW" "$C_RESET"
+                        if is_en; then printf '\n  %b[INFO] Container/Kubernetes scan was skipped via --skip-containers.%b\n\n' "$C_YELLOW" "$C_RESET"
+                        else printf '\n  %b[BİLGİ] Konteyner/Kubernetes taraması --skip-containers ile atlandı.%b\n\n' "$C_YELLOW" "$C_RESET"; fi
                     fi
                     ;;
                 8)
@@ -578,14 +603,24 @@ main() {
                             update_linux_vulnerable_containers || true
                             show_linux_container_update_summary
                             if [[ "$OPT_WHAT_IF" -eq 0 && "${CTR_UPD_OK_COUNT:-0}" -gt 0 ]]; then
-                                printf '  %b[i] Güncel konteyner CVE durumunu görmek için menüden [9] Sistemi Tekrar Tara seçeneğini kullanabilirsiniz.%b\n\n' "$C_CYAN" "$C_RESET"
+                                if is_en; then printf '  %b[i] Select [9] Rescan System from the menu to check updated container CVE status.%b\n\n' "$C_CYAN" "$C_RESET"
+                                else printf '  %b[i] Güncel konteyner CVE durumunu görmek için menüden [9] Sistemi Tekrar Tara seçeneğini kullanabilirsiniz.%b\n\n' "$C_CYAN" "$C_RESET"; fi
                             fi
-                            if ! confirm_yes_no "İşlem menüsüne dönmek ister misiniz? (E = Menü / Tekrar Tara, H = Çıkış ve Raporu Kaydet)" "Konteyner güncelleme işlemi tamamlandı; rapor kaydediliyor..."; then
+                            local cret_q cret_c
+                            if is_en; then
+                                cret_q="Do you want to return to the action menu? (Y = Menu / Rescan, N = Exit and Save Report)"
+                                cret_c="Container update completed; saving report..."
+                            else
+                                cret_q="İşlem menüsüne dönmek ister misiniz? (E = Menü / Tekrar Tara, H = Çıkış ve Raporu Kaydet)"
+                                cret_c="Konteyner güncelleme işlemi tamamlandı; rapor kaydediliyor..."
+                            fi
+                            if ! confirm_yes_no "$cret_q" "$cret_c"; then
                                 break
                             fi
                         fi
                     else
-                        printf '\n  %b[BİLGİ] Konteyner/Kubernetes taraması --skip-containers ile atlandı.%b\n\n' "$C_YELLOW" "$C_RESET"
+                        if is_en; then printf '\n  %b[INFO] Container/Kubernetes scan was skipped via --skip-containers.%b\n\n' "$C_YELLOW" "$C_RESET"
+                        else printf '\n  %b[BİLGİ] Konteyner/Kubernetes taraması --skip-containers ile atlandı.%b\n\n' "$C_YELLOW" "$C_RESET"; fi
                     fi
                     ;;
                 9)

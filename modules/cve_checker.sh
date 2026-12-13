@@ -565,7 +565,11 @@ collect_non_repo_items() {
             fi
 
             if [[ "$has_apt_lists" -eq 0 ]]; then
-                printf 'APT yerel depo indeksleri (/var/lib/apt/lists) boş; doğru analiz için --refresh-repo (apt-get update) ile çalıştırın.\n' >> "${SK_WORKDIR}/warnings.txt"
+                if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                    printf 'APT local repository indexes (/var/lib/apt/lists) are empty; run with --refresh-repo (apt-get update) for accurate analysis.\n' >> "${SK_WORKDIR}/warnings.txt"
+                else
+                    printf 'APT yerel depo indeksleri (/var/lib/apt/lists) boş; doğru analiz için --refresh-repo (apt-get update) ile çalıştırın.\n' >> "${SK_WORKDIR}/warnings.txt"
+                fi
             elif has_cmd apt; then
                 local apt_list_tmp="${SK_WORKDIR}/apt_installed.txt"
                 local apt_loc_cand="${SK_WORKDIR}/apt_local_candidates.tsv"
@@ -808,15 +812,24 @@ refresh_distro_repo_silent() {
     esac
 
     if [[ "$ref_ok" -eq 1 ]]; then
-        REPO_REFRESH_STATUS="Güncellendi"
-        REPO_REFRESH_DETAIL="${pm} repo indeksleri güncellendi"
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            REPO_REFRESH_STATUS="Updated"
+            REPO_REFRESH_DETAIL="${pm} repo indexes updated"
+        else
+            REPO_REFRESH_STATUS="Güncellendi"
+            REPO_REFRESH_DETAIL="${pm} repo indeksleri güncellendi"
+        fi
         if [[ "${OPT_JSON:-0}" -eq 0 ]]; then
-            printf '      %b[OK] Distro repo metaverisi güncellendi (%s).%b\n' "$C_GREEN" "$pm" "$C_RESET"
+            if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                printf '      %b[OK] Distro repo metadata updated (%s).%b\n' "$C_GREEN" "$pm" "$C_RESET"
+            else
+                printf '      %b[OK] Distro repo metaverisi güncellendi (%s).%b\n' "$C_GREEN" "$pm" "$C_RESET"
+            fi
         fi
     else
         local err_reason=""
         if [[ "$ref_rc" -eq 126 ]]; then
-            err_reason="Root veya şifresiz sudo yetkisi yok"
+            if [[ "${SK_LANG:-tr}" == "en" ]]; then err_reason="No root or passwordless sudo privileges"; else err_reason="Root veya şifresiz sudo yetkisi yok"; fi
         elif [[ -s "$err_file" ]]; then
             err_reason="$(awk 'NF { last=$0; if ($0 ~ /^(E:|Error:|ERROR:|HATA:)/) err=$0 } END { print (err != "" ? err : last) }' "$err_file" 2>/dev/null || true)"
             err_reason="$(sanitize_tsv_field "$err_reason")"
@@ -824,19 +837,30 @@ refresh_distro_repo_silent() {
         fi
         if [[ -z "$err_reason" ]]; then
             if ! is_root; then
-                err_reason="Root yetkisi olmadan yenilenemedi"
+                if [[ "${SK_LANG:-tr}" == "en" ]]; then err_reason="Could not refresh without root privileges"; else err_reason="Root yetkisi olmadan yenilenemedi"; fi
             else
-                err_reason="Repo sunucusuna erişilemedi (kod: ${ref_rc})"
+                if [[ "${SK_LANG:-tr}" == "en" ]]; then err_reason="Could not reach repo server (code: ${ref_rc})"; else err_reason="Repo sunucusuna erişilemedi (kod: ${ref_rc})"; fi
             fi
         fi
 
-        REPO_REFRESH_STATUS="Başarısız"
-        REPO_REFRESH_DETAIL="${err_reason} (mevcut yerel önbellek kullanılıyor)"
-        printf 'Repo metaverisi yenilenemedi (%s): %s - mevcut yerel önbellek kullanılıyor.\n' "$pm" "$err_reason" >> "${SK_WORKDIR}/warnings.txt"
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            REPO_REFRESH_STATUS="Failed"
+            REPO_REFRESH_DETAIL="${err_reason} (using existing local cache)"
+            printf 'Failed to refresh repo metadata (%s): %s - using existing local cache.\n' "$pm" "$err_reason" >> "${SK_WORKDIR}/warnings.txt"
+        else
+            REPO_REFRESH_STATUS="Başarısız"
+            REPO_REFRESH_DETAIL="${err_reason} (mevcut yerel önbellek kullanılıyor)"
+            printf 'Repo metaverisi yenilenemedi (%s): %s - mevcut yerel önbellek kullanılıyor.\n' "$pm" "$err_reason" >> "${SK_WORKDIR}/warnings.txt"
+        fi
 
         if [[ "${OPT_JSON:-0}" -eq 0 ]]; then
-            printf '      %b[UYARI] Distro repo metaverisi güncellenemedi (%s): %s%b\n' "$C_YELLOW" "$pm" "$(truncate_str "$err_reason" 90)" "$C_RESET"
-            printf '              %bMevcut yerel repo önbelleği ile taramaya devam ediliyor.%b\n' "$C_DARKGRAY" "$C_RESET"
+            if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                printf '      %b[WARN] Failed to update distro repo metadata (%s): %s%b\n' "$C_YELLOW" "$pm" "$(truncate_str "$err_reason" 90)" "$C_RESET"
+                printf '             %bContinuing scan with existing local repo cache.%b\n' "$C_DARKGRAY" "$C_RESET"
+            else
+                printf '      %b[UYARI] Distro repo metaverisi güncellenemedi (%s): %s%b\n' "$C_YELLOW" "$pm" "$(truncate_str "$err_reason" 90)" "$C_RESET"
+                printf '              %bMevcut yerel repo önbelleği ile taramaya devam ediliyor.%b\n' "$C_DARKGRAY" "$C_RESET"
+            fi
         fi
     fi
     return 0
@@ -879,7 +903,11 @@ run_os_cve_scan() {
         REPO_REFRESH_STATUS="Atlandı"
         REPO_REFRESH_DETAIL="--no-refresh-repo parametresi ile atlandı"
         if [[ "${OPT_JSON:-0}" -eq 0 ]]; then
-            printf '      %b[BİLGİ] Distro repo yenilemesi atlandı (--no-refresh-repo); mevcut yerel önbellek kullanılıyor.%b\n' "$C_DARKGRAY" "$C_RESET"
+            if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                printf '      %b[INFO] Distro repo refresh skipped (--no-refresh-repo); using existing local cache.%b\n' "$C_DARKGRAY" "$C_RESET"
+            else
+                printf '      %b[BİLGİ] Distro repo yenilemesi atlandı (--no-refresh-repo); mevcut yerel önbellek kullanılıyor.%b\n' "$C_DARKGRAY" "$C_RESET"
+            fi
         fi
     fi
 
@@ -912,7 +940,11 @@ run_os_cve_scan() {
             local chk_rc=0
             LC_ALL=C "$pm" check-update -q 2>/dev/null > "$dnf_chk" || chk_rc=$?
             if [[ "$chk_rc" -ne 0 && "$chk_rc" -ne 100 && ! -s "$dnf_chk" ]]; then
-                printf '%s check-update çıkış kodu: %s\n' "$pm" "$chk_rc" >> "${SK_WORKDIR}/warnings.txt"
+                if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                    printf '%s check-update exit code: %s\n' "$pm" "$chk_rc" >> "${SK_WORKDIR}/warnings.txt"
+                else
+                    printf '%s check-update çıkış kodu: %s\n' "$pm" "$chk_rc" >> "${SK_WORKDIR}/warnings.txt"
+                fi
             fi
             parse_dnf_check_update "$dnf_chk" "$rpm_map" "$up_file"
 
@@ -1176,46 +1208,77 @@ show_os_cve_report() {
     local cve_color="$C_GREEN"; (( cve_cnt > 0 )) && cve_color="$C_RED"
     local nr_color="$C_GREEN"; (( nr_cnt > 0 )) && nr_color="$C_YELLOW"
 
-    printf '\n%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-    printf '%b          Sk Checker - Linux Distro Repo ve CVE Güvenlik Raporu         %b\n' "$C_WHITE" "$C_RESET"
-    printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-    printf '  %b%-21s%b: %b%s [%s]%b\n' "$C_GRAY" "Dağıtım / Repo" "$C_RESET" "$C_WHITE" "$SYS_OS_NAME" "$SYS_PKG_MANAGER" "$C_RESET"
-    printf '  %b%-21s%b: %b%s adet%b\n' "$C_GRAY" "Kurulu Paket Sayısı" "$C_RESET" "$C_DARKGRAY" "$OS_INSTALLED_COUNT" "$C_RESET"
+    local is_en_r=0
+    [[ "${SK_LANG:-tr}" == "en" ]] && is_en_r=1
     local tgt_cnt
     tgt_cnt="$(count_lines "${SK_WORKDIR}/cve_targets.tsv")"
     local gen_excl=$(( up_cnt - tgt_cnt ))
     (( gen_excl < 0 )) && gen_excl=0
-    printf '  %b%-21s%b: %b%s paket (Genel güncelleme: %s - kapsam dışı)%b\n' "$C_GRAY" "CVE Hedef Paketler" "$C_RESET" "$up_color" "$tgt_cnt" "$gen_excl" "$C_RESET"
-    printf '  %b%-21s%b: %b%s (Critical: %s, Important: %s)%b\n' "$C_GRAY" "Tespit Edilen CVE" "$C_RESET" "$cve_color" "$cve_cnt" "$OS_CRIT_COUNT" "$OS_IMP_COUNT" "$C_RESET"
-    printf '  %b%-21s%b: %b%s öğe (Yerel / Kilitli / Alternatif / Servis)%b\n' "$C_GRAY" "Repodan Çekilemeyen" "$C_RESET" "$nr_color" "$nr_cnt" "$C_RESET"
+
+    printf '\n%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+    if (( is_en_r == 1 )); then
+        printf '%b          Sk Checker - Linux Distro Repo & CVE Security Report          %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '  %b%-21s%b: %b%s [%s]%b\n' "$C_GRAY" "Distribution / Repo" "$C_RESET" "$C_WHITE" "$SYS_OS_NAME" "$SYS_PKG_MANAGER" "$C_RESET"
+        printf '  %b%-21s%b: %b%s installed%b\n' "$C_GRAY" "Installed Packages" "$C_RESET" "$C_DARKGRAY" "$OS_INSTALLED_COUNT" "$C_RESET"
+        printf '  %b%-21s%b: %b%s package(s) (General upgrades: %s - excluded)%b\n' "$C_GRAY" "CVE Target Packages" "$C_RESET" "$up_color" "$tgt_cnt" "$gen_excl" "$C_RESET"
+        printf '  %b%-21s%b: %b%s (Critical: %s, Important: %s)%b\n' "$C_GRAY" "Detected CVEs" "$C_RESET" "$cve_color" "$cve_cnt" "$OS_CRIT_COUNT" "$OS_IMP_COUNT" "$C_RESET"
+        printf '  %b%-21s%b: %b%s item(s) (Local / Held / External / Service)%b\n' "$C_GRAY" "Non-Repo / Held" "$C_RESET" "$nr_color" "$nr_cnt" "$C_RESET"
+    else
+        printf '%b          Sk Checker - Linux Distro Repo ve CVE Güvenlik Raporu         %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '  %b%-21s%b: %b%s [%s]%b\n' "$C_GRAY" "Dağıtım / Repo" "$C_RESET" "$C_WHITE" "$SYS_OS_NAME" "$SYS_PKG_MANAGER" "$C_RESET"
+        printf '  %b%-21s%b: %b%s adet%b\n' "$C_GRAY" "Kurulu Paket Sayısı" "$C_RESET" "$C_DARKGRAY" "$OS_INSTALLED_COUNT" "$C_RESET"
+        printf '  %b%-21s%b: %b%s paket (Genel güncelleme: %s - kapsam dışı)%b\n' "$C_GRAY" "CVE Hedef Paketler" "$C_RESET" "$up_color" "$tgt_cnt" "$gen_excl" "$C_RESET"
+        printf '  %b%-21s%b: %b%s (Critical: %s, Important: %s)%b\n' "$C_GRAY" "Tespit Edilen CVE" "$C_RESET" "$cve_color" "$cve_cnt" "$OS_CRIT_COUNT" "$OS_IMP_COUNT" "$C_RESET"
+        printf '  %b%-21s%b: %b%s öğe (Yerel / Kilitli / Alternatif / Servis)%b\n' "$C_GRAY" "Repodan Çekilemeyen" "$C_RESET" "$nr_color" "$nr_cnt" "$C_RESET"
+    fi
 
     if [[ -s "${SK_WORKDIR}/warnings.txt" ]]; then
         printf '\n'
         local w
         while IFS= read -r w; do
-            printf '  %b[UYARI] %s%b\n' "$C_YELLOW" "$w" "$C_RESET"
+            if (( is_en_r == 1 )); then printf '  %b[WARN] %s%b\n' "$C_YELLOW" "$w" "$C_RESET"; else printf '  %b[UYARI] %s%b\n' "$C_YELLOW" "$w" "$C_RESET"; fi
         done < "${SK_WORKDIR}/warnings.txt"
     fi
 
-    printf '\n  %bGÜVENLİK / CVE DETAYLARI:%b\n' "$C_WHITE" "$C_RESET"
+    if (( is_en_r == 1 )); then
+        printf '\n  %bSECURITY / CVE DETAILS:%b\n' "$C_WHITE" "$C_RESET"
+    else
+        printf '\n  %bGÜVENLİK / CVE DETAYLARI:%b\n' "$C_WHITE" "$C_RESET"
+    fi
     printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
 
     if (( cve_cnt > 0 )); then
-        printf '  %b%-18s %-10s %-18s %-8s %s%b\n' "$C_GRAY" "CVE / KAYIT" "ÖNEM" "PAKET" "REPO" "HEDEF SÜRÜM" "$C_RESET"
+        if (( is_en_r == 1 )); then
+            printf '  %b%-18s %-10s %-18s %-8s %s%b\n' "$C_GRAY" "CVE / ENTRY" "SEVERITY" "PACKAGE" "REPO" "TARGET VERSION" "$C_RESET"
+        else
+            printf '  %b%-18s %-10s %-18s %-8s %s%b\n' "$C_GRAY" "CVE / KAYIT" "ÖNEM" "PAKET" "REPO" "HEDEF SÜRÜM" "$C_RESET"
+        fi
         printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
 
         local shown=0
         local cve sev cvss pkg cur fix repo can_pull rst st reason url title
         while IFS=$'\t' read -r cve sev cvss pkg cur fix repo can_pull rst st reason url title; do
             if (( max_rows > 0 && shown >= max_rows )); then
-                printf '  %b... ve %d kayıt daha. Tümünü görmek için --max-cve-rows 0 kullanın.%b\n' "$C_DARKGRAY" $(( cve_cnt - shown )) "$C_RESET"
+                if (( is_en_r == 1 )); then
+                    printf '  %b... and %d more entry/entries. Use --max-cve-rows 0 to view all.%b\n' "$C_DARKGRAY" $(( cve_cnt - shown )) "$C_RESET"
+                else
+                    printf '  %b... ve %d kayıt daha. Tümünü görmek için --max-cve-rows 0 kullanın.%b\n' "$C_DARKGRAY" $(( cve_cnt - shown )) "$C_RESET"
+                fi
                 break
             fi
             local sev_c="$C_GRAY"
             [[ "$sev" == "Critical" ]] && sev_c="$C_RED"
             [[ "$sev" == "Important" ]] && sev_c="$C_YELLOW"
-            local r_txt="Mevcut" r_c="$C_GREEN"
-            if [[ "$can_pull" -eq 0 ]]; then r_txt="YOK"; r_c="$C_RED"; fi
+            local r_txt r_c="$C_GREEN"
+            if (( is_en_r == 1 )); then
+                r_txt="Avail"
+                if [[ "$can_pull" -eq 0 ]]; then r_txt="NONE"; r_c="$C_RED"; fi
+            else
+                r_txt="Mevcut"
+                if [[ "$can_pull" -eq 0 ]]; then r_txt="YOK"; r_c="$C_RED"; fi
+            fi
             local pkg_s
             pkg_s="$(truncate_str "$pkg" 17)"
             local cve_s
@@ -1226,7 +1289,11 @@ show_os_cve_report() {
             shown=$(( shown + 1 ))
         done < "$cve_file"
     else
-        printf '  %b[OK] Distro depolarında eksik güvenlik/CVE kaydı tespit edilmedi.%b\n' "$C_GREEN" "$C_RESET"
+        if (( is_en_r == 1 )); then
+            printf '  %b[OK] No missing security/CVE entries detected in distro repositories.%b\n' "$C_GREEN" "$C_RESET"
+        else
+            printf '  %b[OK] Distro depolarında eksik güvenlik/CVE kaydı tespit edilmedi.%b\n' "$C_GREEN" "$C_RESET"
+        fi
     fi
 
     printf '%b%s%b\n\n' "$C_CYAN" "$line" "$C_RESET"
@@ -1239,6 +1306,8 @@ show_non_repo_report() {
     local merged="${SK_WORKDIR}/non_repo_merged.tsv"
     local line="========================================================================"
     local dash="--------------------------------------------------------------------"
+    local is_en_r=0
+    [[ "${SK_LANG:-tr}" == "en" ]] && is_en_r=1
 
     cat "$nr_file" "$fail_file" 2>/dev/null | awk -F'\t' '!seen[$1 "|" $3]++' > "$merged"
     local total
@@ -1246,12 +1315,22 @@ show_non_repo_report() {
     local cnt_c="$C_GREEN"; (( total > 0 )) && cnt_c="$C_YELLOW"
 
     printf '\n%b%s%b\n' "$C_YELLOW" "$line" "$C_RESET"
-    printf '%b         Sk Checker - REPODAN ÇEKİLEMEYEN / MANUEL ÖĞE LİSTESİ          %b\n' "$C_WHITE" "$C_RESET"
-    printf '%b%s%b\n' "$C_YELLOW" "$line" "$C_RESET"
-    printf '  %bToplam Repodan Çekilemeyen Öğe: %s%b\n' "$cnt_c" "$total" "$C_RESET"
+    if (( is_en_r == 1 )); then
+        printf '%b           Sk Checker - NON-REPO / HELD / MANUAL ITEMS LIST             %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_YELLOW" "$line" "$C_RESET"
+        printf '  %bTotal Non-Repo / Held Items: %s%b\n' "$cnt_c" "$total" "$C_RESET"
+    else
+        printf '%b         Sk Checker - REPODAN ÇEKİLEMEYEN / MANUEL ÖĞE LİSTESİ          %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_YELLOW" "$line" "$C_RESET"
+        printf '  %bToplam Repodan Çekilemeyen Öğe: %s%b\n' "$cnt_c" "$total" "$C_RESET"
+    fi
 
     if (( total == 0 )); then
-        printf '  %b[OK] Tüm kurulu paketler ve servisler distro depoları üzerinden yönetilmektedir.%b\n' "$C_GREEN" "$C_RESET"
+        if (( is_en_r == 1 )); then
+            printf '  %b[OK] All installed packages and services are managed by distro repositories.%b\n' "$C_GREEN" "$C_RESET"
+        else
+            printf '  %b[OK] Tüm kurulu paketler ve servisler distro depoları üzerinden yönetilmektedir.%b\n' "$C_GREEN" "$C_RESET"
+        fi
         printf '%b%s%b\n\n' "$C_YELLOW" "$line" "$C_RESET"
         return 0
     fi
@@ -1269,15 +1348,25 @@ show_non_repo_report() {
     for cat_name in "${categories[@]}"; do
         local cat_count
         cat_count="$(awk -F'\t' -v c="$cat_name" '$3 == c { n++ } END { print n+0 }' "$merged")"
-        printf '  %b[%s] (%d adet)%b\n' "$C_CYAN" "$cat_name" "$cat_count" "$C_RESET"
-        printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
-        printf '  %b%-24s %-15s %s%b\n' "$C_GRAY" "AD / PAKET" "SÜRÜM" "NEDEN" "$C_RESET"
+        if (( is_en_r == 1 )); then
+            printf '  %b[%s] (%d item(s))%b\n' "$C_CYAN" "$cat_name" "$cat_count" "$C_RESET"
+            printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
+            printf '  %b%-24s %-15s %s%b\n' "$C_GRAY" "NAME / PACKAGE" "VERSION" "REASON" "$C_RESET"
+        else
+            printf '  %b[%s] (%d adet)%b\n' "$C_CYAN" "$cat_name" "$cat_count" "$C_RESET"
+            printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
+            printf '  %b%-24s %-15s %s%b\n' "$C_GRAY" "AD / PAKET" "SÜRÜM" "NEDEN" "$C_RESET"
+        fi
 
         local name ver cat src reason action
         while IFS=$'\t' read -r name ver cat src reason action; do
             [[ "$cat" != "$cat_name" ]] && continue
             if (( max_rows > 0 && shown >= max_rows )); then
-                printf '  %b... ve %d öğe daha.%b\n' "$C_DARKGRAY" $(( total - shown )) "$C_RESET"
+                if (( is_en_r == 1 )); then
+                    printf '  %b... and %d more item(s).%b\n' "$C_DARKGRAY" $(( total - shown )) "$C_RESET"
+                else
+                    printf '  %b... ve %d öğe daha.%b\n' "$C_DARKGRAY" $(( total - shown )) "$C_RESET"
+                fi
                 break 2
             fi
             local n_s v_s
@@ -1285,7 +1374,11 @@ show_non_repo_report() {
             v_s="$(truncate_str "$ver" 14)"
             printf '  %b%-24s %-15s %s%b\n' "$C_WHITE" "$n_s" "$v_s" "$reason" "$C_RESET"
             if [[ -n "$action" ]]; then
-                printf '    %b-> Öneri: %s%b\n' "$C_DARKGRAY" "$action" "$C_RESET"
+                if (( is_en_r == 1 )); then
+                    printf '    %b-> Action: %s%b\n' "$C_DARKGRAY" "$action" "$C_RESET"
+                else
+                    printf '    %b-> Öneri: %s%b\n' "$C_DARKGRAY" "$action" "$C_RESET"
+                fi
             fi
             shown=$(( shown + 1 ))
         done < "$merged"
@@ -1300,42 +1393,70 @@ show_upgradable_packages() {
     local tgt_file="${SK_WORKDIR}/cve_targets.tsv"
     local line="========================================================================"
     local dash="--------------------------------------------------------------------"
+    local is_en_r=0
+    [[ "${SK_LANG:-tr}" == "en" ]] && is_en_r=1
     local total
     total="$(count_lines "$tgt_file")"
     local general_excluded=$(( OS_UPGRADABLE_COUNT - total ))
     (( general_excluded < 0 )) && general_excluded=0
 
     printf '\n%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-    printf '%b     Sk Checker - Distro Reposundan Güncellenecek CVE Paketleri         %b\n' "$C_WHITE" "$C_RESET"
-    printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-    printf '  %bCVE Hedef Paket: %d  |  Kapsam Dışı Genel Güncelleme: %d  |  Repo: %s%b\n' \
-        "$C_GRAY" "$total" "$general_excluded" "$SYS_PKG_MANAGER" "$C_RESET"
+    if (( is_en_r == 1 )); then
+        printf '%b        Sk Checker - Updatable CVE Packages from Distro Repo            %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '  %bCVE Target Packages: %d  |  Excluded General Upgrades: %d  |  Repo: %s%b\n' \
+            "$C_GRAY" "$total" "$general_excluded" "$SYS_PKG_MANAGER" "$C_RESET"
+    else
+        printf '%b     Sk Checker - Distro Reposundan Güncellenecek CVE Paketleri         %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '  %bCVE Hedef Paket: %d  |  Kapsam Dışı Genel Güncelleme: %d  |  Repo: %s%b\n' \
+            "$C_GRAY" "$total" "$general_excluded" "$SYS_PKG_MANAGER" "$C_RESET"
+    fi
 
     if (( total == 0 )); then
-        printf '  %b[OK] Distro deposunda CVE kodu içeren bekleyen paket güncellemesi yok.%b\n' "$C_GREEN" "$C_RESET"
+        if (( is_en_r == 1 )); then
+            printf '  %b[OK] No pending package updates with CVE IDs in distro repos.%b\n' "$C_GREEN" "$C_RESET"
+        else
+            printf '  %b[OK] Distro deposunda CVE kodu içeren bekleyen paket güncellemesi yok.%b\n' "$C_GREEN" "$C_RESET"
+        fi
         printf '%b%s%b\n\n' "$C_CYAN" "$line" "$C_RESET"
         return 0
     fi
 
-    printf '\n  %b%-20s %-14s %-7s %-9s %s%b\n' "$C_GRAY" "PAKET" "HEDEF SÜRÜM" "CVE" "RESTART" "CVE KODLARI" "$C_RESET"
+    if (( is_en_r == 1 )); then
+        printf '\n  %b%-20s %-14s %-7s %-9s %s%b\n' "$C_GRAY" "PACKAGE" "TARGET VER" "CVE" "RESTART" "CVE IDS" "$C_RESET"
+    else
+        printf '\n  %b%-20s %-14s %-7s %-9s %s%b\n' "$C_GRAY" "PAKET" "HEDEF SÜRÜM" "CVE" "RESTART" "CVE KODLARI" "$C_RESET"
+    fi
     printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
 
     local shown=0
     local pkg cur cand repo arch cve_cnt rst req_rst sev sample
     while IFS=$'\t' read -r pkg cur cand repo arch cve_cnt rst req_rst sev sample; do
         if (( max_rows > 0 && shown >= max_rows )); then
-            printf '  %b... ve %d paket daha.%b\n' "$C_DARKGRAY" $(( total - shown )) "$C_RESET"
+            if (( is_en_r == 1 )); then
+                printf '  %b... and %d more package(s).%b\n' "$C_DARKGRAY" $(( total - shown )) "$C_RESET"
+            else
+                printf '  %b... ve %d paket daha.%b\n' "$C_DARKGRAY" $(( total - shown )) "$C_RESET"
+            fi
             break
         fi
-        local p_s n_s smp_s rst_c="$C_GREEN"
+        local p_s n_s smp_s rst_c="$C_GREEN" rst_disp="$rst"
         p_s="$(truncate_str "$pkg" 19)"
         n_s="$(truncate_str "$cand" 13)"
         smp_s="$(truncate_str "$sample" 24)"
         [[ "$rst" == "Evet" ]] && rst_c="$C_RED"
         [[ "$rst" == "Muhtemel" ]] && rst_c="$C_YELLOW"
+        if (( is_en_r == 1 )); then
+            case "$rst" in
+                Evet)     rst_disp="Yes" ;;
+                Muhtemel) rst_disp="Likely" ;;
+                Hayır)    rst_disp="No" ;;
+            esac
+        fi
 
         printf '  %b%-20s %-14s%b %b%-7s%b %b%-9s%b %b%s%b\n' \
-            "$C_WHITE" "$p_s" "$n_s" "$C_RESET" "$C_RED" "${cve_cnt} CVE" "$C_RESET" "$rst_c" "$rst" "$C_RESET" "$C_YELLOW" "$smp_s" "$C_RESET"
+            "$C_WHITE" "$p_s" "$n_s" "$C_RESET" "$C_RED" "${cve_cnt} CVE" "$C_RESET" "$rst_c" "$rst_disp" "$C_RESET" "$C_YELLOW" "$smp_s" "$C_RESET"
         shown=$(( shown + 1 ))
     done < "$tgt_file"
 

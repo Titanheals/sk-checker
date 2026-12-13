@@ -7,6 +7,47 @@ is_en() {
     [[ "${SK_LANG:-tr}" == "en" ]]
 }
 
+# İç mantığı (TSV karşılaştırmaları) bozmadan durum/sağlık etiketlerini İngilizce modda çevirir
+sk_disp_status() {
+    local val="${1:-}"
+    if ! is_en || [[ -z "$val" ]]; then
+        printf '%s' "$val"
+        return 0
+    fi
+    case "$val" in
+        "Güncellendi")                printf 'Updated' ;;
+        "Kuruldu")                    printf 'Installed' ;;
+        "İndirildi")                  printf 'Downloaded' ;;
+        "Zaten Güncel")               printf 'Already Up-to-Date' ;;
+        "Simüle Edildi")              printf 'Simulated' ;;
+        "Yetki Yok")                  printf 'No Privileges' ;;
+        "Repodan Çekilemedi")         printf 'Repo Pull Failed' ;;
+        "Yeniden Başlatıldı")         printf 'Restarted' ;;
+        "Atlandı (Kritik)")           printf 'Skipped (Critical)' ;;
+        "Atlandı (SSH)")              printf 'Skipped (SSH)' ;;
+        "Atlandı (SSH - Manuel)")     printf 'Skipped (SSH - Manual)' ;;
+        "Hata (Çalışmıyor)")          printf 'Error (Not Running)' ;;
+        "Hata (Geri Alındı)")         printf 'Error (Rolled Back)' ;;
+        "Aynı İmaj (Sabit Tag)")      printf 'Same Image (Pinned Tag)' ;;
+        "Manuel Gerekli")             printf 'Manual Required' ;;
+        "Hata")                       printf 'Error' ;;
+        "Eksik")                      printf 'Missing' ;;
+        "Yamalı")                     printf 'Patched' ;;
+        "Evet")                       printf 'Yes' ;;
+        "Hayır")                      printf 'No' ;;
+        "Muhtemel")                   printf 'Likely' ;;
+        "Bilinmiyor")                 printf 'Unknown' ;;
+        "Dokunulmadı (Aktif)")        printf 'Untouched (Active)' ;;
+        "Simülasyon")                 printf 'Simulation' ;;
+        "Çalışıyor (Doğrulandı)")     printf 'Running (Verified)' ;;
+        "Çalışıyor (Dokunulmadı)")    printf 'Running (Untouched)' ;;
+        "Çalışıyor ("*)               printf 'Running (%s' "${val#Çalışıyor (}" ;;
+        "ÇALIŞMIYOR ("*)              printf 'NOT RUNNING (%s' "${val#ÇALIŞMIYOR (}" ;;
+        "ÇALIŞMIYOR")                 printf 'NOT RUNNING' ;;
+        *)                            printf '%s' "$val" ;;
+    esac
+}
+
 lang_config_path() {
     printf '%s/config/lang.conf' "${SK_ROOT_DIR:-.}"
 }
@@ -480,67 +521,117 @@ confirm_repo_install() {
     local dash="--------------------------------------------------------------------"
 
     if (( tgt_cnt == 0 )); then
-        printf '\n  %b[OK] Distro deposundan (%s) kurulacak CVE kodlu paket/servis güncellemesi yok.%b\n' "$C_GREEN" "$SYS_PKG_MANAGER" "$C_RESET"
-        if (( nr_cnt > 0 )); then
-            printf '  %b[i]  Ancak repodan çekilemeyen %d adet öğe var; görmek için menüden [3] seçin.%b\n' "$C_YELLOW" "$nr_cnt" "$C_RESET"
+        if is_en; then
+            printf '\n  %b[OK] No CVE-tagged package/service updates to install from distro repo (%s).%b\n' "$C_GREEN" "$SYS_PKG_MANAGER" "$C_RESET"
+            if (( nr_cnt > 0 )); then
+                printf '  %b[i]  However, %d non-repo/held item(s) exist; select [3] from the menu to view.%b\n' "$C_YELLOW" "$nr_cnt" "$C_RESET"
+            fi
+        else
+            printf '\n  %b[OK] Distro deposundan (%s) kurulacak CVE kodlu paket/servis güncellemesi yok.%b\n' "$C_GREEN" "$SYS_PKG_MANAGER" "$C_RESET"
+            if (( nr_cnt > 0 )); then
+                printf '  %b[i]  Ancak repodan çekilemeyen %d adet öğe var; görmek için menüden [3] seçin.%b\n' "$C_YELLOW" "$nr_cnt" "$C_RESET"
+            fi
         fi
         printf '\n'
         return 1
     fi
 
     printf '\n%b%s%b\n' "$C_YELLOW" "$line" "$C_RESET"
-    printf '%b       OTOMATİK CVE GÜNCELLEME ONAYI (DİSTRO REPOSU: %s)        %b\n' "$C_WHITE" "$SYS_PKG_MANAGER" "$C_RESET"
-    printf '%b%s%b\n' "$C_YELLOW" "$line" "$C_RESET"
-    printf '  %b[Yalnızca CVE Kodlu Hedef Paketler (%d adet) - Genel Güncellemeler Hariç]%b\n' "$C_CYAN" "$tgt_cnt" "$C_RESET"
-    printf '  %b%-20s %-14s %-8s %-10s %s%b\n' "$C_GRAY" "PAKET" "HEDEF SÜRÜM" "CVE" "RESTART" "CVE KODLARI" "$C_RESET"
+    if is_en; then
+        printf '%b       AUTOMATIC CVE UPDATE CONFIRMATION (DISTRO REPO: %s)         %b\n' "$C_WHITE" "$SYS_PKG_MANAGER" "$C_RESET"
+        printf '%b%s%b\n' "$C_YELLOW" "$line" "$C_RESET"
+        printf '  %b[CVE-Tagged Target Packages Only (%d) - General Upgrades Excluded]%b\n' "$C_CYAN" "$tgt_cnt" "$C_RESET"
+        printf '  %b%-20s %-14s %-8s %-10s %s%b\n' "$C_GRAY" "PACKAGE" "TARGET VER" "CVE" "RESTART" "CVE IDS" "$C_RESET"
+    else
+        printf '%b       OTOMATİK CVE GÜNCELLEME ONAYI (DİSTRO REPOSU: %s)        %b\n' "$C_WHITE" "$SYS_PKG_MANAGER" "$C_RESET"
+        printf '%b%s%b\n' "$C_YELLOW" "$line" "$C_RESET"
+        printf '  %b[Yalnızca CVE Kodlu Hedef Paketler (%d adet) - Genel Güncellemeler Hariç]%b\n' "$C_CYAN" "$tgt_cnt" "$C_RESET"
+        printf '  %b%-20s %-14s %-8s %-10s %s%b\n' "$C_GRAY" "PAKET" "HEDEF SÜRÜM" "CVE" "RESTART" "CVE KODLARI" "$C_RESET"
+    fi
     printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
 
     local shown=0
     local pkg cur cand repo arch cve_cnt rst req_rst sev sample
     while IFS=$'\t' read -r pkg cur cand repo arch cve_cnt rst req_rst sev sample; do
         if (( shown >= 20 )); then
-            printf '  %b... ve %d CVE paketi daha.%b\n' "$C_DARKGRAY" $(( tgt_cnt - shown )) "$C_RESET"
+            if is_en; then
+                printf '  %b... and %d more CVE package(s).%b\n' "$C_DARKGRAY" $(( tgt_cnt - shown )) "$C_RESET"
+            else
+                printf '  %b... ve %d CVE paketi daha.%b\n' "$C_DARKGRAY" $(( tgt_cnt - shown )) "$C_RESET"
+            fi
             break
         fi
-        local rst_c="$C_GREEN"
+        local rst_c="$C_GREEN" rst_d="$rst"
         [[ "$rst" == "Evet" ]] && rst_c="$C_RED"
         [[ "$rst" == "Muhtemel" ]] && rst_c="$C_YELLOW"
+        if is_en; then
+            case "$rst" in Evet) rst_d="Yes" ;; Muhtemel) rst_d="Likely" ;; Hayır) rst_d="No" ;; esac
+        fi
         printf '  %b%-20s %-14s%b %b%-8s%b %b%-10s%b %b%s%b\n' \
             "$C_WHITE" "$(truncate_str "$pkg" 19)" "$(truncate_str "$cand" 13)" "$C_RESET" \
-            "$C_RED" "${cve_cnt} CVE" "$C_RESET" "$rst_c" "$rst" "$C_RESET" \
+            "$C_RED" "${cve_cnt} CVE" "$C_RESET" "$rst_c" "$rst_d" "$C_RESET" \
             "$C_YELLOW" "$(truncate_str "$sample" 22)" "$C_RESET"
         shown=$(( shown + 1 ))
     done < "$tgt_file"
 
     if [[ "$SYS_PKG_MANAGER" == "pacman" ]]; then
-        printf '\n  %b[NOT] Arch/pacman üzerinde yalnızca CVE paketleri (pacman -S) hedeflenir; kısmi güncelleme bağımlılık notuna dikkat edin.%b\n' "$C_YELLOW" "$C_RESET"
+        if is_en; then
+            printf '\n  %b[NOTE] On Arch/pacman only CVE packages (pacman -S) are targeted; be mindful of partial upgrade dependencies.%b\n' "$C_YELLOW" "$C_RESET"
+        else
+            printf '\n  %b[NOT] Arch/pacman üzerinde yalnızca CVE paketleri (pacman -S) hedeflenir; kısmi güncelleme bağımlılık notuna dikkat edin.%b\n' "$C_YELLOW" "$C_RESET"
+        fi
     elif [[ "$SYS_PKG_MANAGER" == "rpm-ostree" ]]; then
-        printf '\n  %b[NOT] Atomik ostree sistemlerde güncelleme temel imaj üzerinden uygulanır ve yeniden başlatma gerektirir.%b\n' "$C_YELLOW" "$C_RESET"
+        if is_en; then
+            printf '\n  %b[NOTE] On atomic ostree systems updates apply to the base image and require a reboot.%b\n' "$C_YELLOW" "$C_RESET"
+        else
+            printf '\n  %b[NOT] Atomik ostree sistemlerde güncelleme temel imaj üzerinden uygulanır ve yeniden başlatma gerektirir.%b\n' "$C_YELLOW" "$C_RESET"
+        fi
     fi
 
     if (( nr_cnt > 0 )); then
-        printf '\n  %b[!] BİLGİ: %d adet öğe distro reposunda olmadığı/kilitli olduğu için BU İŞLEME DAHİL DEĞİLDİR.%b\n' "$C_YELLOW" "$nr_cnt" "$C_RESET"
-        printf '      %b(Menüden [3] ile repodan çekilemeyen öğelerin tam listesini görebilirsiniz.)%b\n' "$C_DARKGRAY" "$C_RESET"
+        if is_en; then
+            printf '\n  %b[!] INFO: %d item(s) are NOT included because they are non-repo or held.%b\n' "$C_YELLOW" "$nr_cnt" "$C_RESET"
+            printf '      %b(Select [3] from the menu to see the full list of non-repo items.)%b\n' "$C_DARKGRAY" "$C_RESET"
+        else
+            printf '\n  %b[!] BİLGİ: %d adet öğe distro reposunda olmadığı/kilitli olduğu için BU İŞLEME DAHİL DEĞİLDİR.%b\n' "$C_YELLOW" "$nr_cnt" "$C_RESET"
+            printf '      %b(Menüden [3] ile repodan çekilemeyen öğelerin tam listesini görebilirsiniz.)%b\n' "$C_DARKGRAY" "$C_RESET"
+        fi
     fi
 
     if [[ "$SYS_IS_ROOT" -eq 0 ]]; then
-        printf '\n  %b[UYARI] Oturum root yetkisinde değil!%b\n' "$C_RED" "$C_RESET"
-        if [[ "$SYS_HAS_SUDO" -eq 1 ]]; then
-            printf '          %bKurulum sırasında sudo şifresi istenebilir.%b\n' "$C_DARKGRAY" "$C_RESET"
+        if is_en; then
+            printf '\n  %b[WARN] Session is not running as root!%b\n' "$C_RED" "$C_RESET"
+            if [[ "$SYS_HAS_SUDO" -eq 1 ]]; then
+                printf '         %bA sudo password may be prompted during installation.%b\n' "$C_DARKGRAY" "$C_RESET"
+            else
+                printf '         %bsudo not found; package installation may fail due to permissions.%b\n' "$C_DARKGRAY" "$C_RESET"
+            fi
         else
-            printf '          %bsudo bulunamadı; paket kurulumu yetki hatası verebilir.%b\n' "$C_DARKGRAY" "$C_RESET"
+            printf '\n  %b[UYARI] Oturum root yetkisinde değil!%b\n' "$C_RED" "$C_RESET"
+            if [[ "$SYS_HAS_SUDO" -eq 1 ]]; then
+                printf '          %bKurulum sırasında sudo şifresi istenebilir.%b\n' "$C_DARKGRAY" "$C_RESET"
+            else
+                printf '          %bsudo bulunamadı; paket kurulumu yetki hatası verebilir.%b\n' "$C_DARKGRAY" "$C_RESET"
+            fi
         fi
     fi
 
     if [[ "${OPT_DOWNLOAD_ONLY:-0}" -eq 1 ]]; then
-        printf '\n  %b[i] --download-only aktif: paketler yalnızca indirilecek, kurulum ve servis yeniden başlatma yapılmayacak.%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        if is_en; then printf '\n  %b[i] --download-only active: packages will only be downloaded; no install or service restart.%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        else printf '\n  %b[i] --download-only aktif: paketler yalnızca indirilecek, kurulum ve servis yeniden başlatma yapılmayacak.%b\n\n' "$C_DARKGRAY" "$C_RESET"; fi
     elif [[ "${OPT_NO_RESTART:-0}" -eq 1 ]]; then
-        printf '\n  %b[i] --no-restart aktif: kurulum sonrası ilgili servisler yeniden başlatılmayacak.%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        if is_en; then printf '\n  %b[i] --no-restart active: affected services will not be restarted after installation.%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        else printf '\n  %b[i] --no-restart aktif: kurulum sonrası ilgili servisler yeniden başlatılmayacak.%b\n\n' "$C_DARKGRAY" "$C_RESET"; fi
     else
-        printf '\n  %b[i] Kurulum sonrası etkilenen aktif servisler otomatik yeniden başlatılır (sistem reboot edilmez).%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        if is_en; then printf '\n  %b[i] Affected active services are restarted automatically after installation (no system reboot).%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        else printf '\n  %b[i] Kurulum sonrası etkilenen aktif servisler otomatik yeniden başlatılır (sistem reboot edilmez).%b\n\n' "$C_DARKGRAY" "$C_RESET"; fi
     fi
 
-    confirm_yes_no "Yalnızca yukarıdaki CVE kodlu paketleri distro reposundan (${SYS_PKG_MANAGER}) çekip kurmak istiyor musunuz?" "Otomatik CVE güncellemesi iptal edildi."
+    if is_en; then
+        confirm_yes_no "Do you want to install only the CVE-tagged packages above from distro repo (${SYS_PKG_MANAGER})?" "Automatic CVE update cancelled."
+    else
+        confirm_yes_no "Yalnızca yukarıdaki CVE kodlu paketleri distro reposundan (${SYS_PKG_MANAGER}) çekip kurmak istiyor musunuz?" "Otomatik CVE güncellemesi iptal edildi."
+    fi
 }
 
 show_install_summary() {
@@ -550,11 +641,19 @@ show_install_summary() {
     local dash="--------------------------------------------------------------------"
 
     printf '\n%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-    printf '%b             OTOMATİK GÜNCELLEME KURULUM ÖZETİ (%s)              %b\n' "$C_WHITE" "$SYS_PKG_MANAGER" "$C_RESET"
-    printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-    printf '  %bKurulan/İndirilen: %d  |  Zaten Güncel: %d  |  Repodan Çekilemeyen/Hata: %d%b\n\n' \
-        "$C_WHITE" "$INSTALL_OK_COUNT" "$INSTALL_ALREADY_COUNT" "$INSTALL_FAILED_COUNT" "$C_RESET"
-    printf '  %b%-22s %-20s %s%b\n' "$C_GRAY" "PAKET" "DURUM" "NOT" "$C_RESET"
+    if is_en; then
+        printf '%b             AUTOMATIC UPDATE INSTALLATION SUMMARY (%s)          %b\n' "$C_WHITE" "$SYS_PKG_MANAGER" "$C_RESET"
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '  %bInstalled/Downloaded: %d  |  Already Current: %d  |  Failed/Non-Repo: %d%b\n\n' \
+            "$C_WHITE" "$INSTALL_OK_COUNT" "$INSTALL_ALREADY_COUNT" "$INSTALL_FAILED_COUNT" "$C_RESET"
+        printf '  %b%-22s %-20s %s%b\n' "$C_GRAY" "PACKAGE" "STATUS" "NOTE" "$C_RESET"
+    else
+        printf '%b             OTOMATİK GÜNCELLEME KURULUM ÖZETİ (%s)              %b\n' "$C_WHITE" "$SYS_PKG_MANAGER" "$C_RESET"
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '  %bKurulan/İndirilen: %d  |  Zaten Güncel: %d  |  Repodan Çekilemeyen/Hata: %d%b\n\n' \
+            "$C_WHITE" "$INSTALL_OK_COUNT" "$INSTALL_ALREADY_COUNT" "$INSTALL_FAILED_COUNT" "$C_RESET"
+        printf '  %b%-22s %-20s %s%b\n' "$C_GRAY" "PAKET" "DURUM" "NOT" "$C_RESET"
+    fi
     printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
 
     local pkg src st code req_r rst_l msg
@@ -566,14 +665,18 @@ show_install_summary() {
         esac
         printf '  %b%-22s%b %b%-20s%b %b%s%b\n' \
             "$C_WHITE" "$(truncate_str "$pkg" 21)" "$C_RESET" \
-            "$st_c" "$(truncate_str "$st" 19)" "$C_RESET" \
+            "$st_c" "$(truncate_str "$(sk_disp_status "$st")" 19)" "$C_RESET" \
             "$C_DARKGRAY" "$(truncate_str "$msg" 36)" "$C_RESET"
     done < "$res_file"
 
     if [[ -s "$fail_nr" ]]; then
         local f_cnt
         f_cnt="$(count_lines "$fail_nr")"
-        printf '\n  %b[!] Kurulum sırasında repodan çekilemeyen %d paket tespit edildi:%b\n' "$C_RED" "$f_cnt" "$C_RESET"
+        if is_en; then
+            printf '\n  %b[!] %d package(s) could not be pulled from repo during installation:%b\n' "$C_RED" "$f_cnt" "$C_RESET"
+        else
+            printf '\n  %b[!] Kurulum sırasında repodan çekilemeyen %d paket tespit edildi:%b\n' "$C_RED" "$f_cnt" "$C_RESET"
+        fi
         local fn fv fc fs fr fa
         while IFS=$'\t' read -r fn fv fc fs fr fa; do
             printf '      %b* %-20s -> %s%b\n' "$C_YELLOW" "$fn" "$fr" "$C_RESET"
@@ -590,24 +693,38 @@ show_service_restart_summary() {
 
     if [[ ! -s "$rst_file" ]]; then
         if [[ -s "${SK_WORKDIR}/pending_ssh_restarts.tsv" ]]; then
-            printf '  %b[i] SSH servisi doğrulama taraması tamamlandıktan sonra yeniden başlatılmak üzere sıraya alındı.%b\n\n' "$C_YELLOW" "$C_RESET"
+            if is_en; then printf '  %b[i] SSH service is queued to restart after the verification scan completes.%b\n\n' "$C_YELLOW" "$C_RESET"
+            else printf '  %b[i] SSH servisi doğrulama taraması tamamlandıktan sonra yeniden başlatılmak üzere sıraya alındı.%b\n\n' "$C_YELLOW" "$C_RESET"; fi
         elif [[ "${SVC_DAEMON_REEXEC:-0}" -eq 1 ]]; then
-            printf '  %b[OK] systemd daemon-reexec uygulandı; ek yeniden başlatılacak aktif servis bulunmadı.%b\n\n' "$C_GREEN" "$C_RESET"
+            if is_en; then printf '  %b[OK] systemd daemon-reexec applied; no additional active services require restart.%b\n\n' "$C_GREEN" "$C_RESET"
+            else printf '  %b[OK] systemd daemon-reexec uygulandı; ek yeniden başlatılacak aktif servis bulunmadı.%b\n\n' "$C_GREEN" "$C_RESET"; fi
         else
-            printf '  %b[OK] Güncellemeden etkilenen yeniden başlatılacak aktif servis bulunmadı (reboot gerekmez).%b\n\n' "$C_GREEN" "$C_RESET"
+            if is_en; then printf '  %b[OK] No affected active services require restart (no reboot needed).%b\n\n' "$C_GREEN" "$C_RESET"
+            else printf '  %b[OK] Güncellemeden etkilenen yeniden başlatılacak aktif servis bulunmadı (reboot gerekmez).%b\n\n' "$C_GREEN" "$C_RESET"; fi
         fi
         return 0
     fi
 
     printf '\n%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-    printf '%b              SERVİS YENİDEN BAŞLATMA ÖZETİ (%s)                %b\n' "$C_WHITE" "$SYS_INIT_SYSTEM" "$C_RESET"
-    printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-    printf '  %bYeniden Başlatılan: %d  |  Atlanan (Kritik): %d  |  Hata: %d%b\n' \
-        "$C_WHITE" "${SVC_RESTART_OK_COUNT:-0}" "${SVC_RESTART_SKIP_COUNT:-0}" "${SVC_RESTART_FAIL_COUNT:-0}" "$C_RESET"
-    if [[ "${SVC_DAEMON_REEXEC:-0}" -eq 1 ]]; then
-        printf '  %b[OK] systemd PID 1 yeniden yürütüldü (systemctl daemon-reexec).%b\n' "$C_GREEN" "$C_RESET"
+    if is_en; then
+        printf '%b               SERVICE RESTART SUMMARY (%s)                        %b\n' "$C_WHITE" "$SYS_INIT_SYSTEM" "$C_RESET"
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '  %bRestarted: %d  |  Skipped (Critical): %d  |  Failed: %d%b\n' \
+            "$C_WHITE" "${SVC_RESTART_OK_COUNT:-0}" "${SVC_RESTART_SKIP_COUNT:-0}" "${SVC_RESTART_FAIL_COUNT:-0}" "$C_RESET"
+        if [[ "${SVC_DAEMON_REEXEC:-0}" -eq 1 ]]; then
+            printf '  %b[OK] systemd PID 1 re-executed (systemctl daemon-reexec).%b\n' "$C_GREEN" "$C_RESET"
+        fi
+        printf '\n  %b%-22s %-23s %-25s %s%b\n' "$C_GRAY" "SERVICE" "STATUS" "VERIFICATION" "REASON / NOTE" "$C_RESET"
+    else
+        printf '%b              SERVİS YENİDEN BAŞLATMA ÖZETİ (%s)                %b\n' "$C_WHITE" "$SYS_INIT_SYSTEM" "$C_RESET"
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '  %bYeniden Başlatılan: %d  |  Atlanan (Kritik): %d  |  Hata: %d%b\n' \
+            "$C_WHITE" "${SVC_RESTART_OK_COUNT:-0}" "${SVC_RESTART_SKIP_COUNT:-0}" "${SVC_RESTART_FAIL_COUNT:-0}" "$C_RESET"
+        if [[ "${SVC_DAEMON_REEXEC:-0}" -eq 1 ]]; then
+            printf '  %b[OK] systemd PID 1 yeniden yürütüldü (systemctl daemon-reexec).%b\n' "$C_GREEN" "$C_RESET"
+        fi
+        printf '\n  %b%-22s %-23s %-25s %s%b\n' "$C_GRAY" "SERVİS" "DURUM" "DOĞRULAMA" "NEDEN / NOT" "$C_RESET"
     fi
-    printf '\n  %b%-22s %-23s %-25s %s%b\n' "$C_GRAY" "SERVİS" "DURUM" "DOĞRULAMA" "NEDEN / NOT" "$C_RESET"
     printf '  %b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
 
     local svc st reason detail health
@@ -631,8 +748,8 @@ show_service_restart_summary() {
         [[ -n "$detail" && "$st" == "Simüle Edildi" ]] && note="${detail}"
         printf '  %b%-22s%b %b%-23s%b %b%-25s%b %b%s%b\n' \
             "$C_WHITE" "$(truncate_str "$svc" 21)" "$C_RESET" \
-            "$st_c" "$(truncate_str "$st" 22)" "$C_RESET" \
-            "$h_c" "$(truncate_str "${health:--}" 24)" "$C_RESET" \
+            "$st_c" "$(truncate_str "$(sk_disp_status "$st")" 22)" "$C_RESET" \
+            "$h_c" "$(truncate_str "$(sk_disp_status "${health:--}")" 24)" "$C_RESET" \
             "$C_DARKGRAY" "$(truncate_str "$note" 28)" "$C_RESET"
     done < "$rst_file"
 
@@ -885,21 +1002,43 @@ write_linux_execution_log() {
             printf '%s\n' "$dash"
         fi
         if [[ "${OPT_SKIP_CVE:-0}" -eq 1 ]]; then
-            printf 'Durum              : Atlandı (--skip-cve)\n'
+            if is_en; then printf 'Status             : Skipped (--skip-cve)\n'; else printf 'Durum              : Atlandı (--skip-cve)\n'; fi
         elif [[ -n "${OS_SCAN_ERROR:-}" ]]; then
-            printf 'Repo Yenileme      : %s (%s)\n' "${REPO_REFRESH_STATUS:--}" "${REPO_REFRESH_DETAIL:--}"
-            printf 'Hata               : %s\n' "$OS_SCAN_ERROR"
+            if is_en; then
+                printf 'Repo Refresh       : %s (%s)\n' "${REPO_REFRESH_STATUS:--}" "${REPO_REFRESH_DETAIL:--}"
+                printf 'Error              : %s\n' "$OS_SCAN_ERROR"
+            else
+                printf 'Repo Yenileme      : %s (%s)\n' "${REPO_REFRESH_STATUS:--}" "${REPO_REFRESH_DETAIL:--}"
+                printf 'Hata               : %s\n' "$OS_SCAN_ERROR"
+            fi
         else
-            printf 'Repo Yenileme      : %s (%s)\n' "${REPO_REFRESH_STATUS:--}" "${REPO_REFRESH_DETAIL:--}"
-            printf 'Kurulu Paket       : %d\n' "${OS_INSTALLED_COUNT:-0}"
-            printf 'Güncellenebilir    : %d (CVE Hedef Paket: %d)\n' "${OS_UPGRADABLE_COUNT:-0}" "${OS_CVE_TARGET_COUNT:-0}"
-            printf 'Tespit Edilen CVE  : %d (Critical: %d, Important: %d)\n' "${OS_CVE_COUNT:-0}" "${OS_CRIT_COUNT:-0}" "${OS_IMP_COUNT:-0}"
+            if is_en; then
+                printf 'Repo Refresh       : %s (%s)\n' "${REPO_REFRESH_STATUS:--}" "${REPO_REFRESH_DETAIL:--}"
+                printf 'Installed Packages : %d\n' "${OS_INSTALLED_COUNT:-0}"
+                printf 'Upgradable         : %d (CVE Target Packages: %d)\n' "${OS_UPGRADABLE_COUNT:-0}" "${OS_CVE_TARGET_COUNT:-0}"
+                printf 'Detected CVEs      : %d (Critical: %d, Important: %d)\n' "${OS_CVE_COUNT:-0}" "${OS_CRIT_COUNT:-0}" "${OS_IMP_COUNT:-0}"
+            else
+                printf 'Repo Yenileme      : %s (%s)\n' "${REPO_REFRESH_STATUS:--}" "${REPO_REFRESH_DETAIL:--}"
+                printf 'Kurulu Paket       : %d\n' "${OS_INSTALLED_COUNT:-0}"
+                printf 'Güncellenebilir    : %d (CVE Hedef Paket: %d)\n' "${OS_UPGRADABLE_COUNT:-0}" "${OS_CVE_TARGET_COUNT:-0}"
+                printf 'Tespit Edilen CVE  : %d (Critical: %d, Important: %d)\n' "${OS_CVE_COUNT:-0}" "${OS_CRIT_COUNT:-0}" "${OS_IMP_COUNT:-0}"
+            fi
             if [[ -s "$cve_file" ]]; then
-                printf '\n%-18s %-10s %-6s %-20s %-18s %s\n' "CVE KODU" "ÖNEM" "CVSS" "PAKET" "HEDEF SÜRÜM" "REPO"
+                if is_en; then
+                    printf '\n%-18s %-10s %-6s %-20s %-18s %s\n' "CVE ID" "SEVERITY" "CVSS" "PACKAGE" "TARGET VERSION" "REPO"
+                else
+                    printf '\n%-18s %-10s %-6s %-20s %-18s %s\n' "CVE KODU" "ÖNEM" "CVSS" "PAKET" "HEDEF SÜRÜM" "REPO"
+                fi
                 local cve sev cvss pkg cur fix repo can_pull rst st reason url title
                 while IFS=$'\t' read -r cve sev cvss pkg cur fix repo can_pull rst st reason url title; do
                     [[ -z "$cve" ]] && continue
-                    printf '%-18s %-10s %-6s %-20s %-18s %s\n' "$cve" "$sev" "$cvss" "$pkg" "$fix" "$( [[ "$can_pull" -eq 1 ]] && echo 'Mevcut' || echo 'YOK' )"
+                    local repo_disp
+                    if is_en; then
+                        [[ "$can_pull" -eq 1 ]] && repo_disp="Available" || repo_disp="NO"
+                    else
+                        [[ "$can_pull" -eq 1 ]] && repo_disp="Mevcut" || repo_disp="YOK"
+                    fi
+                    printf '%-18s %-10s %-6s %-20s %-18s %s\n' "$cve" "$sev" "$cvss" "$pkg" "$fix" "$repo_disp"
                 done < "$cve_file"
             fi
         fi
@@ -908,28 +1047,43 @@ write_linux_execution_log() {
         if is_en; then printf '2. SERVICE INVENTORY, EXPOSURE & 3RD-PARTY CVE ANALYSIS\n'; else printf '2. SERVİS ENVANTERİ, MARUZİYET VE 3. PARTİ CVE ANALİZİ\n'; fi
         printf '%s\n' "$dash"
         if [[ "${OPT_SKIP_SERVICES:-0}" -eq 1 ]]; then
-            printf 'Durum              : Atlandı (--skip-services)\n'
+            if is_en; then printf 'Status             : Skipped (--skip-services)\n'; else printf 'Durum              : Atlandı (--skip-services)\n'; fi
         elif [[ -n "${SVC_SCAN_ERROR:-}" ]]; then
-            printf 'Hata               : %s\n' "$SVC_SCAN_ERROR"
+            if is_en; then printf 'Error              : %s\n' "$SVC_SCAN_ERROR"; else printf 'Hata               : %s\n' "$SVC_SCAN_ERROR"; fi
         else
-            printf 'Toplam Servis      : %d (Aktif: %d, Repo: %d, Repo Dışı: %d)\n' \
-                "${SVC_TOTAL_COUNT:-0}" "${SVC_ACTIVE_COUNT:-0}" "${SVC_REPO_MANAGED_COUNT:-0}" "${SVC_NON_REPO_COUNT:-0}"
-            printf 'Maruziyet Riski    : %d\n' "${SVC_EXPOSURE_COUNT:-0}"
-            printf '3. Parti Eksik CVE : %d\n' "${SVC_MISSING_FINDINGS:-0}"
+            if is_en; then
+                printf 'Total Services     : %d (Active: %d, Repo: %d, Non-Repo: %d)\n' \
+                    "${SVC_TOTAL_COUNT:-0}" "${SVC_ACTIVE_COUNT:-0}" "${SVC_REPO_MANAGED_COUNT:-0}" "${SVC_NON_REPO_COUNT:-0}"
+                printf 'Exposure Risks     : %d\n' "${SVC_EXPOSURE_COUNT:-0}"
+                printf '3rd-Party Missing  : %d\n' "${SVC_MISSING_FINDINGS:-0}"
+            else
+                printf 'Toplam Servis      : %d (Aktif: %d, Repo: %d, Repo Dışı: %d)\n' \
+                    "${SVC_TOTAL_COUNT:-0}" "${SVC_ACTIVE_COUNT:-0}" "${SVC_REPO_MANAGED_COUNT:-0}" "${SVC_NON_REPO_COUNT:-0}"
+                printf 'Maruziyet Riski    : %d\n' "${SVC_EXPOSURE_COUNT:-0}"
+                printf '3. Parti Eksik CVE : %d\n' "${SVC_MISSING_FINDINGS:-0}"
+            fi
             if [[ -s "$exp_file" ]]; then
-                printf '\n[Servis Maruziyet Listesi]\n'
+                if is_en; then printf '\n[Service Exposure List]\n'; else printf '\n[Servis Maruziyet Listesi]\n'; fi
                 local e_cve e_pkg e_svcs e_lvl e_sev e_fix
                 while IFS=$'\t' read -r e_cve e_pkg e_svcs e_lvl e_sev e_fix; do
                     [[ -z "$e_cve" ]] && continue
-                    printf '* %s (%s) | Paket: %s | Servisler: %s | Seviye: %s\n' "$e_cve" "$e_sev" "$e_pkg" "$e_svcs" "$e_lvl"
+                    if is_en; then
+                        printf '* %s (%s) | Package: %s | Services: %s | Level: %s\n' "$e_cve" "$e_sev" "$e_pkg" "$e_svcs" "$e_lvl"
+                    else
+                        printf '* %s (%s) | Paket: %s | Servisler: %s | Seviye: %s\n' "$e_cve" "$e_sev" "$e_pkg" "$e_svcs" "$e_lvl"
+                    fi
                 done < "$exp_file"
             fi
             if [[ -s "$tp_finds" ]]; then
-                printf '\n[3. Parti Servis CVE Bulguları]\n'
+                if is_en; then printf '\n[3rd-Party Service CVE Findings]\n'; else printf '\n[3. Parti Servis CVE Bulguları]\n'; fi
                 local f_cve f_sev f_cvss f_comp f_unit f_st f_ver f_stat f_rem f_rsn f_url f_up f_pkg f_rst f_title
                 while IFS=$'\t' read -r f_cve f_sev f_cvss f_comp f_unit f_st f_ver f_stat f_rem f_rsn f_url f_up f_pkg f_rst f_title; do
                     [[ -z "$f_cve" ]] && continue
-                    printf '* %s (%s, CVSS: %s) | %s [%s] | Durum: %s | Çözüm: %s\n' "$f_cve" "$f_sev" "$f_cvss" "$f_comp" "$f_unit" "$f_stat" "$f_rem"
+                    if is_en; then
+                        printf '* %s (%s, CVSS: %s) | %s [%s] | Status: %s | Fix: %s\n' "$f_cve" "$f_sev" "$f_cvss" "$f_comp" "$f_unit" "$(sk_disp_status "$f_stat")" "$f_rem"
+                    else
+                        printf '* %s (%s, CVSS: %s) | %s [%s] | Durum: %s | Çözüm: %s\n' "$f_cve" "$f_sev" "$f_cvss" "$f_comp" "$f_unit" "$f_stat" "$f_rem"
+                    fi
                 done < "$tp_finds"
             fi
         fi
@@ -938,39 +1092,57 @@ write_linux_execution_log() {
         if is_en; then printf '3. APPLIED PACKAGE UPDATES\n'; else printf '3. UYGULANAN PAKET GÜNCELLEMELERİ\n'; fi
         printf '%s\n' "$dash"
         if [[ "${UPDATE_FLOW_RAN:-0}" -eq 1 && -s "$res_file" ]]; then
-            printf 'Kurulan/İndirilen  : %d | Zaten Güncel: %d | Başarısız: %d\n\n' \
-                "${INSTALL_OK_COUNT:-0}" "${INSTALL_ALREADY_COUNT:-0}" "${INSTALL_FAILED_COUNT:-0}"
-            printf '%-24s %-22s %s\n' "PAKET" "DURUM" "NOT"
+            if is_en; then
+                printf 'Installed/Downld.  : %d | Already Up-to-Date: %d | Failed: %d\n\n' \
+                    "${INSTALL_OK_COUNT:-0}" "${INSTALL_ALREADY_COUNT:-0}" "${INSTALL_FAILED_COUNT:-0}"
+                printf '%-24s %-22s %s\n' "PACKAGE" "STATUS" "NOTE"
+            else
+                printf 'Kurulan/İndirilen  : %d | Zaten Güncel: %d | Başarısız: %d\n\n' \
+                    "${INSTALL_OK_COUNT:-0}" "${INSTALL_ALREADY_COUNT:-0}" "${INSTALL_FAILED_COUNT:-0}"
+                printf '%-24s %-22s %s\n' "PAKET" "DURUM" "NOT"
+            fi
             local r_pkg r_src r_st r_code r_rr r_rl r_msg
             while IFS=$'\t' read -r r_pkg r_src r_st r_code r_rr r_rl r_msg; do
                 [[ -z "$r_pkg" ]] && continue
-                printf '%-24s %-22s %s\n' "$r_pkg" "$r_st" "$r_msg"
+                printf '%-24s %-22s %s\n' "$r_pkg" "$(sk_disp_status "$r_st")" "$r_msg"
             done < "$res_file"
         else
-            printf 'Bu oturumda paket güncellemesi uygulanmadı.\n'
+            if is_en; then printf 'No package updates were applied in this session.\n'; else printf 'Bu oturumda paket güncellemesi uygulanmadı.\n'; fi
         fi
 
         printf '\n%s\n' "$dash"
         if is_en; then printf '4. RESTARTED SERVICES\n'; else printf '4. YENİDEN BAŞLATILAN SERVİSLER\n'; fi
         printf '%s\n' "$dash"
         if [[ "${SVC_RESTART_RAN:-0}" -eq 1 ]]; then
-            printf 'Yeniden Başlatılan : %d | Atlanan (Kritik): %d | Hata: %d\n' \
-                "${SVC_RESTART_OK_COUNT:-0}" "${SVC_RESTART_SKIP_COUNT:-0}" "${SVC_RESTART_FAIL_COUNT:-0}"
-            if [[ "${SVC_DAEMON_REEXEC:-0}" -eq 1 ]]; then
-                printf 'systemd PID 1      : systemctl daemon-reexec uygulandı\n'
+            if is_en; then
+                printf 'Restarted          : %d | Skipped (Critical): %d | Failed: %d\n' \
+                    "${SVC_RESTART_OK_COUNT:-0}" "${SVC_RESTART_SKIP_COUNT:-0}" "${SVC_RESTART_FAIL_COUNT:-0}"
+                if [[ "${SVC_DAEMON_REEXEC:-0}" -eq 1 ]]; then
+                    printf 'systemd PID 1      : systemctl daemon-reexec applied\n'
+                fi
+            else
+                printf 'Yeniden Başlatılan : %d | Atlanan (Kritik): %d | Hata: %d\n' \
+                    "${SVC_RESTART_OK_COUNT:-0}" "${SVC_RESTART_SKIP_COUNT:-0}" "${SVC_RESTART_FAIL_COUNT:-0}"
+                if [[ "${SVC_DAEMON_REEXEC:-0}" -eq 1 ]]; then
+                    printf 'systemd PID 1      : systemctl daemon-reexec uygulandı\n'
+                fi
             fi
             if [[ -s "$rst_file" ]]; then
-                printf '\n%-24s %-20s %-24s %s\n' "SERVİS" "DURUM" "DOĞRULAMA" "NEDEN / NOT"
+                if is_en; then
+                    printf '\n%-24s %-20s %-24s %s\n' "SERVICE" "STATUS" "VERIFICATION" "REASON / NOTE"
+                else
+                    printf '\n%-24s %-20s %-24s %s\n' "SERVİS" "DURUM" "DOĞRULAMA" "NEDEN / NOT"
+                fi
                 local rs_svc rs_st rs_rsn rs_det rs_hlt
                 while IFS=$'\t' read -r rs_svc rs_st rs_rsn rs_det rs_hlt; do
                     [[ -z "$rs_svc" ]] && continue
-                    printf '%-24s %-20s %-24s %s (%s)\n' "$rs_svc" "$rs_st" "${rs_hlt:--}" "$rs_rsn" "$rs_det"
+                    printf '%-24s %-20s %-24s %s (%s)\n' "$rs_svc" "$(sk_disp_status "$rs_st")" "$(sk_disp_status "${rs_hlt:--}")" "$rs_rsn" "$rs_det"
                 done < "$rst_file"
             else
-                printf 'Güncellemeden etkilenen yeniden başlatılacak aktif servis bulunmadı.\n'
+                if is_en; then printf 'No active services affected by updates required restart.\n'; else printf 'Güncellemeden etkilenen yeniden başlatılacak aktif servis bulunmadı.\n'; fi
             fi
         else
-            printf 'Bu oturumda servis yeniden başlatma yapılmadı.\n'
+            if is_en; then printf 'No service restarts were performed in this session.\n'; else printf 'Bu oturumda servis yeniden başlatma yapılmadı.\n'; fi
         fi
 
         printf '\n%s\n' "$dash"
@@ -979,39 +1151,64 @@ write_linux_execution_log() {
         local ctr_f="${SK_WORKDIR}/containers.tsv"
         local ctr_cf="${SK_WORKDIR}/container_cves.tsv"
         if [[ "${OPT_SKIP_CONTAINERS:-0}" -eq 1 ]]; then
-            printf 'Durum              : Atlandı (--skip-containers)\n'
+            if is_en; then printf 'Status             : Skipped (--skip-containers)\n'; else printf 'Durum              : Atlandı (--skip-containers)\n'; fi
         elif (( ${CTR_TOTAL_COUNT:-0} == 0 )); then
-            printf 'Çalışan konteyner veya Kubernetes podu tespit edilmedi.\n'
+            if is_en; then printf 'No running containers or Kubernetes pods detected.\n'; else printf 'Çalışan konteyner veya Kubernetes podu tespit edilmedi.\n'; fi
         else
-            printf 'Ortamlar           : %s | Tarayıcı: %s\n' "${CTR_RUNTIMES_FOUND:--}" "${CTR_SCANNER_ENGINE:--}"
-            printf 'Konteyner / İmaj   : %d konteyner (%d benzersiz imaj) | CVE: %d (Critical: %d, Important: %d)\n' \
-                "${CTR_TOTAL_COUNT:-0}" "${CTR_UNIQUE_IMAGES:-0}" "${CTR_CVE_COUNT:-0}" "${CTR_CRIT_COUNT:-0}" "${CTR_IMP_COUNT:-0}"
+            if is_en; then
+                printf 'Runtimes           : %s | Scanner: %s\n' "${CTR_RUNTIMES_FOUND:--}" "${CTR_SCANNER_ENGINE:--}"
+                printf 'Containers / Images: %d containers (%d unique images) | CVEs: %d (Critical: %d, Important: %d)\n' \
+                    "${CTR_TOTAL_COUNT:-0}" "${CTR_UNIQUE_IMAGES:-0}" "${CTR_CVE_COUNT:-0}" "${CTR_CRIT_COUNT:-0}" "${CTR_IMP_COUNT:-0}"
+            else
+                printf 'Ortamlar           : %s | Tarayıcı: %s\n' "${CTR_RUNTIMES_FOUND:--}" "${CTR_SCANNER_ENGINE:--}"
+                printf 'Konteyner / İmaj   : %d konteyner (%d benzersiz imaj) | CVE: %d (Critical: %d, Important: %d)\n' \
+                    "${CTR_TOTAL_COUNT:-0}" "${CTR_UNIQUE_IMAGES:-0}" "${CTR_CVE_COUNT:-0}" "${CTR_CRIT_COUNT:-0}" "${CTR_IMP_COUNT:-0}"
+            fi
             if [[ -s "$ctr_f" ]]; then
-                printf '\n[Konteyner Envanteri]\n'
+                if is_en; then printf '\n[Container Inventory]\n'; else printf '\n[Konteyner Envanteri]\n'; fi
                 local l_rt l_cid l_cn l_im l_st l_os l_pc l_nt
                 while IFS=$'\t' read -r l_rt l_cid l_cn l_im l_st l_os l_pc l_nt; do
                     [[ -z "$l_im" ]] && continue
-                    printf '* [%s] %s | İmaj: %s | %s\n' "$l_rt" "$l_cn" "$l_im" "$l_nt"
+                    if is_en; then
+                        printf '* [%s] %s | Image: %s | %s\n' "$l_rt" "$l_cn" "$l_im" "$l_nt"
+                    else
+                        printf '* [%s] %s | İmaj: %s | %s\n' "$l_rt" "$l_cn" "$l_im" "$l_nt"
+                    fi
                 done < "$ctr_f"
             fi
             if [[ -s "$ctr_cf" ]]; then
-                printf '\n[Konteyner CVE Bulguları]\n'
+                if is_en; then printf '\n[Container CVE Findings]\n'; else printf '\n[Konteyner CVE Bulguları]\n'; fi
                 local c_rt c_cn c_im c_cve c_sev c_pkg c_in c_fx c_sc c_rm
                 while IFS=$'\t' read -r c_rt c_cn c_im c_cve c_sev c_pkg c_in c_fx c_sc c_rm; do
                     [[ -z "$c_cve" ]] && continue
-                    printf '* %s (%s) | [%s] %s | Paket: %s %s -> %s | %s\n' \
-                        "$c_cve" "$c_sev" "$c_rt" "$c_im" "$c_pkg" "$c_in" "$c_fx" "$c_rm"
+                    if is_en; then
+                        printf '* %s (%s) | [%s] %s | Package: %s %s -> %s | %s\n' \
+                            "$c_cve" "$c_sev" "$c_rt" "$c_im" "$c_pkg" "$c_in" "$c_fx" "$c_rm"
+                    else
+                        printf '* %s (%s) | [%s] %s | Paket: %s %s -> %s | %s\n' \
+                            "$c_cve" "$c_sev" "$c_rt" "$c_im" "$c_pkg" "$c_in" "$c_fx" "$c_rm"
+                    fi
                 done < "$ctr_cf"
             fi
             local ctr_uf="${SK_WORKDIR}/container_update_results.tsv"
             if [[ "${CTR_UPDATE_RAN:-0}" -eq 1 && -s "$ctr_uf" ]]; then
-                printf '\n[Uygulanan Konteyner Güncellemeleri]\n'
-                printf 'Güncellenen: %d | Manuel/Sabit Tag: %d | Hata: %d\n' \
-                    "${CTR_UPD_OK_COUNT:-0}" "${CTR_UPD_MANUAL_COUNT:-0}" "${CTR_UPD_FAIL_COUNT:-0}"
+                if is_en; then
+                    printf '\n[Applied Container Updates]\n'
+                    printf 'Updated: %d | Manual/Pinned Tag: %d | Failed: %d\n' \
+                        "${CTR_UPD_OK_COUNT:-0}" "${CTR_UPD_MANUAL_COUNT:-0}" "${CTR_UPD_FAIL_COUNT:-0}"
+                else
+                    printf '\n[Uygulanan Konteyner Güncellemeleri]\n'
+                    printf 'Güncellenen: %d | Manuel/Sabit Tag: %d | Hata: %d\n' \
+                        "${CTR_UPD_OK_COUNT:-0}" "${CTR_UPD_MANUAL_COUNT:-0}" "${CTR_UPD_FAIL_COUNT:-0}"
+                fi
                 local u_rt u_cn u_ml u_st u_dt u_hl
                 while IFS=$'\t' read -r u_rt u_cn u_ml u_st u_dt u_hl; do
                     [[ -z "$u_cn" ]] && continue
-                    printf '* [%s] %s | %s | Durum: %s | Doğrulama: %s | Not: %s\n' "$u_rt" "$u_cn" "$u_ml" "$u_st" "${u_hl:--}" "$u_dt"
+                    if is_en; then
+                        printf '* [%s] %s | %s | Status: %s | Verify: %s | Note: %s\n' "$u_rt" "$u_cn" "$u_ml" "$(sk_disp_status "$u_st")" "$(sk_disp_status "${u_hl:--}")" "$u_dt"
+                    else
+                        printf '* [%s] %s | %s | Durum: %s | Doğrulama: %s | Not: %s\n' "$u_rt" "$u_cn" "$u_ml" "$u_st" "${u_hl:--}" "$u_dt"
+                    fi
                 done < "$ctr_uf"
             fi
         fi

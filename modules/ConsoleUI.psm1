@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Get-SkLangConfig {
@@ -249,22 +249,35 @@ function Show-StartPlatformMenu {
         '  |____/|_|\_\          \____|_| |_|_____\____|_|\_\_____|_| \_\'
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     Write-Host ''
     Write-Host $line -ForegroundColor Green
     foreach ($bLine in $banner) {
         Write-Host $bLine -ForegroundColor Green
     }
-    Write-Host '  Çapraz Platform Başlatıcı (Linux & Windows)  |  start.cmd' -ForegroundColor White
-    Write-Host $line -ForegroundColor Green
-    Write-Host ''
-    Write-Host '  HEDEF PLATFORM SEÇİN:' -ForegroundColor Yellow
-    Write-Host '  [1] Linux   (sk-checker.sh)' -ForegroundColor Cyan
-    Write-Host '  [2] Windows (sk-checker.ps1)' -ForegroundColor Green
-    Write-Host '  [0] Çıkış' -ForegroundColor DarkGray
+    if ($isEn) {
+        Write-Host '  Cross-Platform Launcher (Linux & Windows)  |  start.cmd' -ForegroundColor White
+        Write-Host $line -ForegroundColor Green
+        Write-Host ''
+        Write-Host '  SELECT TARGET PLATFORM:' -ForegroundColor Yellow
+        Write-Host '  [1] Linux   (sk-checker.sh)' -ForegroundColor Cyan
+        Write-Host '  [2] Windows (sk-checker.ps1)' -ForegroundColor Green
+        Write-Host '  [0] Exit' -ForegroundColor DarkGray
+    }
+    else {
+        Write-Host '  Çapraz Platform Başlatıcı (Linux & Windows)  |  start.cmd' -ForegroundColor White
+        Write-Host $line -ForegroundColor Green
+        Write-Host ''
+        Write-Host '  HEDEF PLATFORM SEÇİN:' -ForegroundColor Yellow
+        Write-Host '  [1] Linux   (sk-checker.sh)' -ForegroundColor Cyan
+        Write-Host '  [2] Windows (sk-checker.ps1)' -ForegroundColor Green
+        Write-Host '  [0] Çıkış' -ForegroundColor DarkGray
+    }
     Write-Host ''
 
     while ($true) {
-        Write-Host '  Seçiminiz (0-2): ' -NoNewline -ForegroundColor Yellow
+        if ($isEn) { Write-Host '  Your choice (0-2): ' -NoNewline -ForegroundColor Yellow }
+        else { Write-Host '  Seçiminiz (0-2): ' -NoNewline -ForegroundColor Yellow }
         $choice = Read-Host
         if ($null -eq $choice) { return 'Exit' }
         switch ($choice.Trim()) {
@@ -272,12 +285,14 @@ function Show-StartPlatformMenu {
             '2' { Write-Host ''; return 'Windows' }
             '0' {
                 Write-Host ''
-                Write-Host '  [BİLGİ] İşlem kullanıcı tarafından iptal edildi.' -ForegroundColor Yellow
+                if ($isEn) { Write-Host '  [INFO] Operation cancelled by user.' -ForegroundColor Yellow }
+                else { Write-Host '  [BİLGİ] İşlem kullanıcı tarafından iptal edildi.' -ForegroundColor Yellow }
                 Write-Host ''
                 return 'Exit'
             }
             default {
-                Write-Host '  Lütfen 0, 1 veya 2 girin.' -ForegroundColor Red
+                if ($isEn) { Write-Host '  Please enter 0, 1, or 2.' -ForegroundColor Red }
+                else { Write-Host '  Lütfen 0, 1 veya 2 girin.' -ForegroundColor Red }
             }
         }
     }
@@ -289,12 +304,20 @@ function Write-StartLauncherMessage {
         [Parameter()][string]$Detail = ''
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     if ($Kind -eq 'WslLaunch') {
-        Write-Host ("  [*] WSL üzerinden Linux sürümü başlatılıyor: {0}" -f $Detail) -ForegroundColor Cyan
+        if ($isEn) { Write-Host ("  [*] Launching Linux edition via WSL: {0}" -f $Detail) -ForegroundColor Cyan }
+        else { Write-Host ("  [*] WSL üzerinden Linux sürümü başlatılıyor: {0}" -f $Detail) -ForegroundColor Cyan }
     }
     else {
-        Write-Host '  [UYARI] Windows ortamında sk-checker.sh çalıştırmak için WSL (wsl.exe) gereklidir.' -ForegroundColor Yellow
-        Write-Host '          Bu betiği doğrudan bir Linux makinesinde "./start.cmd" veya "bash start.cmd" ile çalıştırabilirsiniz.' -ForegroundColor DarkGray
+        if ($isEn) {
+            Write-Host '  [WARN] WSL (wsl.exe) is required to run sk-checker.sh on Windows.' -ForegroundColor Yellow
+            Write-Host '         You can run this script directly on a Linux host via "./start.cmd" or "bash start.cmd".' -ForegroundColor DarkGray
+        }
+        else {
+            Write-Host '  [UYARI] Windows ortamında sk-checker.sh çalıştırmak için WSL (wsl.exe) gereklidir.' -ForegroundColor Yellow
+            Write-Host '          Bu betiği doğrudan bir Linux makinesinde "./start.cmd" veya "bash start.cmd" ile çalıştırabilirsiniz.' -ForegroundColor DarkGray
+        }
         Write-Host ''
     }
 }
@@ -720,11 +743,13 @@ function Confirm-SkUpdaterCatalogInstall {
         [bool]$IsAdmin = $true
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $kbs = @($RequiredKbs | Where-Object { $null -ne $_ })
     $svcs = @($ServiceTargets | Where-Object { $null -ne $_ })
     if ($kbs.Count -eq 0 -and $svcs.Count -eq 0) {
         Write-Host ''
-        Write-Host '  [OK] Kurulması gereken eksik güncelleme bulunamadı.' -ForegroundColor Green
+        if ($isEn) { Write-Host '  [OK] No missing updates found to install.' -ForegroundColor Green }
+        else { Write-Host '  [OK] Kurulması gereken eksik güncelleme bulunamadı.' -ForegroundColor Green }
         Write-Host ''
         return $false
     }
@@ -732,21 +757,38 @@ function Confirm-SkUpdaterCatalogInstall {
     $line = '=' * 72
     Write-Host ''
     Write-Host $line -ForegroundColor Yellow
-    Write-Host '               OTOMATİK GÜNCELLEME ONAYI (CATALOG / SERVİS)            ' -ForegroundColor White
+    if ($isEn) { Write-Host '               AUTOMATIC UPDATE CONFIRMATION (CATALOG / SERVICE)        ' -ForegroundColor White }
+    else { Write-Host '               OTOMATİK GÜNCELLEME ONAYI (CATALOG / SERVİS)            ' -ForegroundColor White }
     Write-Host $line -ForegroundColor Yellow
 
     if ($kbs.Count -gt 0) {
-        Write-Host '  [Windows KB Güncellemeleri - Microsoft Update Catalog]' -ForegroundColor Cyan
-        Write-Host ("  {0,-12} {1,-18} {2,-10} {3}" -f 'KB KODU', 'HEDEF BUILD', 'CVE SAYISI', 'RESTART GEREKLİ Mİ?') -ForegroundColor Gray
+        if ($isEn) {
+            Write-Host '  [Windows KB Updates - Microsoft Update Catalog]' -ForegroundColor Cyan
+            Write-Host ("  {0,-12} {1,-18} {2,-10} {3}" -f 'KB ID', 'TARGET BUILD', 'CVE COUNT', 'RESTART REQUIRED?') -ForegroundColor Gray
+        }
+        else {
+            Write-Host '  [Windows KB Güncellemeleri - Microsoft Update Catalog]' -ForegroundColor Cyan
+            Write-Host ("  {0,-12} {1,-18} {2,-10} {3}" -f 'KB KODU', 'HEDEF BUILD', 'CVE SAYISI', 'RESTART GEREKLİ Mİ?') -ForegroundColor Gray
+        }
         Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
 
         foreach ($kb in $kbs) {
             $restartVal = if ($kb.PSObject.Properties['RestartRequired'] -and $kb.RestartRequired) { $kb.RestartRequired } else { 'Bilinmiyor' }
-            $restartDesc = switch ($restartVal) {
-                'Evet'     { 'Evet (Yeniden başlatma gerektirir)' }
-                'Muhtemel' { 'Muhtemel (Yeniden başlatma gerekebilir)' }
-                'Hayır'    { 'Hayır (Yeniden başlatma gerekmez)' }
-                default    { 'Bilinmiyor (Kurulum sonrası kontrol edilir)' }
+            $restartDesc = if ($isEn) {
+                switch ($restartVal) {
+                    'Evet'     { 'Yes (Restart required)' }
+                    'Muhtemel' { 'Likely (Restart may be required)' }
+                    'Hayır'    { 'No (No restart required)' }
+                    default    { 'Unknown (Checked after install)' }
+                }
+            }
+            else {
+                switch ($restartVal) {
+                    'Evet'     { 'Evet (Yeniden başlatma gerektirir)' }
+                    'Muhtemel' { 'Muhtemel (Yeniden başlatma gerekebilir)' }
+                    'Hayır'    { 'Hayır (Yeniden başlatma gerekmez)' }
+                    default    { 'Bilinmiyor (Kurulum sonrası kontrol edilir)' }
+                }
             }
             $restartColor = switch ($restartVal) {
                 'Evet'     { 'Red' }
@@ -762,14 +804,21 @@ function Confirm-SkUpdaterCatalogInstall {
     }
 
     if ($svcs.Count -gt 0) {
-        Write-Host '  [3. Parti Servis Güncellemeleri - Uygun Yöntem (winget)]' -ForegroundColor Cyan
-        Write-Host ("  {0,-20} {1,-22} {2,-8} {3}" -f 'ÜRÜN / SERVİS', 'YÖNTEM', 'CVE', 'RESTART GEREKLİ Mİ?') -ForegroundColor Gray
+        if ($isEn) {
+            Write-Host '  [3rd-Party Service Updates - Available Method (winget)]' -ForegroundColor Cyan
+            Write-Host ("  {0,-20} {1,-22} {2,-8} {3}" -f 'PRODUCT / SERVICE', 'METHOD', 'CVE', 'RESTART REQUIRED?') -ForegroundColor Gray
+        }
+        else {
+            Write-Host '  [3. Parti Servis Güncellemeleri - Uygun Yöntem (winget)]' -ForegroundColor Cyan
+            Write-Host ("  {0,-20} {1,-22} {2,-8} {3}" -f 'ÜRÜN / SERVİS', 'YÖNTEM', 'CVE', 'RESTART GEREKLİ Mİ?') -ForegroundColor Gray
+        }
         Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
 
         foreach ($s in $svcs) {
             $compShort = if ($s.Component.Length -gt 19) { $s.Component.Substring(0, 16) + '...' } else { $s.Component }
             $methodShort = if ($s.UpdateMethod.Length -gt 21) { $s.UpdateMethod.Substring(0, 18) + '...' } else { $s.UpdateMethod }
             $restartVal = if ($s.PSObject.Properties['RestartRequired'] -and $s.RestartRequired) { $s.RestartRequired } else { 'Bilinmiyor' }
+            $restartShow = if ($isEn) { switch ($restartVal) { 'Evet' { 'Yes' } 'Muhtemel' { 'Likely' } 'Hayır' { 'No' } default { 'Unknown' } } } else { $restartVal }
             $restartColor = switch ($restartVal) {
                 'Evet'     { 'Red' }
                 'Muhtemel' { 'Yellow' }
@@ -777,22 +826,30 @@ function Confirm-SkUpdaterCatalogInstall {
                 default    { 'Gray' }
             }
             Write-Host ("  {0,-20} {1,-22} {2,-8} " -f $compShort, $methodShort, "$($s.CveCount) CVE") -NoNewline -ForegroundColor White
-            Write-Host $restartVal -ForegroundColor $restartColor
+            Write-Host $restartShow -ForegroundColor $restartColor
         }
         Write-Host ''
     }
 
     if ($kbs.Count -gt 0 -and -not $IsAdmin) {
-        Write-Host '  [UYARI] Oturum Yönetici (Administrator) yetkisinde değil!' -ForegroundColor Red
-        Write-Host '          KB kurulumu sırasında UAC onayı istenebilir veya wusa.exe yetki hatası verebilir.' -ForegroundColor DarkGray
+        if ($isEn) {
+            Write-Host '  [WARN] Session is not running as Administrator!' -ForegroundColor Red
+            Write-Host '         UAC elevation may be prompted or wusa.exe/DISM may fail with access denied.' -ForegroundColor DarkGray
+        }
+        else {
+            Write-Host '  [UYARI] Oturum Yönetici (Administrator) yetkisinde değil!' -ForegroundColor Red
+            Write-Host '          KB kurulumu sırasında UAC onayı istenebilir veya wusa.exe yetki hatası verebilir.' -ForegroundColor DarkGray
+        }
         Write-Host ''
     }
 
-    Write-Host '  [i] Kurulumlar /norestart ile yapılır; bilgisayar siz onaylamadan yeniden başlatılmaz.' -ForegroundColor DarkGray
+    if ($isEn) { Write-Host '  [i] Updates are installed with /norestart; the computer will not reboot without your confirmation.' -ForegroundColor DarkGray }
+    else { Write-Host '  [i] Kurulumlar /norestart ile yapılır; bilgisayar siz onaylamadan yeniden başlatılmaz.' -ForegroundColor DarkGray }
     Write-Host ''
 
     while ($true) {
-        Write-Host '  Güncellemeleri otomatik çekip kurmak istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow
+        if ($isEn) { Write-Host '  Do you want to download and install the updates automatically? (Y/N): ' -NoNewline -ForegroundColor Yellow }
+        else { Write-Host '  Güncellemeleri otomatik çekip kurmak istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow }
         $answer = Read-Host
 
         if ($null -eq $answer) {
@@ -806,12 +863,43 @@ function Confirm-SkUpdaterCatalogInstall {
         }
         if ($trimmed -in @('H', 'HAYIR', 'HAYİR', 'N', 'NO')) {
             Write-Host ''
-            Write-Host '  [BİLGİ] Otomatik güncelleme iptal edildi.' -ForegroundColor Yellow
+            if ($isEn) { Write-Host '  [INFO] Automatic update cancelled.' -ForegroundColor Yellow }
+            else { Write-Host '  [BİLGİ] Otomatik güncelleme iptal edildi.' -ForegroundColor Yellow }
             Write-Host ''
             return $false
         }
 
-        Write-Host '  Lütfen yalnızca E (Evet) veya H (Hayır) girin.' -ForegroundColor Red
+        if ($isEn) { Write-Host '  Please enter Y (Yes) or N (No).' -ForegroundColor Red }
+        else { Write-Host '  Lütfen yalnızca E (Evet) veya H (Hayır) girin.' -ForegroundColor Red }
+    }
+}
+
+function ConvertTo-SkDisplayStatus {
+    param([string]$Status, [bool]$IsEn = $false)
+    if (-not $IsEn -or [string]::IsNullOrWhiteSpace($Status)) { return $Status }
+    switch ($Status) {
+        'Kuruldu'                   { return 'Installed' }
+        'Kuruldu (Restart Gerekli)' { return 'Installed (Restart Req.)' }
+        'Zaten Kurulu'              { return 'Already Installed' }
+        'Zaten Güncel'              { return 'Already Up-to-Date' }
+        'Simüle Edildi'             { return 'Simulated' }
+        'İndirildi'                 { return 'Downloaded' }
+        'Uygulanamaz'               { return 'Not Applicable' }
+        'Bulunamadı'                { return 'Not Found' }
+        'Link Yok'                  { return 'No Link' }
+        'İndirme Hatası'            { return 'Download Error' }
+        'Winget Yok'                { return 'No Winget' }
+        'Manuel Gerekli'            { return 'Manual Required' }
+        'Güncellendi'               { return 'Updated' }
+        'Aynı İmaj (Sabit Tag)'     { return 'Same Image (Pinned Tag)' }
+        'Hata (Geri Alındı)'        { return 'Error (Rolled Back)' }
+        'Hata (Çalışmıyor)'         { return 'Error (Not Running)' }
+        'Hata'                      { return 'Error' }
+        'Evet'                      { return 'Yes' }
+        'Hayır'                     { return 'No' }
+        'Muhtemel'                  { return 'Likely' }
+        'Bilinmiyor'                { return 'Unknown' }
+        default                     { return $Status }
     }
 }
 
@@ -826,15 +914,24 @@ function Show-CatalogInstallSummary {
         [PSCustomObject]$InstallReport
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $line = '=' * 72
     Write-Host ''
     Write-Host $line -ForegroundColor Cyan
-    Write-Host '             OTOMATİK GÜNCELLEME KURULUM ÖZETİ                         ' -ForegroundColor White
-    Write-Host $line -ForegroundColor Cyan
-
-    Write-Host ("  Kurulan: {0}  |  Zaten Kurulu: {1}  |  Başarısız: {2}" -f $InstallReport.InstalledCount, $InstallReport.AlreadyInstalledCount, $InstallReport.FailedCount) -ForegroundColor White
-    Write-Host ''
-    Write-Host ("  {0,-12} {1,-26} {2,-12} {3}" -f 'KB KODU', 'DURUM', 'RESTART', 'NOT') -ForegroundColor Gray
+    if ($isEn) {
+        Write-Host '              AUTOMATIC UPDATE INSTALLATION SUMMARY                     ' -ForegroundColor White
+        Write-Host $line -ForegroundColor Cyan
+        Write-Host ("  Installed: {0}  |  Already Installed: {1}  |  Failed: {2}" -f $InstallReport.InstalledCount, $InstallReport.AlreadyInstalledCount, $InstallReport.FailedCount) -ForegroundColor White
+        Write-Host ''
+        Write-Host ("  {0,-12} {1,-26} {2,-12} {3}" -f 'KB ID', 'STATUS', 'RESTART', 'NOTE') -ForegroundColor Gray
+    }
+    else {
+        Write-Host '             OTOMATİK GÜNCELLEME KURULUM ÖZETİ                         ' -ForegroundColor White
+        Write-Host $line -ForegroundColor Cyan
+        Write-Host ("  Kurulan: {0}  |  Zaten Kurulu: {1}  |  Başarısız: {2}" -f $InstallReport.InstalledCount, $InstallReport.AlreadyInstalledCount, $InstallReport.FailedCount) -ForegroundColor White
+        Write-Host ''
+        Write-Host ("  {0,-12} {1,-26} {2,-12} {3}" -f 'KB KODU', 'DURUM', 'RESTART', 'NOT') -ForegroundColor Gray
+    }
     Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
 
     foreach ($r in @($InstallReport.Results)) {
@@ -845,12 +942,13 @@ function Show-CatalogInstallSummary {
             'Zaten Kurulu'  { 'Cyan' }
             default         { 'Red' }
         }
-        $rstStr = if ($r.RestartRequired) { 'Gerekli' } else { 'Hayır' }
+        $rstStr = if ($isEn) { if ($r.RestartRequired) { 'Required' } else { 'No' } } else { if ($r.RestartRequired) { 'Gerekli' } else { 'Hayır' } }
         $rstColor = if ($r.RestartRequired) { 'Yellow' } else { 'Green' }
         $msgShort = if ($r.Message.Length -gt 28) { $r.Message.Substring(0, 25) + '...' } else { $r.Message }
 
+        $stDisp = ConvertTo-SkDisplayStatus -Status $r.Status -IsEn $isEn
         Write-Host ("  {0,-12} " -f $r.KB) -NoNewline -ForegroundColor White
-        Write-Host ("{0,-26} " -f $r.Status) -NoNewline -ForegroundColor $stColor
+        Write-Host ("{0,-26} " -f $stDisp) -NoNewline -ForegroundColor $stColor
         Write-Host ("{0,-12} " -f $rstStr) -NoNewline -ForegroundColor $rstColor
         Write-Host $msgShort -ForegroundColor DarkGray
     }
@@ -871,17 +969,27 @@ function Confirm-SkUpdaterRestart {
         [string[]]$RebootKbs
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $kbList = @($RebootKbs)
     Write-Host '  ====================================================================' -ForegroundColor Yellow
-    Write-Host '  [!] YENİDEN BAŞLATMA GEREKLİ' -ForegroundColor Yellow
-    if ($kbList.Count -gt 0) {
-        Write-Host ("      Yeniden başlatma gerektiren güncellemeler: {0}" -f ($kbList -join ', ')) -ForegroundColor White
+    if ($isEn) {
+        Write-Host '  [!] RESTART REQUIRED' -ForegroundColor Yellow
+        if ($kbList.Count -gt 0) {
+            Write-Host ("      Updates requiring restart: {0}" -f ($kbList -join ', ')) -ForegroundColor White
+        }
+    }
+    else {
+        Write-Host '  [!] YENİDEN BAŞLATMA GEREKLİ' -ForegroundColor Yellow
+        if ($kbList.Count -gt 0) {
+            Write-Host ("      Yeniden başlatma gerektiren güncellemeler: {0}" -f ($kbList -join ', ')) -ForegroundColor White
+        }
     }
     Write-Host '  ====================================================================' -ForegroundColor Yellow
     Write-Host ''
 
     while ($true) {
-        Write-Host '  Bilgisayarı şimdi yeniden başlatmak istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow
+        if ($isEn) { Write-Host '  Do you want to restart the computer now? (Y/N): ' -NoNewline -ForegroundColor Yellow }
+        else { Write-Host '  Bilgisayarı şimdi yeniden başlatmak istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow }
         $answer = Read-Host
 
         if ($null -eq $answer) {
@@ -891,17 +999,20 @@ function Confirm-SkUpdaterRestart {
         $trimmed = $answer.Trim().ToUpperInvariant()
         if ($trimmed -in @('E', 'EVET', 'Y', 'YES')) {
             Write-Host ''
-            Write-Host '  [BİLGİ] Sistem yeniden başlatılıyor...' -ForegroundColor Red
+            if ($isEn) { Write-Host '  [INFO] Restarting system...' -ForegroundColor Red }
+            else { Write-Host '  [BİLGİ] Sistem yeniden başlatılıyor...' -ForegroundColor Red }
             return $true
         }
         if ($trimmed -in @('H', 'HAYIR', 'HAYİR', 'N', 'NO')) {
             Write-Host ''
-            Write-Host '  [BİLGİ] Yeniden başlatma ertelendi. Güncellemelerin etkinleşmesi için uygun bir zamanda sistemi yeniden başlatın.' -ForegroundColor Green
+            if ($isEn) { Write-Host '  [INFO] Restart postponed. Please restart the system during an appropriate maintenance window.' -ForegroundColor Green }
+            else { Write-Host '  [BİLGİ] Yeniden başlatma ertelendi. Güncellemelerin etkinleşmesi için uygun bir zamanda sistemi yeniden başlatın.' -ForegroundColor Green }
             Write-Host ''
             return $false
         }
 
-        Write-Host '  Lütfen yalnızca E (Evet) veya H (Hayır) girin.' -ForegroundColor Red
+        if ($isEn) { Write-Host '  Please enter Y (Yes) or N (No).' -ForegroundColor Red }
+        else { Write-Host '  Lütfen yalnızca E (Evet) veya H (Hayır) girin.' -ForegroundColor Red }
     }
 }
 
@@ -1099,69 +1210,79 @@ function Write-SkCheckerLogReport {
 
     if ($Mode -eq 'Remote' -and $RemoteBundle) {
         if (-not [string]::IsNullOrWhiteSpace($RemoteUsername)) {
-            [void]$sb.AppendLine(("Bağlantı Kullanıcısı: {0}" -f $RemoteUsername))
+            [void]$sb.AppendLine($(if ($isEn) { "Connection User    : {0}" -f $RemoteUsername } else { "Bağlantı Kullanıcısı: {0}" -f $RemoteUsername }))
         }
-        [void]$sb.AppendLine(("Hedef Özeti        : Toplam {0} | Bağlanan: {1} | Hata: {2}" -f $RemoteBundle.TotalTargets, $RemoteBundle.ConnectedCount, $RemoteBundle.FailedCount))
+        [void]$sb.AppendLine($(if ($isEn) { "Target Summary     : Total {0} | Connected: {1} | Failed: {2}" -f $RemoteBundle.TotalTargets, $RemoteBundle.ConnectedCount, $RemoteBundle.FailedCount } else { "Hedef Özeti        : Toplam {0} | Bağlanan: {1} | Hata: {2}" -f $RemoteBundle.TotalTargets, $RemoteBundle.ConnectedCount, $RemoteBundle.FailedCount }))
         [void]$sb.AppendLine('')
         [void]$sb.AppendLine($dash)
-        [void]$sb.AppendLine('1. UZAK SUNUCU ÖZET TABLOSU')
+        [void]$sb.AppendLine($(if ($isEn) { '1. REMOTE SERVER SUMMARY TABLE' } else { '1. UZAK SUNUCU ÖZET TABLOSU' }))
         [void]$sb.AppendLine($dash)
-        [void]$sb.AppendLine(("{0,-16} {1,-16} {2,-12} {3,-28} {4,-7} {5,-5} {6}" -f 'HEDEF IP', 'MAKİNE ADI', 'DURUM', 'OS / BUILD', 'OS CVE', 'KB', 'SVC CVE'))
+        if ($isEn) {
+            [void]$sb.AppendLine(("{0,-16} {1,-16} {2,-12} {3,-28} {4,-7} {5,-5} {6}" -f 'TARGET IP', 'HOSTNAME', 'STATUS', 'OS / BUILD', 'OS CVE', 'KB', 'SVC CVE'))
+        }
+        else {
+            [void]$sb.AppendLine(("{0,-16} {1,-16} {2,-12} {3,-28} {4,-7} {5,-5} {6}" -f 'HEDEF IP', 'MAKİNE ADI', 'DURUM', 'OS / BUILD', 'OS CVE', 'KB', 'SVC CVE'))
+        }
 
         foreach ($r in @($RemoteBundle.Results)) {
             if (-not $r.Connected) {
-                [void]$sb.AppendLine(("{0,-16} {1,-16} {2,-12} {3,-28} {4,-7} {5,-5} {6}" -f $r.Target, $r.ComputerName, 'Hata', 'Bağlanılamadı', '-', '-', '-'))
+                [void]$sb.AppendLine(("{0,-16} {1,-16} {2,-12} {3,-28} {4,-7} {5,-5} {6}" -f $r.Target, $r.ComputerName, $(if ($isEn) { 'Error' } else { 'Hata' }), $(if ($isEn) { 'Unreachable' } else { 'Bağlanılamadı' }), '-', '-', '-'))
                 continue
             }
-            $osStr = if ($r.SystemInfo) { "{0} ({1})" -f ($r.SystemInfo.OSName -replace '^Microsoft\s+', ''), $r.SystemInfo.FullBuild } else { 'Bilinmiyor' }
+            $osStr = if ($r.SystemInfo) { "{0} ({1})" -f ($r.SystemInfo.OSName -replace '^Microsoft\s+', ''), $r.SystemInfo.FullBuild } else { if ($isEn) { 'Unknown' } else { 'Bilinmiyor' } }
             if ($osStr.Length -gt 27) { $osStr = $osStr.Substring(0, 24) + '...' }
             $osCve = if ($r.CveReport) { $r.CveReport.MissingCveCount } else { '-' }
             $kbCnt = if ($r.CveReport -and $r.CveReport.RequiredKbs) { @($r.CveReport.RequiredKbs).Count } else { 0 }
             $svcCve = if ($r.ServiceCveReport) { $r.ServiceCveReport.TotalMissingFindings } else { '-' }
-            $stStr = if (($r.CveReport -and $r.CveReport.MissingCveCount -gt 0) -or ($r.ServiceCveReport -and $r.ServiceCveReport.TotalMissingFindings -gt 0)) { 'Riskli' } else { 'Güncel' }
+            $stStr = if (($r.CveReport -and $r.CveReport.MissingCveCount -gt 0) -or ($r.ServiceCveReport -and $r.ServiceCveReport.TotalMissingFindings -gt 0)) {
+                if ($isEn) { 'At Risk' } else { 'Riskli' }
+            }
+            else {
+                if ($isEn) { 'Up-to-Date' } else { 'Güncel' }
+            }
             [void]$sb.AppendLine(("{0,-16} {1,-16} {2,-12} {3,-28} {4,-7} {5,-5} {6}" -f $r.Target, $r.ComputerName, $stStr, $osStr, $osCve, $kbCnt, $svcCve))
         }
 
         [void]$sb.AppendLine('')
         [void]$sb.AppendLine($dash)
-        [void]$sb.AppendLine('2. SUNUCU BAZLI DETAYLAR')
+        [void]$sb.AppendLine($(if ($isEn) { '2. PER-SERVER DETAILS' } else { '2. SUNUCU BAZLI DETAYLAR' }))
         [void]$sb.AppendLine($dash)
 
         foreach ($r in @($RemoteBundle.Results)) {
             [void]$sb.AppendLine('')
-            [void]$sb.AppendLine((">>> HEDEF: {0} ({1})" -f $r.Target, $r.ComputerName))
+            [void]$sb.AppendLine($(if ($isEn) { ">>> TARGET: {0} ({1})" -f $r.Target, $r.ComputerName } else { ">>> HEDEF: {0} ({1})" -f $r.Target, $r.ComputerName }))
             if (-not $r.Connected) {
-                [void]$sb.AppendLine(("    Bağlantı Hatası : {0}" -f ([string]$r.ConnectionError -replace '[\r\n]+', ' ').Trim()))
+                [void]$sb.AppendLine($(if ($isEn) { "    Connection Error: {0}" -f ([string]$r.ConnectionError -replace '[\r\n]+', ' ').Trim() } else { "    Bağlantı Hatası : {0}" -f ([string]$r.ConnectionError -replace '[\r\n]+', ' ').Trim() }))
                 continue
             }
             if ($r.SystemInfo) {
-                [void]$sb.AppendLine(("    Sistem          : {0} {1} (Build: {2}, Mimari: {3})" -f $r.SystemInfo.OSName, $r.SystemInfo.DisplayVersion, $r.SystemInfo.FullBuild, $r.SystemInfo.Architecture))
+                [void]$sb.AppendLine($(if ($isEn) { "    System          : {0} {1} (Build: {2}, Arch: {3})" -f $r.SystemInfo.OSName, $r.SystemInfo.DisplayVersion, $r.SystemInfo.FullBuild, $r.SystemInfo.Architecture } else { "    Sistem          : {0} {1} (Build: {2}, Mimari: {3})" -f $r.SystemInfo.OSName, $r.SystemInfo.DisplayVersion, $r.SystemInfo.FullBuild, $r.SystemInfo.Architecture }))
             }
             if ($r.CveError) {
-                [void]$sb.AppendLine(("    OS CVE Hatası   : {0}" -f $r.CveError))
+                [void]$sb.AppendLine($(if ($isEn) { "    OS CVE Error    : {0}" -f $r.CveError } else { "    OS CVE Hatası   : {0}" -f $r.CveError }))
             }
             elseif ($r.CveReport) {
-                [void]$sb.AppendLine(("    OS CVE Durumu   : Eksik={0}, Yamalı={1}" -f $r.CveReport.MissingCveCount, $r.CveReport.PatchedCveCount))
+                [void]$sb.AppendLine($(if ($isEn) { "    OS CVE Status   : Missing={0}, Patched={1}" -f $r.CveReport.MissingCveCount, $r.CveReport.PatchedCveCount } else { "    OS CVE Durumu   : Eksik={0}, Yamalı={1}" -f $r.CveReport.MissingCveCount, $r.CveReport.PatchedCveCount }))
                 foreach ($kb in @($r.CveReport.RequiredKbs)) {
-                    [void]$sb.AppendLine(("      - Gerekli KB  : {0} ({1} CVE, FixedBuild: {2})" -f $kb.KB, $kb.CveCount, $kb.FixedBuild))
+                    [void]$sb.AppendLine($(if ($isEn) { "      - Required KB : {0} ({1} CVE, FixedBuild: {2})" -f $kb.KB, $kb.CveCount, $kb.FixedBuild } else { "      - Gerekli KB  : {0} ({1} CVE, FixedBuild: {2})" -f $kb.KB, $kb.CveCount, $kb.FixedBuild }))
                 }
                 foreach ($c in @($r.CveReport.Cves | Where-Object { $_.Status -eq 'Eksik' })) {
                     [void]$sb.AppendLine(("      * {0} | {1} | KB: {2} | FixedBuild: {3}" -f $c.CVE, $c.Severity, $c.KB, $c.FixedBuild))
                 }
             }
             if ($r.ServiceCveError) {
-                [void]$sb.AppendLine(("    Servis Hatası   : {0}" -f $r.ServiceCveError))
+                [void]$sb.AppendLine($(if ($isEn) { "    Service Error   : {0}" -f $r.ServiceCveError } else { "    Servis Hatası   : {0}" -f $r.ServiceCveError }))
             }
             elseif ($r.ServiceCveReport) {
-                [void]$sb.AppendLine(("    Servis Durumu   : Toplam={0}, Eksik Bulgu={1}" -f $r.ServiceCveReport.TotalServices, $r.ServiceCveReport.TotalMissingFindings))
+                [void]$sb.AppendLine($(if ($isEn) { "    Service Status  : Total={0}, Missing Findings={1}" -f $r.ServiceCveReport.TotalServices, $r.ServiceCveReport.TotalMissingFindings } else { "    Servis Durumu   : Toplam={0}, Eksik Bulgu={1}" -f $r.ServiceCveReport.TotalServices, $r.ServiceCveReport.TotalMissingFindings }))
                 foreach ($tf in @($r.ServiceCveReport.ThirdPartyFindings | Where-Object { $_.Status -eq 'Eksik' })) {
-                    [void]$sb.AppendLine(("      * {0} ({1}) | {2} | Çözüm: {3}" -f $tf.CVE, $tf.Severity, $tf.Component, $tf.Remediation))
+                    [void]$sb.AppendLine(("      * {0} ({1}) | {2} | {3}: {4}" -f $tf.CVE, $tf.Severity, $tf.Component, $(if ($isEn) { 'Fix' } else { 'Çözüm' }), $tf.Remediation))
                 }
             }
             if ($r.PSObject.Properties['ContainerCveReport'] -and $r.ContainerCveReport -and $r.ContainerCveReport.TotalContainers -gt 0) {
-                [void]$sb.AppendLine(("    Konteyner / K8s : Konteyner={0}, İmaj={1}, CVE={2}" -f $r.ContainerCveReport.TotalContainers, $r.ContainerCveReport.UniqueImages, $r.ContainerCveReport.TotalCves))
+                [void]$sb.AppendLine($(if ($isEn) { "    Container / K8s : Containers={0}, Images={1}, CVEs={2}" -f $r.ContainerCveReport.TotalContainers, $r.ContainerCveReport.UniqueImages, $r.ContainerCveReport.TotalCves } else { "    Konteyner / K8s : Konteyner={0}, İmaj={1}, CVE={2}" -f $r.ContainerCveReport.TotalContainers, $r.ContainerCveReport.UniqueImages, $r.ContainerCveReport.TotalCves }))
                 foreach ($cf in @($r.ContainerCveReport.Findings)) {
-                    [void]$sb.AppendLine(("      * {0} ({1}) | [{2}] {3} | Paket: {4} {5} -> {6}" -f $cf.CVE, $cf.Severity, $cf.Runtime, $cf.Image, $cf.Package, $cf.InstalledVersion, $cf.FixedVersion))
+                    [void]$sb.AppendLine(("      * {0} ({1}) | [{2}] {3} | {4}: {5} {6} -> {7}" -f $cf.CVE, $cf.Severity, $cf.Runtime, $cf.Image, $(if ($isEn) { 'Package' } else { 'Paket' }), $cf.Package, $cf.InstalledVersion, $cf.FixedVersion))
                 }
             }
         }
@@ -1181,7 +1302,7 @@ function Write-SkCheckerLogReport {
                 [void]$sb.AppendLine('')
                 [void]$sb.AppendLine($(if ($isEn) { '[Required KB Updates]' } else { '[Yüklenecek KB Güncellemeleri]' }))
                 foreach ($kb in $reqKbs) {
-                    $rstTxt = if ($kb.PSObject.Properties['RestartRequired'] -and $kb.RestartRequired) { $kb.RestartRequired } else { if ($isEn) { 'Unknown' } else { 'Bilinmiyor' } }
+                    $rstTxt = if ($kb.PSObject.Properties['RestartRequired'] -and $kb.RestartRequired) { ConvertTo-SkDisplayStatus -Status $kb.RestartRequired -IsEn $isEn } else { if ($isEn) { 'Unknown' } else { 'Bilinmiyor' } }
                     [void]$sb.AppendLine(("* {0} ({1} CVE, FixedBuild: {2}, Restart: {3}) -> {4}" -f $kb.KB, $kb.CveCount, $kb.FixedBuild, $rstTxt, $kb.DownloadUrl))
                 }
             }
@@ -1264,7 +1385,8 @@ function Write-SkCheckerLogReport {
                     [void]$sb.AppendLine($(if ($isEn) { "Updated: {0} | Manual/Pinned Tag: {1} | Failed: {2}" -f $cur.UpdatedCount, $cur.ManualCount, $cur.FailedCount } else { "Güncellenen: {0} | Manuel/Sabit Tag: {1} | Hata: {2}" -f $cur.UpdatedCount, $cur.ManualCount, $cur.FailedCount }))
                     foreach ($ci in @($cur.Results)) {
                         $hTxt = if ($ci.PSObject.Properties['Health'] -and $ci.Health) { [string]$ci.Health } else { '-' }
-                        [void]$sb.AppendLine(("* [{0}] {1} | {2} | {3} | {4}: {5} ({6})" -f $ci.Runtime, $ci.Target, $ci.Method, $ci.Status, $(if ($isEn) { 'Verify' } else { 'Doğrulama' }), $hTxt, $ci.Detail))
+                        $ciSt = ConvertTo-SkDisplayStatus -Status $ci.Status -IsEn $isEn
+                        [void]$sb.AppendLine(("* [{0}] {1} | {2} | {3} | {4}: {5} ({6})" -f $ci.Runtime, $ci.Target, $ci.Method, $ciSt, $(if ($isEn) { 'Verify' } else { 'Doğrulama' }), $hTxt, $ci.Detail))
                     }
                 }
             }
@@ -1291,7 +1413,8 @@ function Write-SkCheckerLogReport {
                             $runIdx, $ur.InstalledCount, $ur.AlreadyInstalledCount, $ur.FailedCount, $(if ($ur.RebootRequired) { 'Evet' } else { 'Hayır' })))
                 }
                 foreach ($item in @($ur.Results)) {
-                    [void]$sb.AppendLine(("  * {0,-14} | {1,-24} | {2}" -f $item.KB, $item.Status, $item.Message))
+                    $itemSt = ConvertTo-SkDisplayStatus -Status $item.Status -IsEn $isEn
+                    [void]$sb.AppendLine(("  * {0,-14} | {1,-24} | {2}" -f $item.KB, $itemSt, $item.Message))
                 }
             }
         }

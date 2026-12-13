@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Enable-CatalogTls12 {
@@ -205,10 +205,12 @@ function Invoke-WuaKbInstall {
     $normalizedKb = if ($KbNumber -match '^KB') { $KbNumber.ToUpperInvariant() } else { "KB$KbNumber" }
     $kbDigits = $normalizedKb -replace '^KB', ''
 
+    $isEnWua = ($env:SK_LANG -eq 'en')
     try {
         $session = New-Object -ComObject 'Microsoft.Update.Session'
         $searcher = $session.CreateUpdateSearcher()
-        Write-Host ("      [*] Windows Update Agent (WUA) üzerinde {0} aranıyor..." -f $normalizedKb) -ForegroundColor Gray
+        if ($isEnWua) { Write-Host ("      [*] Searching Windows Update Agent (WUA) for {0}..." -f $normalizedKb) -ForegroundColor Gray }
+        else { Write-Host ("      [*] Windows Update Agent (WUA) üzerinde {0} aranıyor..." -f $normalizedKb) -ForegroundColor Gray }
         $searchResult = $searcher.Search("IsInstalled=0 and Type='Software' and IsHidden=0")
 
         $matched = New-Object 'System.Collections.Generic.List[object]'
@@ -243,9 +245,16 @@ function Invoke-WuaKbInstall {
             $titles.Add([string]$mu.Title)
         }
 
+        $isEnWua = ($env:SK_LANG -eq 'en')
         $firstTitle = if ($titles.Count -gt 0) { $titles[0] } else { $normalizedKb }
-        Write-Host ("      WUA Paket: {0}" -f $firstTitle) -ForegroundColor White
-        Write-Host '      [*] WUA ile indiriliyor (24H2 Checkpoint önkoşulları dahil)...' -ForegroundColor Gray
+        if ($isEnWua) {
+            Write-Host ("      WUA Pkg  : {0}" -f $firstTitle) -ForegroundColor White
+            Write-Host '      [*] Downloading via WUA (including 24H2 Checkpoint prerequisites)...' -ForegroundColor Gray
+        }
+        else {
+            Write-Host ("      WUA Paket: {0}" -f $firstTitle) -ForegroundColor White
+            Write-Host '      [*] WUA ile indiriliyor (24H2 Checkpoint önkoşulları dahil)...' -ForegroundColor Gray
+        }
 
         $downloader = $session.CreateUpdateDownloader()
         $downloader.Updates = $toDownload
@@ -260,11 +269,13 @@ function Invoke-WuaKbInstall {
 
         if ($toInstall.Count -eq 0) {
             $dlHex = ('0x{0:X8}' -f ([uint32]([BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$dlRes.HResult), 0))))
-            Write-Host ("      [UYARI] WUA indirmesi tamamlanamadı ({0}, ResultCode={1}, HResult={2}); Catalog yedeği denenecek." -f $normalizedKb, $dlRes.ResultCode, $dlHex) -ForegroundColor Yellow
+            if ($isEnWua) { Write-Host ("      [WARN] WUA download incomplete ({0}, ResultCode={1}, HResult={2}); falling back to Catalog." -f $normalizedKb, $dlRes.ResultCode, $dlHex) -ForegroundColor Yellow }
+            else { Write-Host ("      [UYARI] WUA indirmesi tamamlanamadı ({0}, ResultCode={1}, HResult={2}); Catalog yedeği denenecek." -f $normalizedKb, $dlRes.ResultCode, $dlHex) -ForegroundColor Yellow }
             return $null
         }
 
-        Write-Host '      [*] WUA ile kuruluyor (otomatik restart kapalı)...' -ForegroundColor Yellow
+        if ($isEnWua) { Write-Host '      [*] Installing via WUA (auto-reboot disabled)...' -ForegroundColor Yellow }
+        else { Write-Host '      [*] WUA ile kuruluyor (otomatik restart kapalı)...' -ForegroundColor Yellow }
         $installer = $session.CreateUpdateInstaller()
         $installer.Updates = $toInstall
         try { $installer.AllowSourcePrompts = $false } catch { }
@@ -278,13 +289,18 @@ function Invoke-WuaKbInstall {
         if ($rc -eq 2 -or $rc -eq 3) {
             if ($KbRequiresRestartMeta) { $needsReboot = $true }
             $st = if ($needsReboot) { 'Kuruldu (Restart Gerekli)' } else { 'Kuruldu' }
-            $msg = if ($needsReboot) {
+            $msg = if ($isEnWua) {
+                if ($needsReboot) { "Installed via Windows Update Agent - manual restart required (WUA ResultCode: $rc)" }
+                else { "Installed via Windows Update Agent (WUA ResultCode: $rc)" }
+            }
+            elseif ($needsReboot) {
                 "Windows Update Agent ile başarıyla kuruldu - etkinleşmesi için manuel yeniden başlatma gerekli (WUA ResultCode: $rc)"
             }
             else {
                 "Windows Update Agent ile başarıyla kuruldu (WUA ResultCode: $rc)"
             }
-            Write-Host ("      Sonuç    : [{0}] {1}" -f $st, $msg) -ForegroundColor Green
+            if ($isEnWua) { Write-Host ("      Result   : [{0}] {1}" -f $(if ($needsReboot) { 'Installed (Restart Required)' } else { 'Installed' }), $msg) -ForegroundColor Green }
+            else { Write-Host ("      Sonuç    : [{0}] {1}" -f $st, $msg) -ForegroundColor Green }
             return [PSCustomObject]@{
                 KB              = $normalizedKb
                 Title           = $firstTitle
@@ -297,7 +313,8 @@ function Invoke-WuaKbInstall {
             }
         }
 
-        Write-Host ("      [UYARI] WUA kurulumu başarısız oldu ({0}, ResultCode={1}, HResult={2}); Catalog/DISM yedeği denenecek." -f $normalizedKb, $rc, $hrHex) -ForegroundColor Yellow
+        if ($isEnWua) { Write-Host ("      [WARN] WUA installation failed ({0}, ResultCode={1}, HResult={2}); trying Catalog/DISM fallback." -f $normalizedKb, $rc, $hrHex) -ForegroundColor Yellow }
+        else { Write-Host ("      [UYARI] WUA kurulumu başarısız oldu ({0}, ResultCode={1}, HResult={2}); Catalog/DISM yedeği denenecek." -f $normalizedKb, $rc, $hrHex) -ForegroundColor Yellow }
         return $null
     }
     catch {
@@ -337,6 +354,7 @@ function Install-CatalogKbUpdates {
         [void](New-Item -Path $DownloadDir -ItemType Directory -Force)
     }
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $results = New-Object 'System.Collections.Generic.List[PSCustomObject]'
     $rebootRequiredKbs = New-Object 'System.Collections.Generic.List[string]'
     $anyRebootRequired = $false
@@ -344,13 +362,16 @@ function Install-CatalogKbUpdates {
     foreach ($kbObj in @($RequiredKbs)) {
         $kb = $kbObj.KB
         $restartLabel = if ($kbObj.PSObject.Properties['RestartRequired'] -and $kbObj.RestartRequired) { $kbObj.RestartRequired } else { 'Bilinmiyor' }
+        $restartDisp = if ($isEn) { switch ($restartLabel) { 'Evet' { 'Yes' } 'Muhtemel' { 'Likely' } 'Hayır' { 'No' } default { 'Unknown' } } } else { $restartLabel }
         $kbRequiresRestartMeta = if ($kbObj.PSObject.Properties['RequiresRestart']) { [bool]$kbObj.RequiresRestart } else { $true }
 
         Write-Host ''
-        Write-Host ("  [*] {0} işleniyor (Restart Gereksinimi: {1})..." -f $kb, $restartLabel) -ForegroundColor Cyan
+        if ($isEn) { Write-Host ("  [*] Processing {0} (Restart Required: {1})..." -f $kb, $restartDisp) -ForegroundColor Cyan }
+        else { Write-Host ("  [*] {0} işleniyor (Restart Gereksinimi: {1})..." -f $kb, $restartLabel) -ForegroundColor Cyan }
 
         if ($WhatIfInstall) {
-            Write-Host ("      [TEST MODU] {0} Catalog'dan indirilecek ve /quiet /norestart ile kurulacak." -f $kb) -ForegroundColor DarkGray
+            if ($isEn) { Write-Host ("      [WHAT-IF] {0} would be downloaded from Catalog and installed with /quiet /norestart." -f $kb) -ForegroundColor DarkGray }
+            else { Write-Host ("      [TEST MODU] {0} Catalog'dan indirilecek ve /quiet /norestart ile kurulacak." -f $kb) -ForegroundColor DarkGray }
             $results.Add([PSCustomObject]@{
                 KB              = $kb
                 Title           = "Simülasyon Paketi ($kb)"
@@ -385,7 +406,8 @@ function Install-CatalogKbUpdates {
             # 2. Yedek: Microsoft Update Catalog + DISM /Add-Package
             $entry = Find-CatalogUpdateEntry -KbNumber $kb -VersionInfo $VersionInfo
             if (-not $entry) {
-                Write-Host ("      [UYARI] {0} için Microsoft Update Catalog'da mevcut sisteme uygun paket bulunamadı." -f $kb) -ForegroundColor Yellow
+                if ($isEn) { Write-Host ("      [WARN] No matching package found in Microsoft Update Catalog for {0}." -f $kb) -ForegroundColor Yellow }
+                else { Write-Host ("      [UYARI] {0} için Microsoft Update Catalog'da mevcut sisteme uygun paket bulunamadı." -f $kb) -ForegroundColor Yellow }
                 $results.Add([PSCustomObject]@{
                     KB              = $kb
                     Title           = '-'
@@ -394,15 +416,17 @@ function Install-CatalogKbUpdates {
                     RestartRequired = $false
                     RestartLabel    = $restartLabel
                     LocalFiles      = @()
-                    Message         = "Catalog'da sisteminize uygun paket bulunamadı ($($kbObj.DownloadUrl))"
+                    Message         = $(if ($isEn) { "No matching package found in Catalog ($($kbObj.DownloadUrl))" } else { "Catalog'da sisteminize uygun paket bulunamadı ($($kbObj.DownloadUrl))" })
                 })
                 continue
             }
 
-            Write-Host ("      Paket    : {0}" -f $entry.Title) -ForegroundColor White
+            if ($isEn) { Write-Host ("      Package  : {0}" -f $entry.Title) -ForegroundColor White }
+            else { Write-Host ("      Paket    : {0}" -f $entry.Title) -ForegroundColor White }
             $urls = @(Get-CatalogDownloadUrls -UpdateId $entry.UpdateId)
             if ($urls.Count -eq 0) {
-                Write-Host ("      [UYARI] {0} için doğrudan .msu/.cab indirme linki alınamadı." -f $kb) -ForegroundColor Yellow
+                if ($isEn) { Write-Host ("      [WARN] Could not retrieve direct .msu/.cab download link for {0}." -f $kb) -ForegroundColor Yellow }
+                else { Write-Host ("      [UYARI] {0} için doğrudan .msu/.cab indirme linki alınamadı." -f $kb) -ForegroundColor Yellow }
                 $results.Add([PSCustomObject]@{
                     KB              = $kb
                     Title           = $entry.Title
@@ -411,7 +435,7 @@ function Install-CatalogKbUpdates {
                     RestartRequired = $false
                     RestartLabel    = $restartLabel
                     LocalFiles      = @()
-                    Message         = 'DownloadDialog.aspx yanıtında .msu/.cab bağlantısı bulunamadı'
+                    Message         = $(if ($isEn) { 'No .msu/.cab link found in DownloadDialog.aspx response' } else { 'DownloadDialog.aspx yanıtında .msu/.cab bağlantısı bulunamadı' })
                 })
                 continue
             }
@@ -430,10 +454,12 @@ function Install-CatalogKbUpdates {
                 $destPath = Join-Path -Path $kbFolder -ChildPath $fileName
 
                 if ((Test-Path -Path $destPath) -and ((Get-Item -Path $destPath).Length -gt 0)) {
-                    Write-Host ("      Önbellek : Dosya zaten indirilmiş -> {0}" -f $destPath) -ForegroundColor DarkGray
+                    if ($isEn) { Write-Host ("      Cache    : File already downloaded -> {0}" -f $destPath) -ForegroundColor DarkGray }
+                    else { Write-Host ("      Önbellek : Dosya zaten indirilmiş -> {0}" -f $destPath) -ForegroundColor DarkGray }
                 }
                 else {
-                    Write-Host ("      İndiriliyor: {0}" -f $fileName) -ForegroundColor Gray
+                    if ($isEn) { Write-Host ("      Downloading: {0}" -f $fileName) -ForegroundColor Gray }
+                    else { Write-Host ("      İndiriliyor: {0}" -f $fileName) -ForegroundColor Gray }
                     $prevProgress = $ProgressPreference
                     $ProgressPreference = 'SilentlyContinue'
                     try {
@@ -443,7 +469,8 @@ function Install-CatalogKbUpdates {
                         $ProgressPreference = $prevProgress
                     }
                     $sizeMb = [Math]::Round(((Get-Item -Path $destPath).Length / 1MB), 2)
-                    Write-Host ("      [OK] İndirme tamamlandı ({0} MB): {1}" -f $sizeMb, $destPath) -ForegroundColor Green
+                    if ($isEn) { Write-Host ("      [OK] Download completed ({0} MB): {1}" -f $sizeMb, $destPath) -ForegroundColor Green }
+                    else { Write-Host ("      [OK] İndirme tamamlandı ({0} MB): {1}" -f $sizeMb, $destPath) -ForegroundColor Green }
                 }
 
                 $localFiles.Add($destPath)
@@ -494,7 +521,8 @@ function Install-CatalogKbUpdates {
 
             # Windows Server 2025 / 24H2 çoklu Checkpoint .msu paketlerinde Microsoft'un önerdiği klasör bazlı DISM kurulumu
             if ($orderedPackages.Count -gt 1) {
-                Write-Host ("      Kuruluyor (DISM Klasör / Checkpoint modu - /norestart): {0}" -f $kbFolder) -ForegroundColor Yellow
+                if ($isEn) { Write-Host ("      Installing (DISM Folder / Checkpoint mode - /norestart): {0}" -f $kbFolder) -ForegroundColor Yellow }
+                else { Write-Host ("      Kuruluyor (DISM Klasör / Checkpoint modu - /norestart): {0}" -f $kbFolder) -ForegroundColor Yellow }
                 $fOut = Join-Path -Path $env:TEMP -ChildPath ("sk_dism_fout_{0}.txt" -f ([Guid]::NewGuid().ToString('N')))
                 $fErr = Join-Path -Path $env:TEMP -ChildPath ("sk_dism_ferr_{0}.txt" -f ([Guid]::NewGuid().ToString('N')))
                 try {
@@ -531,7 +559,8 @@ function Install-CatalogKbUpdates {
             foreach ($pkgPath in $(if ($folderInstallSucceeded) { @() } else { $orderedPackages })) {
                 $ext = [System.IO.Path]::GetExtension($pkgPath).ToLowerInvariant()
                 $pkgName = [System.IO.Path]::GetFileName($pkgPath)
-                Write-Host ("      Kuruluyor (/norestart): {0}" -f $pkgName) -ForegroundColor Yellow
+                if ($isEn) { Write-Host ("      Installing (/norestart): {0}" -f $pkgName) -ForegroundColor Yellow }
+                else { Write-Host ("      Kuruluyor (/norestart): {0}" -f $pkgName) -ForegroundColor Yellow }
 
                 $dismDetail = ''
                 if ($ext -in @('.msu', '.cab')) {
@@ -559,7 +588,8 @@ function Install-CatalogKbUpdates {
 
                         # 1618 (ERROR_INSTALL_ALREADY_RUNNING): Başka bir MSI/WUSA/TrustedInstaller kurulumu sürüyor -> bekleyip tekrar dene
                         if ($kbExitCode -eq 1618 -and $attempt -lt $maxBusyRetries) {
-                            Write-Host ("      [BİLGİ] Başka bir Windows kurulumu devam ediyor (Kod: 1618); 30 sn beklenip tekrar deneniyor ({0}/{1})..." -f $attempt, ($maxBusyRetries - 1)) -ForegroundColor Yellow
+                            if ($isEn) { Write-Host ("      [INFO] Another Windows installation is in progress (Code: 1618); waiting 30s and retrying ({0}/{1})..." -f $attempt, ($maxBusyRetries - 1)) -ForegroundColor Yellow }
+                            else { Write-Host ("      [BİLGİ] Başka bir Windows kurulumu devam ediyor (Kod: 1618); 30 sn beklenip tekrar deneniyor ({0}/{1})..." -f $attempt, ($maxBusyRetries - 1)) -ForegroundColor Yellow }
                             Start-Sleep -Seconds 30
                             continue
                         }
@@ -599,37 +629,37 @@ function Install-CatalogKbUpdates {
                     }
                 }
                 else {
-                    throw "Desteklenmeyen paket uzantısı: $ext"
+                    throw $(if ($isEn) { "Unsupported package extension: $ext" } else { "Desteklenmeyen paket uzantısı: $ext" })
                 }
 
                 switch ($kbExitCode) {
                     0 {
                         $kbStatus = 'Kuruldu'
-                        $kbMessage = 'Başarıyla kuruldu (ek yeniden başlatma kodu dönmedi)'
+                        $kbMessage = if ($isEn) { 'Installed successfully (no additional restart code returned)' } else { 'Başarıyla kuruldu (ek yeniden başlatma kodu dönmedi)' }
                         if ($kbRequiresRestartMeta) { $kbNeedsReboot = $true }
                     }
                     { $_ -in @(3010, 1641) } {
                         $kbStatus = 'Kuruldu (Restart Gerekli)'
-                        $kbMessage = "Başarıyla kuruldu - etkinleşmesi için yeniden başlatma gerekli (Kod: $kbExitCode)"
+                        $kbMessage = if ($isEn) { "Installed successfully - restart required to take effect (Code: $kbExitCode)" } else { "Başarıyla kuruldu - etkinleşmesi için yeniden başlatma gerekli (Kod: $kbExitCode)" }
                         $kbNeedsReboot = $true
                     }
                     1618 {
                         $kbStatus = 'Hata'
-                        $kbMessage = 'Başka bir Windows kurulumu/güncellemesi (TrustedInstaller/MSI/WUSA) halen devam ediyor (Kod: 1618 / ERROR_INSTALL_ALREADY_RUNNING). Mevcut kurulum bitince sonraki çalıştırmada kurulacaktır.'
+                        $kbMessage = if ($isEn) { 'Another Windows installation/update (TrustedInstaller/MSI/WUSA) is still in progress (Code: 1618 / ERROR_INSTALL_ALREADY_RUNNING). It will be installed on the next run.' } else { 'Başka bir Windows kurulumu/güncellemesi (TrustedInstaller/MSI/WUSA) halen devam ediyor (Kod: 1618 / ERROR_INSTALL_ALREADY_RUNNING). Mevcut kurulum bitince sonraki çalıştırmada kurulacaktır.' }
                     }
                     { $_ -in @(2359302, -2146498512) } {
                         $kbStatus = 'Zaten Kurulu'
-                        $kbMessage = "Bu güncelleme sistemde zaten yüklü (Kod: $kbExitCode)"
+                        $kbMessage = if ($isEn) { "This update is already installed on this system (Code: $kbExitCode)" } else { "Bu güncelleme sistemde zaten yüklü (Kod: $kbExitCode)" }
                     }
                     { $_ -in @(-2145124329, -2146498530) } {
                         $hexCode = ('0x{0:X8}' -f ([uint32]([BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$kbExitCode), 0))))
                         $kbStatus = 'Uygulanamaz'
-                        $kbMessage = "Bu güncelleme mevcut Windows sürümü/yapılandırması için geçerli değil ($hexCode)"
+                        $kbMessage = if ($isEn) { "This update is not applicable to the current Windows version/configuration ($hexCode)" } else { "Bu güncelleme mevcut Windows sürümü/yapılandırması için geçerli değil ($hexCode)" }
                     }
                     default {
                         $hexCode = ('0x{0:X8}' -f ([uint32]([BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$kbExitCode), 0))))
                         $kbStatus = 'Hata'
-                        $kbMessage = "Kurulum başarısız oldu (Kod: $kbExitCode / $hexCode)"
+                        $kbMessage = if ($isEn) { "Installation failed (Code: $kbExitCode / $hexCode)" } else { "Kurulum başarısız oldu (Kod: $kbExitCode / $hexCode)" }
                         if ($dismDetail) { $kbMessage += " - $dismDetail" }
                     }
                 }
@@ -650,7 +680,15 @@ function Install-CatalogKbUpdates {
                 'Zaten Kurulu' { 'Cyan' }
                 default        { 'Red' }
             }
-            Write-Host ("      Sonuç    : [{0}] {1}" -f $kbStatus, $kbMessage) -ForegroundColor $statusColor
+            $kbStatusEn = switch ($kbStatus) {
+                'Kuruldu'                   { 'Installed' }
+                'Kuruldu (Restart Gerekli)' { 'Installed (Restart Required)' }
+                'Zaten Kurulu'              { 'Already Installed' }
+                'Uygulanamaz'               { 'Not Applicable' }
+                default                     { 'Error' }
+            }
+            if ($isEn) { Write-Host ("      Result   : [{0}] {1}" -f $kbStatusEn, $kbMessage) -ForegroundColor $statusColor }
+            else { Write-Host ("      Sonuç    : [{0}] {1}" -f $kbStatus, $kbMessage) -ForegroundColor $statusColor }
 
             $results.Add([PSCustomObject]@{
                 KB              = $kb
@@ -664,7 +702,8 @@ function Install-CatalogKbUpdates {
             })
         }
         catch {
-            Write-Host ("      [HATA] {0} işlenirken hata oluştu: {1}" -f $kb, $_.Exception.Message) -ForegroundColor Red
+            if ($isEn) { Write-Host ("      [ERROR] Error processing {0}: {1}" -f $kb, $_.Exception.Message) -ForegroundColor Red }
+            else { Write-Host ("      [HATA] {0} işlenirken hata oluştu: {1}" -f $kb, $_.Exception.Message) -ForegroundColor Red }
             $results.Add([PSCustomObject]@{
                 KB              = $kb
                 Title           = '-'
@@ -720,6 +759,7 @@ function Install-ThirdPartyServiceUpdates {
         [switch]$WhatIfInstall
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $targets = @($ServiceTargets)
     $hasWinget = Test-WingetAvailable
     $results = New-Object 'System.Collections.Generic.List[PSCustomObject]'
@@ -730,13 +770,16 @@ function Install-ThirdPartyServiceUpdates {
         $comp = $t.Component
         $wingetId = if ($t.PSObject.Properties['WingetId']) { $t.WingetId } else { $null }
         $rstLabel = if ($t.PSObject.Properties['RestartRequired'] -and $t.RestartRequired) { $t.RestartRequired } else { 'Bilinmiyor' }
+        $rstDisp = if ($isEn) { switch ($rstLabel) { 'Evet' { 'Yes' } 'Muhtemel' { 'Likely' } 'Hayır' { 'No' } default { 'Unknown' } } } else { $rstLabel }
         $requiresRestart = if ($t.PSObject.Properties['RequiresRestart']) { [bool]$t.RequiresRestart } else { $false }
 
         Write-Host ''
-        Write-Host ("  [*] 3. Parti Servis Güncelleniyor: {0} (Restart: {1})..." -f $comp, $rstLabel) -ForegroundColor Cyan
+        if ($isEn) { Write-Host ("  [*] Updating 3rd-Party Service: {0} (Restart: {1})..." -f $comp, $rstDisp) -ForegroundColor Cyan }
+        else { Write-Host ("  [*] 3. Parti Servis Güncelleniyor: {0} (Restart: {1})..." -f $comp, $rstLabel) -ForegroundColor Cyan }
 
         if ([string]::IsNullOrWhiteSpace($wingetId)) {
-            Write-Host ("      [BİLGİ] {0} için otomatik güncelleme kaynağı tanımlı değil; üretici sitesinden manuel güncellenmelidir." -f $comp) -ForegroundColor Yellow
+            if ($isEn) { Write-Host ("      [INFO] No automatic update source defined for {0}; please update manually from the vendor website." -f $comp) -ForegroundColor Yellow }
+            else { Write-Host ("      [BİLGİ] {0} için otomatik güncelleme kaynağı tanımlı değil; üretici sitesinden manuel güncellenmelidir." -f $comp) -ForegroundColor Yellow }
             $results.Add([PSCustomObject]@{
                 KB              = $comp
                 Title           = $t.ServiceName
@@ -745,13 +788,14 @@ function Install-ThirdPartyServiceUpdates {
                 RestartRequired = $false
                 RestartLabel    = $rstLabel
                 LocalFiles      = @()
-                Message         = "Otomatik winget paketi yok ($($t.Remediation))"
+                Message         = $(if ($isEn) { "No automatic winget package ($($t.Remediation))" } else { "Otomatik winget paketi yok ($($t.Remediation))" })
             })
             continue
         }
 
         if ($WhatIfInstall) {
-            Write-Host ("      [TEST MODU] winget upgrade --id {0} --exact --silent çalıştırılacak." -f $wingetId) -ForegroundColor DarkGray
+            if ($isEn) { Write-Host ("      [WHAT-IF] Would run: winget upgrade --id {0} --exact --silent" -f $wingetId) -ForegroundColor DarkGray }
+            else { Write-Host ("      [TEST MODU] winget upgrade --id {0} --exact --silent çalıştırılacak." -f $wingetId) -ForegroundColor DarkGray }
             $results.Add([PSCustomObject]@{
                 KB              = $comp
                 Title           = "winget: $wingetId"
@@ -770,7 +814,8 @@ function Install-ThirdPartyServiceUpdates {
         }
 
         if (-not $hasWinget) {
-            Write-Host '      [UYARI] winget.exe sistemde bulunamadı; otomatik 3. parti güncelleme yapılamadı.' -ForegroundColor Yellow
+            if ($isEn) { Write-Host '      [WARN] winget.exe not found on this system; automatic 3rd-party update skipped.' -ForegroundColor Yellow }
+            else { Write-Host '      [UYARI] winget.exe sistemde bulunamadı; otomatik 3. parti güncelleme yapılamadı.' -ForegroundColor Yellow }
             $results.Add([PSCustomObject]@{
                 KB              = $comp
                 Title           = "winget: $wingetId"
@@ -779,40 +824,41 @@ function Install-ThirdPartyServiceUpdates {
                 RestartRequired = $false
                 RestartLabel    = $rstLabel
                 LocalFiles      = @()
-                Message         = 'Sistemde winget.exe bulunamadı'
+                Message         = $(if ($isEn) { 'winget.exe not found on system' } else { 'Sistemde winget.exe bulunamadı' })
             })
             continue
         }
 
         try {
             $argsList = "upgrade --id `"$wingetId`" --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
-            Write-Host ("      Çalıştırılıyor: winget {0}" -f $argsList) -ForegroundColor Gray
+            if ($isEn) { Write-Host ("      Running : winget {0}" -f $argsList) -ForegroundColor Gray }
+            else { Write-Host ("      Çalıştırılıyor: winget {0}" -f $argsList) -ForegroundColor Gray }
             $proc = Start-Process -FilePath 'winget.exe' -ArgumentList $argsList -Wait -PassThru -ErrorAction Stop
             $code = $proc.ExitCode
 
             $st = 'Kuruldu'
-            $msg = "winget ile güncellendi ($wingetId)"
+            $msg = if ($isEn) { "Updated via winget ($wingetId)" } else { "winget ile güncellendi ($wingetId)" }
             $needsRst = $false
 
             switch ($code) {
                 0 {
                     $st = 'Kuruldu'
-                    $msg = "winget ile güncellendi ($wingetId)"
+                    $msg = if ($isEn) { "Updated via winget ($wingetId)" } else { "winget ile güncellendi ($wingetId)" }
                     if ($requiresRestart) { $needsRst = $true }
                 }
                 3010 {
                     $st = 'Kuruldu (Restart Gerekli)'
-                    $msg = 'Güncellendi - yeniden başlatma gerekli (Kod: 3010)'
+                    $msg = if ($isEn) { 'Updated - restart required (Code: 3010)' } else { 'Güncellendi - yeniden başlatma gerekli (Kod: 3010)' }
                     $needsRst = $true
                 }
                 -1978335189 {
                     # APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE (0x8A15002B)
                     $st = 'Zaten Güncel'
-                    $msg = 'winget üzerinde daha yeni bir sürüm bulunmadı'
+                    $msg = if ($isEn) { 'No newer version found on winget' } else { 'winget üzerinde daha yeni bir sürüm bulunmadı' }
                 }
                 default {
                     $st = 'Hata'
-                    $msg = "winget çıkış kodu: $code"
+                    $msg = if ($isEn) { "winget exit code: $code" } else { "winget çıkış kodu: $code" }
                 }
             }
 
@@ -822,7 +868,14 @@ function Install-ThirdPartyServiceUpdates {
             }
 
             $c = if ($st -like 'Kuruldu*') { 'Green' } elseif ($st -eq 'Zaten Güncel') { 'Cyan' } else { 'Red' }
-            Write-Host ("      Sonuç    : [{0}] {1}" -f $st, $msg) -ForegroundColor $c
+            $stEn = switch ($st) {
+                'Kuruldu'                   { 'Installed' }
+                'Kuruldu (Restart Gerekli)' { 'Installed (Restart Required)' }
+                'Zaten Güncel'              { 'Already Up-to-Date' }
+                default                     { 'Error' }
+            }
+            if ($isEn) { Write-Host ("      Result  : [{0}] {1}" -f $stEn, $msg) -ForegroundColor $c }
+            else { Write-Host ("      Sonuç    : [{0}] {1}" -f $st, $msg) -ForegroundColor $c }
 
             $results.Add([PSCustomObject]@{
                 KB              = $comp
@@ -836,7 +889,8 @@ function Install-ThirdPartyServiceUpdates {
             })
         }
         catch {
-            Write-Host ("      [HATA] {0} güncellenemedi: {1}" -f $comp, $_.Exception.Message) -ForegroundColor Red
+            if ($isEn) { Write-Host ("      [ERROR] Failed to update {0}: {1}" -f $comp, $_.Exception.Message) -ForegroundColor Red }
+            else { Write-Host ("      [HATA] {0} güncellenemedi: {1}" -f $comp, $_.Exception.Message) -ForegroundColor Red }
             $results.Add([PSCustomObject]@{
                 KB              = $comp
                 Title           = "winget: $wingetId"

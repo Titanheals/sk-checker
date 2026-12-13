@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Test-RemoteIsAdministrator {
@@ -68,36 +68,49 @@ function Read-RemoteTargetsPrompt {
     [OutputType([string[]])]
     param()
 
+    $isEn = ($env:SK_LANG -eq 'en')
     Write-Host '  ====================================================================' -ForegroundColor Cyan
-    Write-Host '            UZAK SUNUCU TARAMASI (REMOTE / ÇOKLU IP - WinRM)          ' -ForegroundColor White
-    Write-Host '  ====================================================================' -ForegroundColor Cyan
-    Write-Host '  Birden fazla hedef için IP adreslerini virgül (,) ile ayırın.' -ForegroundColor Gray
-    Write-Host '  Örnek: 192.168.1.10,192.168.1.11,10.0.0.25  (iptal için boş bırakın)' -ForegroundColor DarkGray
+    if ($isEn) {
+        Write-Host '             REMOTE SERVER SCAN (REMOTE / MULTI-IP - WinRM)           ' -ForegroundColor White
+        Write-Host '  ====================================================================' -ForegroundColor Cyan
+        Write-Host '  Separate multiple target IP addresses with commas (,).' -ForegroundColor Gray
+        Write-Host '  Example: 192.168.1.10,192.168.1.11,10.0.0.25  (leave blank to cancel)' -ForegroundColor DarkGray
+    }
+    else {
+        Write-Host '            UZAK SUNUCU TARAMASI (REMOTE / ÇOKLU IP - WinRM)          ' -ForegroundColor White
+        Write-Host '  ====================================================================' -ForegroundColor Cyan
+        Write-Host '  Birden fazla hedef için IP adreslerini virgül (,) ile ayırın.' -ForegroundColor Gray
+        Write-Host '  Örnek: 192.168.1.10,192.168.1.11,10.0.0.25  (iptal için boş bırakın)' -ForegroundColor DarkGray
+    }
     Write-Host ''
 
     while ($true) {
-        Write-Host '  Hedef IP adresleri: ' -NoNewline -ForegroundColor Yellow
+        Write-Host $(if ($isEn) { '  Target IP addresses: ' } else { '  Hedef IP adresleri: ' }) -NoNewline -ForegroundColor Yellow
         $rawInput = Read-Host
 
         if ([string]::IsNullOrWhiteSpace($rawInput) -or ($rawInput.Trim().ToLowerInvariant() -in @('0', 'exit', 'quit', 'q', 'iptal'))) {
             Write-Host ''
-            Write-Host '  [BİLGİ] Uzak tarama iptal edildi.' -ForegroundColor Yellow
+            if ($isEn) { Write-Host '  [INFO] Remote scan cancelled.' -ForegroundColor Yellow }
+            else { Write-Host '  [BİLGİ] Uzak tarama iptal edildi.' -ForegroundColor Yellow }
             Write-Host ''
             return @()
         }
 
         $parsed = ConvertTo-RemoteTargetList -RawTargets @($rawInput)
         if ($parsed.InvalidTargets.Count -gt 0) {
-            Write-Host ("  [UYARI] Geçersiz girdi atlandı: {0}" -f ($parsed.InvalidTargets -join ', ')) -ForegroundColor Red
+            if ($isEn) { Write-Host ("  [WARN] Invalid entry skipped: {0}" -f ($parsed.InvalidTargets -join ', ')) -ForegroundColor Red }
+            else { Write-Host ("  [UYARI] Geçersiz girdi atlandı: {0}" -f ($parsed.InvalidTargets -join ', ')) -ForegroundColor Red }
         }
 
         if ($parsed.ValidTargets.Count -gt 0) {
-            Write-Host ("  [OK] {0} hedef belirlendi: {1}" -f $parsed.ValidTargets.Count, ($parsed.ValidTargets -join ', ')) -ForegroundColor Green
+            if ($isEn) { Write-Host ("  [OK] {0} target(s) selected: {1}" -f $parsed.ValidTargets.Count, ($parsed.ValidTargets -join ', ')) -ForegroundColor Green }
+            else { Write-Host ("  [OK] {0} hedef belirlendi: {1}" -f $parsed.ValidTargets.Count, ($parsed.ValidTargets -join ', ')) -ForegroundColor Green }
             Write-Host ''
             return ,@($parsed.ValidTargets)
         }
 
-        Write-Host '  [HATA] Geçerli bir IP adresi veya makine adı girilmedi. Tekrar deneyin.' -ForegroundColor Red
+        if ($isEn) { Write-Host '  [ERROR] No valid IP address or hostname entered. Please try again.' -ForegroundColor Red }
+        else { Write-Host '  [HATA] Geçerli bir IP adresi veya makine adı girilmedi. Tekrar deneyin.' -ForegroundColor Red }
     }
 }
 
@@ -116,22 +129,26 @@ function Resolve-RemoteTargetInput {
         [bool]$InteractiveOutput = $true
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $resolvedTargets = @()
     if ($Targets -and $Targets.Count -gt 0) {
         $parsedTargets = ConvertTo-RemoteTargetList -RawTargets $Targets
         if ($parsedTargets.InvalidTargets.Count -gt 0 -and $InteractiveOutput) {
-            Write-Host ("  [UYARI] Geçersiz hedefler atlandı: {0}" -f ($parsedTargets.InvalidTargets -join ', ')) -ForegroundColor Red
+            if ($isEn) { Write-Host ("  [WARN] Invalid targets skipped: {0}" -f ($parsedTargets.InvalidTargets -join ', ')) -ForegroundColor Red }
+            else { Write-Host ("  [UYARI] Geçersiz hedefler atlandı: {0}" -f ($parsedTargets.InvalidTargets -join ', ')) -ForegroundColor Red }
         }
         $resolvedTargets = @($parsedTargets.ValidTargets)
         if ($resolvedTargets.Count -gt 0 -and $InteractiveOutput) {
-            Write-Host ("  [OK] {0} uzak hedef belirlendi: {1}" -f $resolvedTargets.Count, ($resolvedTargets -join ', ')) -ForegroundColor Green
+            if ($isEn) { Write-Host ("  [OK] {0} remote target(s) selected: {1}" -f $resolvedTargets.Count, ($resolvedTargets -join ', ')) -ForegroundColor Green }
+            else { Write-Host ("  [OK] {0} uzak hedef belirlendi: {1}" -f $resolvedTargets.Count, ($resolvedTargets -join ', ')) -ForegroundColor Green }
             Write-Host ''
         }
     }
 
     if ($resolvedTargets.Count -eq 0) {
         if (-not $InteractiveOutput) {
-            throw 'Uzak modda en az bir hedef IP/makine adı belirtilmelidir (-Targets "192.168.1.10,192.168.1.11").'
+            if ($isEn) { throw 'At least one target IP/hostname must be specified in remote mode (-Targets "192.168.1.10,192.168.1.11").' }
+            else { throw 'Uzak modda en az bir hedef IP/makine adı belirtilmelidir (-Targets "192.168.1.10,192.168.1.11").' }
         }
         $resolvedTargets = @(Read-RemoteTargetsPrompt)
     }
@@ -151,40 +168,52 @@ function Read-RemoteCredentialPrompt {
         [bool]$InteractiveOutput = $true
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     if (-not $InteractiveOutput) {
-        throw 'Uzak modda -Json veya -Raw ile çalışırken -Credential parametresi verilmelidir.'
+        if ($isEn) { throw '-Credential parameter is required in remote mode when using -Json or -Raw.' }
+        else { throw 'Uzak modda -Json veya -Raw ile çalışırken -Credential parametresi verilmelidir.' }
     }
 
-    Write-Host '  Uzak sunucu(lar) için kimlik bilgilerini girin:' -ForegroundColor Yellow
-    Write-Host '  (Yerel hesap için .\Administrator veya Administrator, domain için DOMAIN\Kullanici)' -ForegroundColor DarkGray
+    if ($isEn) {
+        Write-Host '  Enter credentials for the remote server(s):' -ForegroundColor Yellow
+        Write-Host '  (Use .\Administrator or Administrator for local accounts, DOMAIN\User for domain accounts)' -ForegroundColor DarkGray
+    }
+    else {
+        Write-Host '  Uzak sunucu(lar) için kimlik bilgilerini girin:' -ForegroundColor Yellow
+        Write-Host '  (Yerel hesap için .\Administrator veya Administrator, domain için DOMAIN\Kullanici)' -ForegroundColor DarkGray
+    }
 
     $username = ''
     while ([string]::IsNullOrWhiteSpace($username)) {
-        Write-Host '  Kullanıcı Adı : ' -NoNewline -ForegroundColor Cyan
+        Write-Host $(if ($isEn) { '  Username : ' } else { '  Kullanıcı Adı : ' }) -NoNewline -ForegroundColor Cyan
         $inUser = Read-Host
         if ($null -eq $inUser) {
             Write-Host ''
-            Write-Host '  [BİLGİ] Kimlik bilgisi girilmedi; işlem iptal edildi.' -ForegroundColor Yellow
+            if ($isEn) { Write-Host '  [INFO] No credentials entered; operation cancelled.' -ForegroundColor Yellow }
+            else { Write-Host '  [BİLGİ] Kimlik bilgisi girilmedi; işlem iptal edildi.' -ForegroundColor Yellow }
             Write-Host ''
             return $null
         }
         $username = $inUser.Trim()
         if ($username.ToLowerInvariant() -in @('0', 'exit', 'quit', 'q', 'iptal')) {
             Write-Host ''
-            Write-Host '  [BİLGİ] Kimlik bilgisi girilmedi; işlem iptal edildi.' -ForegroundColor Yellow
+            if ($isEn) { Write-Host '  [INFO] No credentials entered; operation cancelled.' -ForegroundColor Yellow }
+            else { Write-Host '  [BİLGİ] Kimlik bilgisi girilmedi; işlem iptal edildi.' -ForegroundColor Yellow }
             Write-Host ''
             return $null
         }
         if ([string]::IsNullOrWhiteSpace($username)) {
-            Write-Host '  [HATA] Kullanıcı adı boş bırakılamaz (iptal için exit veya 0 yazın).' -ForegroundColor Red
+            if ($isEn) { Write-Host '  [ERROR] Username cannot be empty (type exit or 0 to cancel).' -ForegroundColor Red }
+            else { Write-Host '  [HATA] Kullanıcı adı boş bırakılamaz (iptal için exit veya 0 yazın).' -ForegroundColor Red }
         }
     }
 
-    Write-Host '  Şifre         : ' -NoNewline -ForegroundColor Cyan
+    Write-Host $(if ($isEn) { '  Password : ' } else { '  Şifre         : ' }) -NoNewline -ForegroundColor Cyan
     $securePass = Read-Host -AsSecureString
     Write-Host ''
     if ($null -eq $securePass) {
-        Write-Host '  [BİLGİ] Kimlik bilgisi girilmedi; işlem iptal edildi.' -ForegroundColor Yellow
+        if ($isEn) { Write-Host '  [INFO] No credentials entered; operation cancelled.' -ForegroundColor Yellow }
+        else { Write-Host '  [BİLGİ] Kimlik bilgisi girilmedi; işlem iptal edildi.' -ForegroundColor Yellow }
         Write-Host ''
         return $null
     }
@@ -225,10 +254,17 @@ function Confirm-WinRmTrustedHosts {
         $canReadTrusted = $false
     }
 
+    $isEn = ($env:SK_LANG -eq 'en')
     if (-not $canReadTrusted) {
         if ($InteractiveOutput) {
-            Write-Host '  [NOT] IP adresleriyle HTTP WinRM bağlantısı için yerel WinRM servisi ve TrustedHosts ayarı gerekir.' -ForegroundColor DarkGray
-            Write-Host '        Bağlantı hatası alırsanız Yönetici PowerShell ile:' -ForegroundColor DarkGray
+            if ($isEn) {
+                Write-Host '  [NOTE] Connecting to IP addresses over HTTP WinRM requires local WinRM service and TrustedHosts configuration.' -ForegroundColor DarkGray
+                Write-Host '         If connection fails, run from an Administrator PowerShell:' -ForegroundColor DarkGray
+            }
+            else {
+                Write-Host '  [NOT] IP adresleriyle HTTP WinRM bağlantısı için yerel WinRM servisi ve TrustedHosts ayarı gerekir.' -ForegroundColor DarkGray
+                Write-Host '        Bağlantı hatası alırsanız Yönetici PowerShell ile:' -ForegroundColor DarkGray
+            }
             Write-Host ("        Set-Item WSMan:\localhost\Client\TrustedHosts -Value '{0}' -Concatenate -Force" -f ($ipTargets -join ',')) -ForegroundColor DarkGray
             Write-Host ''
         }
@@ -250,11 +286,13 @@ function Confirm-WinRmTrustedHosts {
     }
 
     $isAdmin = Test-RemoteIsAdministrator
-    Write-Host ("  [UYARI] Şu IP adresleri yerel WinRM TrustedHosts listesinde değil: {0}" -f ($missingIps -join ', ')) -ForegroundColor Yellow
+    if ($isEn) { Write-Host ("  [WARN] The following IP addresses are not in local WinRM TrustedHosts: {0}" -f ($missingIps -join ', ')) -ForegroundColor Yellow }
+    else { Write-Host ("  [UYARI] Şu IP adresleri yerel WinRM TrustedHosts listesinde değil: {0}" -f ($missingIps -join ', ')) -ForegroundColor Yellow }
 
     if ($isAdmin) {
         while ($true) {
-            Write-Host '  Bağlantı öncesi bu IP adreslerini yerel TrustedHosts listesine eklemek istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow
+            if ($isEn) { Write-Host '  Do you want to add these IP addresses to local TrustedHosts before connecting? (Y/N): ' -NoNewline -ForegroundColor Yellow }
+            else { Write-Host '  Bağlantı öncesi bu IP adreslerini yerel TrustedHosts listesine eklemek istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow }
             $ans = Read-Host
             if ($null -eq $ans) { break }
             $up = $ans.Trim().ToUpperInvariant()
@@ -262,25 +300,30 @@ function Confirm-WinRmTrustedHosts {
                 try {
                     $merged = @($existingTokens + $missingIps) -join ','
                     Set-Item -Path 'WSMan:\localhost\Client\TrustedHosts' -Value $merged -Force -ErrorAction Stop
-                    Write-Host '  [OK] Hedef IP adresleri yerel TrustedHosts listesine eklendi.' -ForegroundColor Green
+                    if ($isEn) { Write-Host '  [OK] Target IP addresses added to local TrustedHosts.' -ForegroundColor Green }
+                    else { Write-Host '  [OK] Hedef IP adresleri yerel TrustedHosts listesine eklendi.' -ForegroundColor Green }
                     Write-Host ''
                 }
                 catch {
-                    Write-Host ("  [HATA] TrustedHosts güncellenemedi: {0}" -f $_.Exception.Message) -ForegroundColor Red
+                    if ($isEn) { Write-Host ("  [ERROR] Failed to update TrustedHosts: {0}" -f $_.Exception.Message) -ForegroundColor Red }
+                    else { Write-Host ("  [HATA] TrustedHosts güncellenemedi: {0}" -f $_.Exception.Message) -ForegroundColor Red }
                     Write-Host ''
                 }
                 break
             }
             if ($up -in @('H', 'HAYIR', 'HAYİR', 'N', 'NO')) {
-                Write-Host '  [BİLGİ] TrustedHosts değiştirilmedi, mevcut ayarlarla bağlantı deneniyor.' -ForegroundColor DarkGray
+                if ($isEn) { Write-Host '  [INFO] TrustedHosts unchanged; attempting connection with current settings.' -ForegroundColor DarkGray }
+                else { Write-Host '  [BİLGİ] TrustedHosts değiştirilmedi, mevcut ayarlarla bağlantı deneniyor.' -ForegroundColor DarkGray }
                 Write-Host ''
                 break
             }
-            Write-Host '  Lütfen yalnızca E (Evet) veya H (Hayır) girin.' -ForegroundColor Red
+            if ($isEn) { Write-Host '  Please enter Y (Yes) or N (No).' -ForegroundColor Red }
+            else { Write-Host '  Lütfen yalnızca E (Evet) veya H (Hayır) girin.' -ForegroundColor Red }
         }
     }
     else {
-        Write-Host '  [NOT] Oturum Yönetici değil; IP ile WinRM bağlantısı reddedilirse Yönetici PowerShell ile:' -ForegroundColor DarkGray
+        if ($isEn) { Write-Host '  [NOTE] Session is not elevated; if WinRM IP connection is rejected, run in Admin PowerShell:' -ForegroundColor DarkGray }
+        else { Write-Host '  [NOT] Oturum Yönetici değil; IP ile WinRM bağlantısı reddedilirse Yönetici PowerShell ile:' -ForegroundColor DarkGray }
         Write-Host ("        Set-Item WSMan:\localhost\Client\TrustedHosts -Value '{0}' -Concatenate -Force" -f ($missingIps -join ',')) -ForegroundColor DarkGray
         Write-Host ''
     }
@@ -400,9 +443,11 @@ function Invoke-RemoteSkCheckerScan {
     }
     else { '' }
 
+    $isEn = ($env:SK_LANG -eq 'en')
     if ($InteractiveOutput) {
         $protoTxt = if ($UseSSL) { 'HTTPS (WinRM)' } else { 'HTTP (WinRM)' }
-        Write-Host ("  [1/2] {0} uzak bilgisayara aynı anda paralel bağlanılıyor ({1}, eşzamanlı limit: {2})..." -f $Targets.Count, $protoTxt, $ThrottleLimit) -ForegroundColor Cyan
+        if ($isEn) { Write-Host ("  [1/2] Connecting in parallel to {0} remote host(s) ({1}, throttle limit: {2})..." -f $Targets.Count, $protoTxt, $ThrottleLimit) -ForegroundColor Cyan }
+        else { Write-Host ("  [1/2] {0} uzak bilgisayara aynı anda paralel bağlanılıyor ({1}, eşzamanlı limit: {2})..." -f $Targets.Count, $protoTxt, $ThrottleLimit) -ForegroundColor Cyan }
     }
 
     # Uzak makinede paralel çalışacak modül tarama betik bloğu
@@ -558,9 +603,17 @@ function Invoke-RemoteSkCheckerScan {
     $connectedTargets = @($Targets | Where-Object { $responseByTarget.ContainsKey($_.ToLowerInvariant()) })
     if ($InteractiveOutput) {
         $failedConnCount = $Targets.Count - $connectedTargets.Count
-        Write-Host ("      [OK] Paralel bağlantı tamamlandı: {0} bağlı, {1} başarısız." -f $connectedTargets.Count, $failedConnCount) -ForegroundColor $(if ($connectedTargets.Count -gt 0) { 'Green' } else { 'Red' })
-        if ($connectedTargets.Count -gt 0) {
-            Write-Host '  [2/2] Bağlanılan makineler için MSRC CVE/KB ve Servis NVD analizi çalıştırılıyor...' -ForegroundColor Cyan
+        if ($isEn) {
+            Write-Host ("      [OK] Parallel connection completed: {0} connected, {1} failed." -f $connectedTargets.Count, $failedConnCount) -ForegroundColor $(if ($connectedTargets.Count -gt 0) { 'Green' } else { 'Red' })
+            if ($connectedTargets.Count -gt 0) {
+                Write-Host '  [2/2] Running MSRC CVE/KB and Service NVD analysis for connected hosts...' -ForegroundColor Cyan
+            }
+        }
+        else {
+            Write-Host ("      [OK] Paralel bağlantı tamamlandı: {0} bağlı, {1} başarısız." -f $connectedTargets.Count, $failedConnCount) -ForegroundColor $(if ($connectedTargets.Count -gt 0) { 'Green' } else { 'Red' })
+            if ($connectedTargets.Count -gt 0) {
+                Write-Host '  [2/2] Bağlanılan makineler için MSRC CVE/KB ve Servis NVD analizi çalıştırılıyor...' -ForegroundColor Cyan
+            }
         }
     }
 
@@ -703,9 +756,9 @@ function Invoke-RemoteSkCheckerScan {
         $hostElapsed = [Math]::Round(($rem.RemoteElapsedSeconds + $hostSw.Elapsed.TotalSeconds), 2)
 
         if ($InteractiveOutput) {
-            $missTxt = if ($cveReport) { "$($cveReport.MissingCveCount) OS CVE" } elseif ($SkipCve) { 'OS CVE atlandı' } else { 'OS CVE hatası' }
-            $svcTxt = if ($serviceReport) { "$($serviceReport.TotalMissingFindings) Servis CVE" } elseif ($SkipServices) { 'Servis atlandı' } else { 'Servis hatası' }
-            $ctrTxt = if ($containerReport -and $containerReport.TotalContainers -gt 0) { ", $($containerReport.TotalCves) Konteyner CVE" } else { '' }
+            $missTxt = if ($cveReport) { "$($cveReport.MissingCveCount) OS CVE" } elseif ($SkipCve) { if ($isEn) { 'OS CVE skipped' } else { 'OS CVE atlandı' } } else { if ($isEn) { 'OS CVE error' } else { 'OS CVE hatası' } }
+            $svcTxt = if ($serviceReport) { "$($serviceReport.TotalMissingFindings) " + $(if ($isEn) { 'Service CVE' } else { 'Servis CVE' }) } elseif ($SkipServices) { if ($isEn) { 'Services skipped' } else { 'Servis atlandı' } } else { if ($isEn) { 'Services error' } else { 'Servis hatası' } }
+            $ctrTxt = if ($containerReport -and $containerReport.TotalContainers -gt 0) { ", $($containerReport.TotalCves) " + $(if ($isEn) { 'Container CVE' } else { 'Konteyner CVE' }) } else { '' }
             Write-Host ("      [OK] {0} ({1}) -> {2}, {3}{4}" -f $target, $compName, $missTxt, $svcTxt, $ctrTxt) -ForegroundColor Gray
         }
 
@@ -751,17 +804,28 @@ function Show-RemoteScanSummary {
         [PSCustomObject]$RemoteBundle
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $line = '=' * 94
     $dash = '-' * 90
 
     Write-Host ''
     Write-Host $line -ForegroundColor Green
-    Write-Host '                   UZAK TARAMA TAMAMLANDI - ÇOKLU MAKİNE ÖZETİ                                ' -ForegroundColor White
-    Write-Host $line -ForegroundColor Green
-    Write-Host ("  Toplam Hedef : {0}  |  Bağlanan: {1}  |  Bağlantı Hatası: {2}  |  Süre: {3:N1} sn" -f `
-            $RemoteBundle.TotalTargets, $RemoteBundle.ConnectedCount, $RemoteBundle.FailedCount, $RemoteBundle.ElapsedSeconds) -ForegroundColor White
-    Write-Host ''
-    Write-Host ("  {0,-16} {1,-15} {2,-10} {3,-28} {4,-7} {5,-5} {6}" -f 'HEDEF IP', 'MAKİNE ADI', 'DURUM', 'OS / BUILD', 'OS CVE', 'KB', 'SVC CVE') -ForegroundColor Gray
+    if ($isEn) {
+        Write-Host '                    REMOTE SCAN COMPLETED - MULTI-HOST SUMMARY                                ' -ForegroundColor White
+        Write-Host $line -ForegroundColor Green
+        Write-Host ("  Total Targets: {0}  |  Connected: {1}  |  Failed: {2}  |  Elapsed: {3:N1} sec" -f `
+                $RemoteBundle.TotalTargets, $RemoteBundle.ConnectedCount, $RemoteBundle.FailedCount, $RemoteBundle.ElapsedSeconds) -ForegroundColor White
+        Write-Host ''
+        Write-Host ("  {0,-16} {1,-15} {2,-10} {3,-28} {4,-7} {5,-5} {6}" -f 'TARGET IP', 'HOSTNAME', 'STATUS', 'OS / BUILD', 'OS CVE', 'KB', 'SVC CVE') -ForegroundColor Gray
+    }
+    else {
+        Write-Host '                   UZAK TARAMA TAMAMLANDI - ÇOKLU MAKİNE ÖZETİ                                ' -ForegroundColor White
+        Write-Host $line -ForegroundColor Green
+        Write-Host ("  Toplam Hedef : {0}  |  Bağlanan: {1}  |  Bağlantı Hatası: {2}  |  Süre: {3:N1} sn" -f `
+                $RemoteBundle.TotalTargets, $RemoteBundle.ConnectedCount, $RemoteBundle.FailedCount, $RemoteBundle.ElapsedSeconds) -ForegroundColor White
+        Write-Host ''
+        Write-Host ("  {0,-16} {1,-15} {2,-10} {3,-28} {4,-7} {5,-5} {6}" -f 'HEDEF IP', 'MAKİNE ADI', 'DURUM', 'OS / BUILD', 'OS CVE', 'KB', 'SVC CVE') -ForegroundColor Gray
+    }
     Write-Host ("  " + $dash) -ForegroundColor DarkGray
 
     $failedItems = New-Object 'System.Collections.Generic.List[PSCustomObject]'
@@ -773,8 +837,8 @@ function Show-RemoteScanSummary {
         if (-not $r.Connected) {
             $failedItems.Add($r)
             Write-Host ("  {0,-16} {1,-15} " -f $tgtShort, $nameShort) -NoNewline -ForegroundColor White
-            Write-Host ("{0,-10} " -f 'Hata') -NoNewline -ForegroundColor Red
-            Write-Host ("{0,-28} {1,-7} {2,-5} {3}" -f 'Bağlanılamadı', '-', '-', '-') -ForegroundColor DarkGray
+            Write-Host ("{0,-10} " -f $(if ($isEn) { 'Error' } else { 'Hata' })) -NoNewline -ForegroundColor Red
+            Write-Host ("{0,-28} {1,-7} {2,-5} {3}" -f $(if ($isEn) { 'Unreachable' } else { 'Bağlanılamadı' }), '-', '-', '-') -ForegroundColor DarkGray
             continue
         }
 
@@ -783,7 +847,7 @@ function Show-RemoteScanSummary {
             $combined = "{0} ({1})" -f $shortOs, $r.SystemInfo.FullBuild
             if ($combined.Length -gt 27) { $combined.Substring(0, 24) + '...' } else { $combined }
         }
-        else { 'Bilinmiyor' }
+        else { if ($isEn) { 'Unknown' } else { 'Bilinmiyor' } }
 
         $osCveVal = if ($r.CveReport) { [int]$r.CveReport.MissingCveCount } else { -1 }
         $kbVal = if ($r.CveReport -and $r.CveReport.RequiredKbs) { @($r.CveReport.RequiredKbs).Count } else { 0 }
@@ -793,7 +857,7 @@ function Show-RemoteScanSummary {
         $kbTxt = if ($osCveVal -ge 0) { "$kbVal" } else { '-' }
         $svcCveTxt = if ($svcCveVal -ge 0) { "$svcCveVal" } else { '-' }
 
-        $stTxt = if ($osCveVal -gt 0 -or $svcCveVal -gt 0) { 'Riskli' } else { 'Güncel' }
+        $stTxt = if ($osCveVal -gt 0 -or $svcCveVal -gt 0) { if ($isEn) { 'At Risk' } else { 'Riskli' } } else { if ($isEn) { 'Up to Date' } else { 'Güncel' } }
         $stColor = if ($osCveVal -gt 0 -or $svcCveVal -gt 0) { 'Yellow' } else { 'Green' }
 
         Write-Host ("  {0,-16} {1,-15} " -f $tgtShort, $nameShort) -NoNewline -ForegroundColor White
@@ -806,7 +870,8 @@ function Show-RemoteScanSummary {
 
     if ($failedItems.Count -gt 0) {
         Write-Host ''
-        Write-Host '  [!] Bağlantı Kurulamayan Hedefler:' -ForegroundColor Red
+        if ($isEn) { Write-Host '  [!] Unreachable Targets:' -ForegroundColor Red }
+        else { Write-Host '  [!] Bağlantı Kurulamayan Hedefler:' -ForegroundColor Red }
         $hasTrustedHint = $false
         foreach ($fi in $failedItems) {
             $errOneLine = ([string]$fi.ConnectionError -replace '[\r\n]+', ' ').Trim()
@@ -818,8 +883,14 @@ function Show-RemoteScanSummary {
         }
         if ($hasTrustedHint) {
             Write-Host ''
-            Write-Host '  [İPUCU] Uzak makinelerde WinRM açık olmalıdır: Enable-PSRemoting -Force' -ForegroundColor DarkGray
-            Write-Host '          Yerel makinede IP bağlantısı için TrustedHosts veya -UseSSL kullanın.' -ForegroundColor DarkGray
+            if ($isEn) {
+                Write-Host '  [TIP] WinRM must be enabled on remote machines: Enable-PSRemoting -Force' -ForegroundColor DarkGray
+                Write-Host '        Configure TrustedHosts on the local machine or use -UseSSL for IP connections.' -ForegroundColor DarkGray
+            }
+            else {
+                Write-Host '  [İPUCU] Uzak makinelerde WinRM açık olmalıdır: Enable-PSRemoting -Force' -ForegroundColor DarkGray
+                Write-Host '          Yerel makinede IP bağlantısı için TrustedHosts veya -UseSSL kullanın.' -ForegroundColor DarkGray
+            }
         }
     }
 
@@ -903,7 +974,7 @@ function Show-RemoteHostDetailMenu {
                     Show-WindowsCveReport -CveReport $HostResult.CveReport -MaxCveRows $MaxCveRows
                 }
                 else {
-                    Write-SkUpdaterError -Scope 'OsCve' -Message $(if ($HostResult.CveError) { $HostResult.CveError } else { 'OS CVE taraması atlandı.' })
+                    Write-SkUpdaterError -Scope 'OsCve' -Message $(if ($HostResult.CveError) { $HostResult.CveError } elseif ($isEn) { 'OS CVE scan was skipped.' } else { 'OS CVE taraması atlandı.' })
                 }
             }
             '2' {
@@ -911,7 +982,7 @@ function Show-RemoteHostDetailMenu {
                     Show-ServiceCveReport -ServiceReport $HostResult.ServiceCveReport -MaxRows $MaxCveRows
                 }
                 else {
-                    Write-SkUpdaterError -Scope 'Services' -Message $(if ($HostResult.ServiceCveError) { $HostResult.ServiceCveError } else { 'Servis taraması atlandı.' })
+                    Write-SkUpdaterError -Scope 'Services' -Message $(if ($HostResult.ServiceCveError) { $HostResult.ServiceCveError } elseif ($isEn) { 'Service scan was skipped.' } else { 'Servis taraması atlandı.' })
                 }
             }
             '3' {
@@ -919,7 +990,7 @@ function Show-RemoteHostDetailMenu {
                     Show-ThirdPartyServiceInventory -ServiceReport $HostResult.ServiceCveReport -MaxRows 0
                 }
                 else {
-                    Write-SkUpdaterError -Scope 'Services' -Message $(if ($HostResult.ServiceCveError) { $HostResult.ServiceCveError } else { 'Servis taraması atlandı.' })
+                    Write-SkUpdaterError -Scope 'Services' -Message $(if ($HostResult.ServiceCveError) { $HostResult.ServiceCveError } elseif ($isEn) { 'Service scan was skipped.' } else { 'Servis taraması atlandı.' })
                 }
             }
             '4' {
@@ -927,7 +998,7 @@ function Show-RemoteHostDetailMenu {
                     Show-PatchedWindowsCves -CveReport $HostResult.CveReport -MaxRows 0
                 }
                 else {
-                    Write-SkUpdaterError -Scope 'OsCve' -Message $(if ($HostResult.CveError) { $HostResult.CveError } else { 'OS CVE taraması atlandı.' })
+                    Write-SkUpdaterError -Scope 'OsCve' -Message $(if ($HostResult.CveError) { $HostResult.CveError } elseif ($isEn) { 'OS CVE scan was skipped.' } else { 'OS CVE taraması atlandı.' })
                 }
             }
             '5' {
@@ -935,12 +1006,13 @@ function Show-RemoteHostDetailMenu {
                     Show-ContainerCveReport -ContainerReport $hostCtrRep -MaxRows $MaxCveRows
                 }
                 else {
-                    Write-SkUpdaterError -Scope 'Containers' -Message 'Konteyner taraması atlandı veya veri yok.'
+                    Write-SkUpdaterError -Scope 'Containers' -Message $(if ($isEn) { 'Container scan was skipped or no data available.' } else { 'Konteyner taraması atlandı veya veri yok.' })
                 }
             }
             '0' { return }
             default {
-                Write-Host '  Lütfen 0 ile 5 arasında geçerli bir seçenek girin.' -ForegroundColor Red
+                if ($isEn) { Write-Host '  Please enter a valid option between 0 and 5.' -ForegroundColor Red }
+                else { Write-Host '  Lütfen 0 ile 5 arasında geçerli bir seçenek girin.' -ForegroundColor Red }
             }
         }
     }
@@ -1000,7 +1072,8 @@ function Show-RemoteInteractiveMenu {
             Show-RemoteHostDetailMenu -HostResult $connected[$idx - 1] -MaxCveRows $MaxCveRows
         }
         else {
-            Write-Host ("  Lütfen 0 ile {0} arasında bir sayı veya R girin." -f $connected.Count) -ForegroundColor Red
+            if ($isEn) { Write-Host ("  Please enter a number between 0 and {0} or R." -f $connected.Count) -ForegroundColor Red }
+            else { Write-Host ("  Lütfen 0 ile {0} arasında bir sayı veya R girin." -f $connected.Count) -ForegroundColor Red }
         }
     }
 }

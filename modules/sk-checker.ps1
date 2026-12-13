@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Sk Updater - Windows Sürüm, Build, OS CVE/KB ve Servis CVE Kontrol CLI Aracı

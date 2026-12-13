@@ -1361,7 +1361,11 @@ install_linux_cron_job() {
     local cron_line="${cron_expr} ${bash_bin} \"${SK_ROOT_DIR}/modules/sk-checker.sh\" -y --skip-menu --scheduled-run ${mode_flags}${mail_flag} >/dev/null 2>&1 ${SK_CRON_MARKER}"
 
     if ! has_cmd crontab; then
-        printf '  %b[UYARI] Sistemde crontab komutu bulunamadı. Aşağıdaki satırı cron yapınıza manuel ekleyin:%b\n' "$C_YELLOW" "$C_RESET"
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            printf '  %b[WARN] crontab command not found on this system. Add the following line manually to your cron configuration:%b\n' "$C_YELLOW" "$C_RESET"
+        else
+            printf '  %b[UYARI] Sistemde crontab komutu bulunamadı. Aşağıdaki satırı cron yapınıza manuel ekleyin:%b\n' "$C_YELLOW" "$C_RESET"
+        fi
         printf '  %b%s%b\n\n' "$C_WHITE" "$cron_line" "$C_RESET"
         return 1
     fi
@@ -1377,27 +1381,44 @@ install_linux_cron_job() {
         SK_INSTALLED_CRON_LINE="$cron_line"
         return 0
     else
-        printf '  %b[HATA] Crontab güncellenemedi (yetki veya cron servisini kontrol edin).%b\n' "$C_RED" "$C_RESET"
-        printf '  %bManuel eklemek için satır: %s%b\n\n' "$C_DARKGRAY" "$cron_line" "$C_RESET"
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            printf '  %b[ERROR] Failed to update crontab (check permissions or cron service).%b\n' "$C_RED" "$C_RESET"
+            printf '  %bLine to add manually: %s%b\n\n' "$C_DARKGRAY" "$cron_line" "$C_RESET"
+        else
+            printf '  %b[HATA] Crontab güncellenemedi (yetki veya cron servisini kontrol edin).%b\n' "$C_RED" "$C_RESET"
+            printf '  %bManuel eklemek için satır: %s%b\n\n' "$C_DARKGRAY" "$cron_line" "$C_RESET"
+        fi
         return 1
     fi
 }
 
 remove_linux_cron_job() {
     if ! has_cmd crontab; then
-        printf '  %b[UYARI] crontab komutu bulunamadı.%b\n\n' "$C_YELLOW" "$C_RESET"
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            printf '  %b[WARN] crontab command not found.%b\n\n' "$C_YELLOW" "$C_RESET"
+        else
+            printf '  %b[UYARI] crontab komutu bulunamadı.%b\n\n' "$C_YELLOW" "$C_RESET"
+        fi
         return 1
     fi
     local cur_cron="${SK_WORKDIR}/current_crontab.txt"
     local new_cron="${SK_WORKDIR}/new_crontab.txt"
     crontab -l 2>/dev/null > "$cur_cron" || : > "$cur_cron"
     if ! grep -Fq "$SK_CRON_MARKER" "$cur_cron" 2>/dev/null; then
-        printf '  %b[BİLGİ] Kayıtlı Sk-Checker crontab görevi bulunamadı.%b\n\n' "$C_YELLOW" "$C_RESET"
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            printf '  %b[INFO] No registered Sk-Checker crontab task found.%b\n\n' "$C_YELLOW" "$C_RESET"
+        else
+            printf '  %b[BİLGİ] Kayıtlı Sk-Checker crontab görevi bulunamadı.%b\n\n' "$C_YELLOW" "$C_RESET"
+        fi
         return 0
     fi
     grep -Fv "$SK_CRON_MARKER" "$cur_cron" > "$new_cron" 2>/dev/null || : > "$new_cron"
     if crontab "$new_cron" 2>/dev/null; then
-        printf '  %b[OK] Sk-Checker crontab görevi kaldırıldı.%b\n\n' "$C_GREEN" "$C_RESET"
+        if [[ "${SK_LANG:-tr}" == "en" ]]; then
+            printf '  %b[OK] Sk-Checker crontab task removed.%b\n\n' "$C_GREEN" "$C_RESET"
+        else
+            printf '  %b[OK] Sk-Checker crontab görevi kaldırıldı.%b\n\n' "$C_GREEN" "$C_RESET"
+        fi
         return 0
     fi
     return 1
@@ -1865,13 +1886,21 @@ send_linux_report_email_if_enabled() {
 
     if ! load_smtp_config; then
         {
-            printf '\n[E-POSTA GÖNDERİMİ] Atlandı: %s dosyası bulunamadı veya okunamadı.\n' "$(smtp_config_path)"
+            if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                printf '\n[EMAIL DELIVERY] Skipped: %s not found or unreadable.\n' "$(smtp_config_path)"
+            else
+                printf '\n[E-POSTA GÖNDERİMİ] Atlandı: %s dosyası bulunamadı veya okunamadı.\n' "$(smtp_config_path)"
+            fi
         } >> "$log_path" 2>/dev/null || true
         return 0
     fi
     if ! is_mail_config_active; then
         {
-            printf '\n[E-POSTA GÖNDERİMİ] Atlandı: E-posta yapılandırması kapalı veya eksik (SMTP_ENABLED=%s, MAIL_PROVIDER=%s).\n' "${SMTP_ENABLED:-0}" "${MAIL_PROVIDER:-smtp}"
+            if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                printf '\n[EMAIL DELIVERY] Skipped: Email configuration disabled or incomplete (SMTP_ENABLED=%s, MAIL_PROVIDER=%s).\n' "${SMTP_ENABLED:-0}" "${MAIL_PROVIDER:-smtp}"
+            else
+                printf '\n[E-POSTA GÖNDERİMİ] Atlandı: E-posta yapılandırması kapalı veya eksik (SMTP_ENABLED=%s, MAIL_PROVIDER=%s).\n' "${SMTP_ENABLED:-0}" "${MAIL_PROVIDER:-smtp}"
+            fi
         } >> "$log_path" 2>/dev/null || true
         return 0
     fi

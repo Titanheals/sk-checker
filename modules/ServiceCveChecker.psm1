@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Get-SvcDictValue {
@@ -1071,10 +1071,16 @@ function Show-ServiceCveReport {
     )
 
     process {
+        $isEn = ($env:SK_LANG -eq 'en')
         $line = '=' * 72
         Write-Host ''
         Write-Host $line -ForegroundColor Cyan
-        Write-Host '            Sk Updater - Eksik Servis CVE ve Maruziyet Raporu           ' -ForegroundColor White
+        if ($isEn) {
+            Write-Host '            Sk Checker - Service CVE & Exposure Report                  ' -ForegroundColor White
+        }
+        else {
+            Write-Host '            Sk Checker - Eksik Servis CVE ve Maruziyet Raporu           ' -ForegroundColor White
+        }
         Write-Host $line -ForegroundColor Cyan
 
         $tpProducts = @($ServiceReport.ThirdPartyProducts)
@@ -1088,11 +1094,20 @@ function Show-ServiceCveReport {
         $msPatched = @($msFindings | Where-Object { $_.Status -eq 'Yamalı' })
         $tpMissing = @($tpFindings | Where-Object { $_.Status -eq 'Eksik' })
 
-        $summaryRows = @(
-            @{ Label = 'Keşif Kaynağı'; Value = $ServiceReport.DiscoverySource; Color = 'DarkGray' }
-            @{ Label = 'İncelenen Servisler'; Value = "$($ServiceReport.TotalServices) Win32 servis (Aktif: $($ServiceReport.ActiveServices), 3. Parti Ürün: $($tpProducts.Count), NVD Taranan: $($nvdChecked.Count))"; Color = 'White' }
-            @{ Label = 'Eksik Servis CVE'; Value = $ServiceReport.TotalMissingFindings; Color = if ($ServiceReport.TotalMissingFindings -gt 0) { 'Red' } else { 'Green' } }
-        )
+        if ($isEn) {
+            $summaryRows = @(
+                @{ Label = 'Discovery Source'; Value = $ServiceReport.DiscoverySource; Color = 'DarkGray' }
+                @{ Label = 'Scanned Services'; Value = "$($ServiceReport.TotalServices) Win32 services (Active: $($ServiceReport.ActiveServices), 3rd-Party Products: $($tpProducts.Count), NVD Checked: $($nvdChecked.Count))"; Color = 'White' }
+                @{ Label = 'Missing Svc CVEs'; Value = $ServiceReport.TotalMissingFindings; Color = if ($ServiceReport.TotalMissingFindings -gt 0) { 'Red' } else { 'Green' } }
+            )
+        }
+        else {
+            $summaryRows = @(
+                @{ Label = 'Keşif Kaynağı'; Value = $ServiceReport.DiscoverySource; Color = 'DarkGray' }
+                @{ Label = 'İncelenen Servisler'; Value = "$($ServiceReport.TotalServices) Win32 servis (Aktif: $($ServiceReport.ActiveServices), 3. Parti Ürün: $($tpProducts.Count), NVD Taranan: $($nvdChecked.Count))"; Color = 'White' }
+                @{ Label = 'Eksik Servis CVE'; Value = $ServiceReport.TotalMissingFindings; Color = if ($ServiceReport.TotalMissingFindings -gt 0) { 'Red' } else { 'Green' } }
+            )
+        }
 
         foreach ($row in $summaryRows) {
             Write-Host ("  {0,-20}: " -f $row.Label) -NoNewline -ForegroundColor Gray
@@ -1102,23 +1117,39 @@ function Show-ServiceCveReport {
         # 1. Eksik OS CVE'lerinin makinedeki servis maruziyet analizi
         if ($missingExp.Count -gt 0) {
             Write-Host ''
-            Write-Host '  [i] EKSİK WINDOWS CVE SERVİS MARUZİYET ANALİZİ:' -ForegroundColor Yellow
+            if ($isEn) { Write-Host '  [i] MISSING WINDOWS CVE SERVICE EXPOSURE ANALYSIS:' -ForegroundColor Yellow }
+            else { Write-Host '  [i] EKSİK WINDOWS CVE SERVİS MARUZİYET ANALİZİ:' -ForegroundColor Yellow }
             Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
             foreach ($exp in $missingExp) {
                 $expColor = if ($exp.ExposureLevel -match '^Yüksek') { 'Red' } elseif ($exp.ExposureLevel -match '^Orta') { 'Yellow' } else { 'Green' }
-                Write-Host ("  * {0,-16} | Bileşen: {1}" -f $exp.CVE, $exp.Component) -ForegroundColor White
-                Write-Host ("    Servis Durumu   : {0} -> " -f $exp.ServicesFound) -NoNewline -ForegroundColor Gray
-                Write-Host $exp.ExposureLevel -ForegroundColor $expColor
-                Write-Host ("    İlgili KB       : {0} (FixedBuild: {1})" -f $exp.KB, $exp.FixedBuild) -ForegroundColor Cyan
+                if ($isEn) {
+                    Write-Host ("  * {0,-16} | Component: {1}" -f $exp.CVE, $exp.Component) -ForegroundColor White
+                    Write-Host ("    Service Status  : {0} -> " -f $exp.ServicesFound) -NoNewline -ForegroundColor Gray
+                    Write-Host $exp.ExposureLevel -ForegroundColor $expColor
+                    Write-Host ("    Related KB      : {0} (FixedBuild: {1})" -f $exp.KB, $exp.FixedBuild) -ForegroundColor Cyan
+                }
+                else {
+                    Write-Host ("  * {0,-16} | Bileşen: {1}" -f $exp.CVE, $exp.Component) -ForegroundColor White
+                    Write-Host ("    Servis Durumu   : {0} -> " -f $exp.ServicesFound) -NoNewline -ForegroundColor Gray
+                    Write-Host $exp.ExposureLevel -ForegroundColor $expColor
+                    Write-Host ("    İlgili KB       : {0} (FixedBuild: {1})" -f $exp.KB, $exp.FixedBuild) -ForegroundColor Cyan
+                }
             }
         }
 
         # 2. Yalnızca Eksik Microsoft Servis CVE Bulguları
         if ($msMissing.Count -gt 0) {
             Write-Host ''
-            Write-Host '  [!] EKSİK MİCROSOFT SERVİS CVE BULGULARI (MSRC):' -ForegroundColor Red
-            Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
-            Write-Host ("  {0,-16} {1,-10} {2,-5} {3,-18} {4}" -f 'CVE', 'ÖNEM', 'CVSS', 'SERVİS', 'ÇÖZÜM (KB)') -ForegroundColor Gray
+            if ($isEn) {
+                Write-Host '  [!] MISSING MICROSOFT SERVICE CVE FINDINGS (MSRC):' -ForegroundColor Red
+                Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
+                Write-Host ("  {0,-16} {1,-10} {2,-5} {3,-18} {4}" -f 'CVE', 'SEVERITY', 'CVSS', 'SERVICE', 'REMEDIATION (KB)') -ForegroundColor Gray
+            }
+            else {
+                Write-Host '  [!] EKSİK MİCROSOFT SERVİS CVE BULGULARI (MSRC):' -ForegroundColor Red
+                Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
+                Write-Host ("  {0,-16} {1,-10} {2,-5} {3,-18} {4}" -f 'CVE', 'ÖNEM', 'CVSS', 'SERVİS', 'ÇÖZÜM (KB)') -ForegroundColor Gray
+            }
             $msRowsToShow = if ($MaxRows -gt 0) { @($msMissing | Select-Object -First $MaxRows) } else { $msMissing }
             foreach ($f in $msRowsToShow) {
                 $cvssStr = if ($null -ne $f.CvssBaseScore) { '{0:N1}' -f $f.CvssBaseScore } else { '-' }
@@ -1128,19 +1159,28 @@ function Show-ServiceCveReport {
         }
         elseif ($msPatched.Count -gt 0) {
             Write-Host ''
-            Write-Host ("  [OK] Aktif Microsoft servislerinde eksik MSRC açığı yok ({0} eşleşen CVE yamalı)." -f $msPatched.Count) -ForegroundColor Green
+            if ($isEn) { Write-Host ("  [OK] No missing MSRC vulnerabilities in active Microsoft services ({0} matched CVEs patched)." -f $msPatched.Count) -ForegroundColor Green }
+            else { Write-Host ("  [OK] Aktif Microsoft servislerinde eksik MSRC açığı yok ({0} eşleşen CVE yamalı)." -f $msPatched.Count) -ForegroundColor Green }
         }
 
         # 3. Yalnızca Eksik 3. Parti Servis CVE Bulguları (NVD API v2.0)
         if ($tpMissing.Count -gt 0) {
             Write-Host ''
-            Write-Host '  [!] EKSİK 3. PARTİ SERVİS CVE BULGULARI (NVD API v2.0):' -ForegroundColor Red
-            Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
-            Write-Host ("  {0,-16} {1,-10} {2,-5} {3,-18} {4}" -f 'CVE', 'ÖNEM', 'CVSS', 'ÜRÜN / SÜRÜM', 'ÇÖZÜM') -ForegroundColor Gray
+            if ($isEn) {
+                Write-Host '  [!] MISSING 3RD-PARTY SERVICE CVE FINDINGS (NVD API v2.0):' -ForegroundColor Red
+                Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
+                Write-Host ("  {0,-16} {1,-10} {2,-5} {3,-18} {4}" -f 'CVE', 'SEVERITY', 'CVSS', 'PRODUCT / VER', 'REMEDIATION') -ForegroundColor Gray
+            }
+            else {
+                Write-Host '  [!] EKSİK 3. PARTİ SERVİS CVE BULGULARI (NVD API v2.0):' -ForegroundColor Red
+                Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
+                Write-Host ("  {0,-16} {1,-10} {2,-5} {3,-18} {4}" -f 'CVE', 'ÖNEM', 'CVSS', 'ÜRÜN / SÜRÜM', 'ÇÖZÜM') -ForegroundColor Gray
+            }
             $shown = 0
             foreach ($tf in $tpMissing) {
                 if ($MaxRows -gt 0 -and $shown -ge $MaxRows) {
-                    Write-Host "  ... ve $($tpMissing.Count - $shown) eksik bulgu daha." -ForegroundColor DarkGray
+                    if ($isEn) { Write-Host "  ... and $($tpMissing.Count - $shown) more missing finding(s)." -ForegroundColor DarkGray }
+                    else { Write-Host "  ... ve $($tpMissing.Count - $shown) eksik bulgu daha." -ForegroundColor DarkGray }
                     break
                 }
                 $cvssStr = if ($null -ne $tf.CvssBaseScore) { '{0:N1}' -f $tf.CvssBaseScore } else { '-' }
@@ -1155,12 +1195,14 @@ function Show-ServiceCveReport {
         }
         elseif ($nvdChecked.Count -gt 0 -and $nvdErrList.Count -eq 0) {
             Write-Host ''
-            Write-Host ("  [OK] NVD üzerinden taranan {0} adet 3. parti serviste eksik CVE bulunmadı." -f $nvdChecked.Count) -ForegroundColor Green
+            if ($isEn) { Write-Host ("  [OK] No missing CVEs found across {0} 3rd-party service(s) checked via NVD." -f $nvdChecked.Count) -ForegroundColor Green }
+            else { Write-Host ("  [OK] NVD üzerinden taranan {0} adet 3. parti serviste eksik CVE bulunmadı." -f $nvdChecked.Count) -ForegroundColor Green }
         }
 
         if ($nvdErrList.Count -gt 0) {
             Write-Host ''
-            Write-Host "  [UYARI] Bazı 3. parti servisler için NVD sorgusu başarısız oldu ($($nvdErrList.Count) adet):" -ForegroundColor Yellow
+            if ($isEn) { Write-Host "  [WARN] NVD query failed for some 3rd-party services ($($nvdErrList.Count) error(s)):" -ForegroundColor Yellow }
+            else { Write-Host "  [UYARI] Bazı 3. parti servisler için NVD sorgusu başarısız oldu ($($nvdErrList.Count) adet):" -ForegroundColor Yellow }
             foreach ($err in ($nvdErrList | Select-Object -First 3)) {
                 Write-Host "          - $err" -ForegroundColor DarkGray
             }
@@ -1185,22 +1227,33 @@ function Show-ThirdPartyServiceInventory {
         [int]$MaxRows = 0
     )
 
+    $isEn = ($env:SK_LANG -eq 'en')
     $tpProducts = @($ServiceReport.ThirdPartyProducts)
     $line = '=' * 72
     Write-Host ''
     Write-Host $line -ForegroundColor Cyan
-    Write-Host '               Sk Updater - 3. Parti Servis Envanteri                   ' -ForegroundColor White
-    Write-Host $line -ForegroundColor Cyan
-    Write-Host ("  Toplam Benzersiz 3. Parti Ürün: {0}  |  NVD Taranan: {1}" -f $tpProducts.Count, @($ServiceReport.NvdCheckedProducts).Count) -ForegroundColor Gray
-    Write-Host ''
-    Write-Host ("  {0,-24} {1,-15} {2,-12} {3}" -f 'ÜRÜN', 'SÜRÜM', 'DURUM', 'SERVİS ADI') -ForegroundColor Gray
+    if ($isEn) {
+        Write-Host '               Sk Checker - 3rd-Party Service Inventory                 ' -ForegroundColor White
+        Write-Host $line -ForegroundColor Cyan
+        Write-Host ("  Total Unique 3rd-Party Products: {0}  |  NVD Checked: {1}" -f $tpProducts.Count, @($ServiceReport.NvdCheckedProducts).Count) -ForegroundColor Gray
+        Write-Host ''
+        Write-Host ("  {0,-24} {1,-15} {2,-12} {3}" -f 'PRODUCT', 'VERSION', 'STATE', 'SERVICE NAME') -ForegroundColor Gray
+    }
+    else {
+        Write-Host '               Sk Checker - 3. Parti Servis Envanteri                   ' -ForegroundColor White
+        Write-Host $line -ForegroundColor Cyan
+        Write-Host ("  Toplam Benzersiz 3. Parti Ürün: {0}  |  NVD Taranan: {1}" -f $tpProducts.Count, @($ServiceReport.NvdCheckedProducts).Count) -ForegroundColor Gray
+        Write-Host ''
+        Write-Host ("  {0,-24} {1,-15} {2,-12} {3}" -f 'ÜRÜN', 'SÜRÜM', 'DURUM', 'SERVİS ADI') -ForegroundColor Gray
+    }
     Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
 
     $sorted = @($tpProducts | Sort-Object -Property @{ Expression = { if ($_.IsKnownCpe) { 0 } else { 1 } } }, Label)
     $shown = 0
     foreach ($p in $sorted) {
         if ($MaxRows -gt 0 -and $shown -ge $MaxRows) {
-            Write-Host ("  ... ve {0} ürün daha." -f ($sorted.Count - $shown)) -ForegroundColor DarkGray
+            if ($isEn) { Write-Host ("  ... and {0} more product(s)." -f ($sorted.Count - $shown)) -ForegroundColor DarkGray }
+            else { Write-Host ("  ... ve {0} ürün daha." -f ($sorted.Count - $shown)) -ForegroundColor DarkGray }
             break
         }
         $lbl = if ($p.Label.Length -gt 23) { $p.Label.Substring(0, 20) + '...' } else { $p.Label }
