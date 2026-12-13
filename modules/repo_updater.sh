@@ -233,7 +233,7 @@ install_linux_repo_updates() {
         local p
         for p in "${pkg_names[@]}"; do
             printf '%s\trepo (%s)\tYetki Yok\t126\t0\tHayır\tRoot veya sudo yetkisi bulunmadığı için çekilemedi\n' "$p" "$pm" >> "$res_file"
-            printf '%s\t%s\tKurulumda Repodan Çekilemeyen\t%s\tRoot veya sudo yetkisi yok\tBetiği sudo ile çalıştırın: sudo ./sk-checker.sh\n' \
+            printf '%s\t%s\tKurulumda Repodan Çekilemeyen\t%s\tRoot veya sudo yetkisi yok\tBetiği sudo ile çalıştırın: sudo ./start.cmd\n' \
                 "$p" "${pkg_cand[$p]}" "$pm" >> "$fail_nr"
             INSTALL_FAILED_COUNT=$(( INSTALL_FAILED_COUNT + 1 ))
         done

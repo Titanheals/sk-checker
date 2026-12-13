@@ -419,7 +419,7 @@ install_linux_cron_job() {
     local mail_flag=""
     [[ "$with_mail" -eq 1 ]] && mail_flag=" --send-mail"
 
-    local cron_line="${cron_expr} ${bash_bin} \"${SK_ROOT_DIR}/sk-checker.sh\" -y --skip-menu --scheduled-run --auto-install --auto-update-containers${mail_flag} >/dev/null 2>&1 ${SK_CRON_MARKER}"
+    local cron_line="${cron_expr} ${bash_bin} \"${SK_ROOT_DIR}/modules/sk-checker.sh\" -y --skip-menu --scheduled-run --auto-install --auto-update-containers${mail_flag} >/dev/null 2>&1 ${SK_CRON_MARKER}"
 
     if ! has_cmd crontab; then
         printf '  %b[UYARI] Sistemde crontab komutu bulunamadı. Aşağıdaki satırı cron yapınıza manuel ekleyin:%b\n' "$C_YELLOW" "$C_RESET"

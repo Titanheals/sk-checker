@@ -8,22 +8,22 @@ Her iki işletim sistemi sürümü tek bir Git deposu altında yer alır ancak �
 
 | Platform | Çalıştırılacak Dosya | Modüller | Çalışma Zamanı |
 | :--- | :--- | :--- | :--- |
-| **Tek Başlatıcı (Önerilen)** | `./start.cmd` (Linux) / `.\start.cmd` (Windows) | `start.cmd` -> `sk-checker.sh` / `sk-checker.ps1` | Çapraz platform (Bash/sh + PowerShell) |
-| **Linux** | `./sk-checker.sh` | `modules/*.sh` | Saf Bash 4+ ve standart Linux CLI araçları |
-| **Windows** | `.\sk-checker.ps1` | `modules/*.psm1` | Windows PowerShell 5.1+ / PowerShell 7+ |
+| **Tek Başlatıcı (Önerilen)** | `./start.cmd` (Linux) / `.\start.cmd` (Windows) | `start.cmd` -> `modules/sk-checker.sh` / `modules/sk-checker.ps1` | Çapraz platform (Bash/sh + PowerShell) |
+| **Linux** | `./start.cmd` (veya `./modules/sk-checker.sh`) | `modules/*.sh` | Saf Bash 4+ ve standart Linux CLI araçları |
+| **Windows** | `.\start.cmd` (veya `.\modules\sk-checker.ps1`) | `modules/*.psm1` | Windows PowerShell 5.1+ / PowerShell 7+ |
 
-- Linux ortamında yalnızca `sk-checker.sh` ve `modules/*.sh` dosyaları kullanılır; PowerShell gerektirmez.
-- Windows ortamında yalnızca `sk-checker.ps1` ve `modules/*.psm1` dosyaları kullanılır; Bash/WSL gerektirmez.
+- Linux ortamında yalnızca `modules/sk-checker.sh` ve `modules/*.sh` dosyaları kullanılır; PowerShell gerektirmez.
+- Windows ortamında yalnızca `modules/sk-checker.ps1` ve `modules/*.psm1` dosyaları kullanılır; Bash/WSL gerektirmez.
 - İki sürüm aynı dizinde çakışma olmadan birlikte barınır; çalışma zamanı önbellekleri (`cache/`), indirilen paketler (`downloads/`) ve her işlem sonunda betik dizinine tarih-saatli olarak kaydedilen rapor dosyaları (`sk-checker-linux-YYYY-MM-DD_HH-MM-SS.log` / `sk-checker-windows-YYYY-MM-DD_HH-MM-SS.log`) `.gitignore` ile Git takibi dışında tutulur.
 
 ### Proje Dizin Yapısı
 
 ```text
 skchecker/
-├── start.cmd                   # Çapraz platform başlatıcı (Linux & Windows seçim menüsü)
-├── sk-checker.sh               # Linux ana giriş betiği (Bash)
-├── sk-checker.ps1              # Windows ana giriş betiği (PowerShell)
+├── start.cmd                   # Çapraz platform otomatik başlatıcı (OS'u otomatik tespit eder)
 ├── modules/
+│   ├── sk-checker.sh           # Linux ana giriş betiği (Bash)
+│   ├── sk-checker.ps1          # Windows ana giriş betiği (PowerShell)
 │   ├── start_launcher.sh       # Linux başlatıcı yardımcısı (start.cmd tarafından çağrılır)
 │   ├── StartLauncher.ps1       # Windows başlatıcı yardımcısı (start.cmd tarafından çağrılır)
 │   ├── common.sh               # Linux ortak yardımcılar
@@ -49,7 +49,7 @@ skchecker/
 
 ---
 
-## Linux Kullanımı (`sk-checker.sh`)
+## Linux Kullanımı (`./start.cmd` / `modules/sk-checker.sh`)
 
 ### Temel Özellikler (Linux)
 
@@ -94,28 +94,28 @@ skchecker/
 ### Örnek Komutlar (Linux)
 
 ```bash
-chmod +x sk-checker.sh modules/*.sh
+chmod +x start.cmd modules/*.sh
 
-# Etkileşimli başlangıç (Tek Seferlik veya Crontab Zamanlanmış Görev seçimi)
-sudo ./sk-checker.sh
+# Etkileşimli başlangıç (OS otomatik seçilir; Tek Seferlik veya Crontab Zamanlanmış Görev)
+sudo ./start.cmd
 
 # Doğrudan Crontab + SMTP kurulum sihirbazı
-sudo ./sk-checker.sh --schedule
+sudo ./start.cmd --schedule
 
 # Repo yenilemeden (çevrimdışı / mevcut önbellekle) çalıştırma
-./sk-checker.sh --no-refresh-repo
+./start.cmd --no-refresh-repo
 
 # Yalnızca CVE kodlu paketleri test modunda simüle etme
-sudo ./sk-checker.sh -y --auto-install --what-if
+sudo ./start.cmd -y --auto-install --what-if
 
 # Otomatik CVE kurulumu (servisleri yeniden başlatmadan)
-sudo ./sk-checker.sh -y --auto-install --no-restart
+sudo ./start.cmd -y --auto-install --no-restart
 
 # Otomasyon / CI için yapılandırılmış JSON çıktısı
-sudo ./sk-checker.sh -y --skip-menu --json
+sudo ./start.cmd -y --skip-menu --json
 
 # Yalnızca CVE kodlu paketleri indirme (kurulum yapmadan)
-sudo ./sk-checker.sh -y --auto-install --download-only
+sudo ./start.cmd -y --auto-install --download-only
 ```
 
 ### Gereksinimler (Linux)
@@ -125,7 +125,7 @@ sudo ./sk-checker.sh -y --auto-install --download-only
 
 ---
 
-## Windows Kullanımı (`sk-checker.ps1`)
+## Windows Kullanımı (`.\start.cmd` / `modules\sk-checker.ps1`)
 
 ### Temel Özellikler (Windows)
 
@@ -162,43 +162,42 @@ sudo ./sk-checker.sh -y --auto-install --download-only
 ### Örnek Komutlar (Windows)
 
 ```powershell
-# Etkileşimli başlangıç (Tek Seferlik veya Task Scheduler Zamanlanmış Görev seçimi)
-.\sk-checker.ps1
+# Etkileşimli başlangıç (OS otomatik seçilir; Tek Seferlik veya Task Scheduler Zamanlanmış Görev)
+.\start.cmd
 
 # Doğrudan Task Scheduler + SMTP kurulum sihirbazı
-.\sk-checker.ps1 -Schedule
+.\start.cmd -Schedule
 
 # Uzak mod: IP adreslerini virgülle girme + kullanıcı adı/şifreyi elle girme
-.\sk-checker.ps1 -Remote
+.\start.cmd -Remote
 
 # Uzak mod: IP adreslerini doğrudan verip kullanıcı adı/şifreyi elle girme (paralel tarama)
-.\sk-checker.ps1 -Remote -Targets '192.168.1.10,192.168.1.11,192.168.1.12'
+.\start.cmd -Remote -Targets '192.168.1.10,192.168.1.11,192.168.1.12'
 
 # Uzak mod: HTTPS (WinRM 5986) ve özel eşzamanlılık limiti ile tarama
-.\sk-checker.ps1 -Remote -Targets '192.168.1.10,192.168.1.11' -UseSSL -ThrottleLimit 20
+.\start.cmd -Remote -Targets '192.168.1.10,192.168.1.11' -UseSSL -ThrottleLimit 20
 
 # Yerel makine: Onay ekranını atlayarak yalnızca eksik CVE kayıtlarını listeleme
-.\sk-checker.ps1 -Yes -OnlyMissing
+.\start.cmd -Yes -OnlyMissing
 
 # Yerel makine: Yalnızca çalışan servisleri ve eksik CVE'leri tarama
-.\sk-checker.ps1 -OnlyMissing -OnlyActiveServices
+.\start.cmd -OnlyMissing -OnlyActiveServices
 
 # Yerel makine: NVD sorgusunu atlayarak hızlı MSRC taraması
-.\sk-checker.ps1 -SkipNvd -OnlyMissing -Yes
+.\start.cmd -SkipNvd -OnlyMissing -Yes
 
 # Otomasyon / CI için JSON çıktısı
-.\sk-checker.ps1 -Yes -SkipMenu -Json
+.\start.cmd -Yes -SkipMenu -Json
 
 # Test/simülasyon modunda güncelleme denemesi
-.\sk-checker.ps1 -Yes -AutoInstall -WhatIfInstall -NoRestart
+.\start.cmd -Yes -AutoInstall -WhatIfInstall -NoRestart
 ```
 
 > **Uzak Tarama (WinRM) Ön Koşulları:**
 > - Hedef Windows makinelerde WinRM etkin olmalıdır (`Enable-PSRemoting -Force`).
-> - Domain dışı ortamlarda HTTP (5985) üzerinden IP ile bağlanırken yerel makinede `TrustedHosts` ayarı gerekir (`sk-checker.ps1` Yönetici oturumunda eksik IP'leri onayınızla otomatik ekleyebilir) veya `-UseSSL` (5986) kullanılabilir.
+> - Domain dışı ortamlarda HTTP (5985) üzerinden IP ile bağlanırken yerel makinede `TrustedHosts` ayarı gerekir (`modules\sk-checker.ps1` Yönetici oturumunda eksik IP'leri onayınızla otomatik ekleyebilir) veya `-UseSSL` (5986) kullanılabilir.
 
-> **Not:** Windows ortamında PowerShell betik çalıştırma ilkesi kısıtlıysa tek seferlik olarak şu şekilde başlatabilirsiniz:
-> `powershell -ExecutionPolicy Bypass -File .\sk-checker.ps1`
+> **Not:** Windows ortamında PowerShell betik çalıştırma ilkesi kısıtlıysa `.\start.cmd` otomatik olarak `-ExecutionPolicy Bypass` uygular (veya doğrudan `powershell -ExecutionPolicy Bypass -File .\modules\sk-checker.ps1` ile çalıştırılabilir).
 
 ### Gereksinimler (Windows)
 

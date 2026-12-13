@@ -30,8 +30,8 @@ while [[ -L "$SOURCE" ]]; do
     SOURCE="$(readlink "$SOURCE")"
     [[ "$SOURCE" != /* ]] && SOURCE="${DIR}/${SOURCE}"
 done
-SK_ROOT_DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
-SK_MODULES_DIR="${SK_ROOT_DIR}/modules"
+SK_MODULES_DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+SK_ROOT_DIR="$(cd -P "${SK_MODULES_DIR}/.." >/dev/null 2>&1 && pwd)"
 SK_CACHE_DIR="${SK_ROOT_DIR}/cache"
 SK_DOWNLOAD_DIR="${SK_ROOT_DIR}/downloads"
 
@@ -71,7 +71,8 @@ show_usage() {
 Sk Checker (Linux) v2.0 - Distro Repo CVE/Güncelleme ve Servis Denetim Aracı
 
 KULLANIM:
-  ./sk-checker.sh [SEÇENEKLER]
+  ./start.cmd [SEÇENEKLER]
+  ./modules/sk-checker.sh [SEÇENEKLER]
 
 SEÇENEKLER:
   -y, --yes                   Giriş ekranındaki onay sorusunu atlar.
@@ -106,11 +107,11 @@ SEÇENEKLER:
   -h, --help                  Bu yardım metnini gösterir.
 
 ÖRNEKLER:
-  ./sk-checker.sh
-  sudo ./sk-checker.sh --refresh-repo
-  sudo ./sk-checker.sh -y --security-only --auto-install --no-restart
-  ./sk-checker.sh -y --skip-menu --json
-  ./sk-checker.sh -y --auto-install --what-if
+  ./start.cmd
+  sudo ./start.cmd --refresh-repo
+  sudo ./start.cmd -y --security-only --auto-install --no-restart
+  ./start.cmd -y --skip-menu --json
+  ./start.cmd -y --auto-install --what-if
 EOF
 }
 

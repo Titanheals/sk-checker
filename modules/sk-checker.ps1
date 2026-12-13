@@ -75,17 +75,17 @@
 .PARAMETER Raw
     Çıktıyı ham PowerShell nesnesi olarak döndürür (banner ve onay ekranı otomatik atlanır).
 .EXAMPLE
-    .\sk-checker.ps1
+    .\start.cmd
 .EXAMPLE
-    .\sk-checker.ps1 -Remote
+    .\start.cmd -Remote
 .EXAMPLE
-    .\sk-checker.ps1 -Remote -Targets '192.168.1.10,192.168.1.11'
+    .\start.cmd -Remote -Targets '192.168.1.10,192.168.1.11'
 .EXAMPLE
-    .\sk-checker.ps1 -Yes -OnlyMissing
+    .\modules\sk-checker.ps1 -Yes -OnlyMissing
 .EXAMPLE
-    .\sk-checker.ps1 -OnlyMissing -OnlyActiveServices
+    .\modules\sk-checker.ps1 -OnlyMissing -OnlyActiveServices
 .EXAMPLE
-    .\sk-checker.ps1 -SkipNvd -OnlyMissing -Yes
+    .\modules\sk-checker.ps1 -SkipNvd -OnlyMissing -Yes
 #>
 [CmdletBinding()]
 param(
@@ -204,14 +204,17 @@ function Import-Utf8Module {
     $null = Import-Module -ModuleInfo $mod -Force -Global -Verbose:$false
 }
 
-$uiModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\ConsoleUI.psm1'
-$sysModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\SystemInfo.psm1'
-$cveModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\CveChecker.psm1'
-$svcModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\ServiceCveChecker.psm1'
-$catModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\CatalogUpdater.psm1'
-$ctrModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\ContainerChecker.psm1'
-$remModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\RemoteScanner.psm1'
-$schModulePath = Join-Path -Path $PSScriptRoot -ChildPath 'modules\SchedulerSmtp.psm1'
+$modulesDir = $PSScriptRoot
+$rootDir = Split-Path -Parent $PSScriptRoot
+
+$uiModulePath = Join-Path -Path $modulesDir -ChildPath 'ConsoleUI.psm1'
+$sysModulePath = Join-Path -Path $modulesDir -ChildPath 'SystemInfo.psm1'
+$cveModulePath = Join-Path -Path $modulesDir -ChildPath 'CveChecker.psm1'
+$svcModulePath = Join-Path -Path $modulesDir -ChildPath 'ServiceCveChecker.psm1'
+$catModulePath = Join-Path -Path $modulesDir -ChildPath 'CatalogUpdater.psm1'
+$ctrModulePath = Join-Path -Path $modulesDir -ChildPath 'ContainerChecker.psm1'
+$remModulePath = Join-Path -Path $modulesDir -ChildPath 'RemoteScanner.psm1'
+$schModulePath = Join-Path -Path $modulesDir -ChildPath 'SchedulerSmtp.psm1'
 
 Import-Utf8Module -Path $uiModulePath
 Import-Utf8Module -Path $sysModulePath
@@ -231,8 +234,7 @@ if ($ScheduledRun) {
 
 $isInteractiveOutput = (-not $Json) -and (-not $Raw) -and (-not $ScheduledRun)
 $isVerbose = $PSBoundParameters.ContainsKey('Verbose')
-$cacheDir = Join-Path -Path $PSScriptRoot -ChildPath 'cache'
-$modulesDir = Join-Path -Path $PSScriptRoot -ChildPath 'modules'
+$cacheDir = Join-Path -Path $rootDir -ChildPath 'cache'
 
 $runRemoteMode = [bool]($Remote -or ($Targets -and $Targets.Count -gt 0))
 
@@ -240,7 +242,7 @@ if ($Schedule) {
     if ($isInteractiveOutput) {
         Show-SkUpdaterBanner -Version '1.2'
     }
-    Invoke-WindowsScheduleWizard -RootDir $PSScriptRoot
+    Invoke-WindowsScheduleWizard -RootDir $rootDir
     exit 0
 }
 
@@ -254,7 +256,7 @@ if ($isInteractiveOutput) {
             exit 0
         }
         if ($execType -eq 'Schedule') {
-            Invoke-WindowsScheduleWizard -RootDir $PSScriptRoot
+            Invoke-WindowsScheduleWizard -RootDir $rootDir
             exit 0
         }
 
@@ -341,7 +343,7 @@ if ($runRemoteMode) {
 
     if ($Json) {
         $null = Write-SkCheckerLogReport `
-            -OutputDir $PSScriptRoot `
+            -OutputDir $rootDir `
             -Mode 'Remote' `
             -Version '1.2' `
             -RemoteBundle $remoteBundle `
@@ -356,7 +358,7 @@ if ($runRemoteMode) {
 
     if ($Raw) {
         $null = Write-SkCheckerLogReport `
-            -OutputDir $PSScriptRoot `
+            -OutputDir $rootDir `
             -Mode 'Remote' `
             -Version '1.2' `
             -RemoteBundle $remoteBundle `
@@ -376,7 +378,7 @@ if ($runRemoteMode) {
     }
 
     $null = Write-SkCheckerLogReport `
-        -OutputDir $PSScriptRoot `
+        -OutputDir $rootDir `
         -Mode 'Remote' `
         -Version '1.2' `
         -RemoteBundle $remoteBundle `
@@ -535,7 +537,7 @@ function Save-LocalExecutionLog {
     if ($script:localLogWritten) { return }
     $script:localLogWritten = $true
     $savedLogPath = Write-SkCheckerLogReport `
-        -OutputDir $PSScriptRoot `
+        -OutputDir $rootDir `
         -Mode 'Local' `
         -Version '1.2' `
         -VersionInfo $versionInfo `
@@ -553,7 +555,7 @@ function Save-LocalExecutionLog {
 
     if (($SendMail -or $ScheduledRun) -and $savedLogPath) {
         Send-WindowsReportEmailIfEnabled `
-            -RootDir $PSScriptRoot `
+            -RootDir $rootDir `
             -LogPath $savedLogPath `
             -VersionInfo $versionInfo `
             -CveReport $cveReport `
@@ -672,7 +674,7 @@ function Invoke-SkUpdaterAutoUpdate {
     $totalFailed = 0
 
     if ($requiredKbs.Count -gt 0) {
-        $downloadDir = Join-Path -Path $PSScriptRoot -ChildPath 'downloads'
+        $downloadDir = Join-Path -Path $rootDir -ChildPath 'downloads'
         $kbReport = Install-CatalogKbUpdates `
             -RequiredKbs $requiredKbs `
             -VersionInfo $versionInfo `

@@ -432,7 +432,7 @@ function Register-SkScheduledTask {
         [Parameter()][string]$TaskName = 'Sk-Checker-Scheduled-Scan'
     )
 
-    $scriptPath = Join-Path -Path $RootDir -ChildPath 'sk-checker.ps1'
+    $scriptPath = Join-Path -Path $RootDir -ChildPath 'modules\sk-checker.ps1'
     $mailArg = if ($WithMail) { ' -SendMail' } else { '' }
     $psArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`" -Yes -SkipMenu -ScheduledRun -AutoInstall -AutoUpdateContainers$mailArg"
 
