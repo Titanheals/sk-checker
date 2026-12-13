@@ -16,10 +16,13 @@ fi
 
 set -uo pipefail
 
-# Ondalık ayırıcı (CVSS / awk) için Türkçe vb. yerel ayar kaynaklı virgül sorununu önle
+# Ondalık ayırıcı (CVSS / awk) için Türkçe vb. yerel ayar kaynaklı virgül sorununu önle;
+# cron ortamında Python UTF-8 kodlamasının bozulmamasını (UnicodeEncodeError: surrogates) garanti et
 export LC_NUMERIC=C
-# Debian/RHEL non-root oturumlarında /sbin ve /usr/sbin PATH içinde olmayabilir
-export PATH="${PATH}:/usr/local/sbin:/usr/sbin:/sbin"
+export PYTHONUTF8=1
+export PYTHONIOENCODING=utf-8
+# Debian/RHEL non-root ve cron oturumlarında standart bin/sbin yollarının eksiksiz olmasını sağla
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH}"
 
 SK_VERSION="2.0"
 

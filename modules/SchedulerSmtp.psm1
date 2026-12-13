@@ -904,6 +904,52 @@ function Unregister-SkScheduledTask {
     }
 }
 
+function Get-SkScheduledTaskStatus {
+    <#
+    .SYNOPSIS
+        Windows Görev Zamanlayıcısı'nda kayıtlı aktif Sk-Checker görevi olup olmadığını ve özetini döndürür.
+    #>
+    [CmdletBinding()]
+    param([Parameter()][string]$TaskName = 'Sk-Checker-Scheduled-Scan')
+
+    try {
+        $svc = New-Object -ComObject 'Schedule.Service'
+        $svc.Connect()
+        $rootFolder = $svc.GetFolder('\')
+        $task = $rootFolder.GetTask($TaskName)
+        if ($null -eq $task) {
+            return [PSCustomObject]@{ Exists = $false; Enabled = $false; Summary = '' }
+        }
+        $summary = 'Kayıtlı Görev'
+        $triggers = $task.Definition.Triggers
+        if ($triggers -and $triggers.Count -gt 0) {
+            $tr = $triggers.Item(1)
+            $tStr = ''
+            if ($tr.StartBoundary -match 'T(\d{2}:\d{2})') { $tStr = $Matches[1] }
+            if ($tr.Repetition -and $tr.Repetition.Interval -eq 'PT10M') {
+                $summary = 'Her 10 Dakikada Bir (Test)'
+            }
+            elseif ($tr.Type -eq 2) {
+                $summary = "Günlük - $tStr"
+            }
+            elseif ($tr.Type -eq 3) {
+                $summary = "Haftalık - $tStr"
+            }
+            elseif ($tr.Type -eq 4) {
+                $summary = "Aylık - $tStr"
+            }
+        }
+        return [PSCustomObject]@{
+            Exists  = $true
+            Enabled = [bool]$task.Enabled
+            Summary = $summary
+        }
+    }
+    catch {
+        return [PSCustomObject]@{ Exists = $false; Enabled = $false; Summary = '' }
+    }
+}
+
 function Invoke-WindowsScheduleWizard {
     <#
     .SYNOPSIS
@@ -917,12 +963,22 @@ function Invoke-WindowsScheduleWizard {
     $freqLabel = ''
     $dow = 1
     $dom = 1
+    $isModify = $false
 
     while ($true) {
         $existingSmtp = Get-SkSmtpConfig -RootDir $RootDir
+        $taskStatus = Get-SkScheduledTaskStatus
         Write-Host $line -ForegroundColor Cyan
         Write-Host '         ZAMANLANMIŞ GÖREV KURULUMU (WINDOWS TASK SCHEDULER)           ' -ForegroundColor White
         Write-Host $line -ForegroundColor Cyan
+        if ($taskStatus.Exists) {
+            Write-Host '  Mevcut Görev: ' -NoNewline -ForegroundColor Gray
+            Write-Host ("Aktif -> {0}" -f $taskStatus.Summary) -ForegroundColor Green
+        }
+        else {
+            Write-Host '  Mevcut Görev: ' -NoNewline -ForegroundColor Gray
+            Write-Host 'Kurulu zamanlanmış görev yok' -ForegroundColor DarkGray
+        }
         if (Test-SkMailConfigActive -Config $existingSmtp) {
             Write-Host '  Mevcut Mail : ' -NoNewline -ForegroundColor Gray
             if ($existingSmtp.Provider -eq 'graph') {
@@ -937,35 +993,88 @@ function Invoke-WindowsScheduleWizard {
             Write-Host 'Kapalı (yalnızca .log dosyası yazılır)' -ForegroundColor Yellow
         }
         Write-Host ''
-        Write-Host '  İŞLEM SEÇİN:' -ForegroundColor Yellow
-        Write-Host '  [1] Günlük Görev Kur         (Her gün belirlenen saatte)' -ForegroundColor White
-        Write-Host '  [2] Haftalık Görev Kur       (Haftanın seçilen günü ve saatinde)' -ForegroundColor White
-        Write-Host '  [3] Aylık Görev Kur          (Ayın seçilen günü ve saatinde)' -ForegroundColor White
-        Write-Host '  [4] 10 Dakikada Bir (Test)   (Her 10 dakikada bir otomatik çalışır)' -ForegroundColor Green
-        Write-Host '  [5] E-Posta / SMTP Ayarlarını Yönet (SMTP & Microsoft Graph)' -ForegroundColor Cyan
-        Write-Host '  [6] Mevcut Zamanlanmış Görevi Kaldır' -ForegroundColor Yellow
-        Write-Host '  [0] İptal / Çıkış' -ForegroundColor DarkGray
-        Write-Host ''
 
-        Write-Host '  Seçiminiz (0-6): ' -NoNewline -ForegroundColor Yellow
-        $ch = Read-Host
-        if ($null -eq $ch) { return }
-        switch ($ch.Trim()) {
-            '1' { $freq = 'Daily';          $freqLabel = 'Günlük';                      break }
-            '2' { $freq = 'Weekly';         $freqLabel = 'Haftalık';                    break }
-            '3' { $freq = 'Monthly';        $freqLabel = 'Aylık';                       break }
-            '4' { $freq = 'Every10Minutes'; $freqLabel = 'Her 10 Dakikada Bir (Test)';  break }
-            '5' { Invoke-WindowsSmtpMenu -RootDir $RootDir; continue }
-            '6' { $null = Unregister-SkScheduledTask; continue }
-            '0' {
-                Write-Host ''
-                Write-Host '  [BİLGİ] Görev kurulumundan çıkıldı.' -ForegroundColor Yellow
-                Write-Host ''
-                return
+        if ($taskStatus.Exists) {
+            Write-Host '  İŞLEM SEÇİN:' -ForegroundColor Yellow
+            Write-Host '  [1] Mevcut Zamanlanmış Görevi Değiştir / Güncelle' -ForegroundColor Green
+            Write-Host '  [2] E-Posta / SMTP Ayarlarını Yönet (SMTP & Microsoft Graph)' -ForegroundColor Cyan
+            Write-Host '  [3] Mevcut Zamanlanmış Görevi Kaldır' -ForegroundColor Yellow
+            Write-Host '  [0] İptal / Çıkış' -ForegroundColor DarkGray
+            Write-Host ''
+
+            Write-Host '  Seçiminiz (0-3): ' -NoNewline -ForegroundColor Yellow
+            $ch = Read-Host
+            if ($null -eq $ch) { return }
+            switch ($ch.Trim()) {
+                '1' {
+                    $isModify = $true
+                    Write-Host ''
+                    Write-Host '  YENİ ÇALIŞMA SIKLIĞINI SEÇİN:' -ForegroundColor Yellow
+                    Write-Host '  [1] Günlük Görev             (Her gün belirlenen saatte)' -ForegroundColor White
+                    Write-Host '  [2] Haftalık Görev           (Haftanın seçilen günü ve saatinde)' -ForegroundColor White
+                    Write-Host '  [3] Aylık Görev              (Ayın seçilen günü ve saatinde)' -ForegroundColor White
+                    Write-Host '  [4] 10 Dakikada Bir (Test)   (Her 10 dakikada bir otomatik çalışır)' -ForegroundColor Green
+                    Write-Host '  [0] Geri Dön' -ForegroundColor DarkGray
+                    Write-Host ''
+                    while ($true) {
+                        Write-Host '  Yeni sıklık seçiminiz (0-4): ' -NoNewline -ForegroundColor Yellow
+                        $mch = Read-Host
+                        if ($null -eq $mch) { return }
+                        switch ($mch.Trim()) {
+                            '1' { $freq = 'Daily';          $freqLabel = 'Günlük';                      break }
+                            '2' { $freq = 'Weekly';         $freqLabel = 'Haftalık';                    break }
+                            '3' { $freq = 'Monthly';        $freqLabel = 'Aylık';                       break }
+                            '4' { $freq = 'Every10Minutes'; $freqLabel = 'Her 10 Dakikada Bir (Test)';  break }
+                            '0' { $freq = ''; break }
+                            default { Write-Host '  Lütfen 0 ile 4 arasında bir değer girin.' -ForegroundColor Red }
+                        }
+                        if ($mch.Trim() -in @('0', '1', '2', '3', '4')) { break }
+                    }
+                    if ($freq) { break }
+                    Write-Host ''
+                    continue
+                }
+                '2' { Invoke-WindowsSmtpMenu -RootDir $RootDir; continue }
+                '3' { $null = Unregister-SkScheduledTask; continue }
+                '0' {
+                    Write-Host ''
+                    Write-Host '  [BİLGİ] Görev kurulumundan çıkıldı.' -ForegroundColor Yellow
+                    Write-Host ''
+                    return
+                }
+                default { Write-Host '  Lütfen 0 ile 3 arasında bir değer girin.' -ForegroundColor Red; Write-Host '' }
             }
-            default { Write-Host '  Lütfen 0 ile 6 arasında bir değer girin.' -ForegroundColor Red; Write-Host '' }
+            if ($freq) { break }
         }
-        if ($freq) { break }
+        else {
+            Write-Host '  İŞLEM SEÇİN:' -ForegroundColor Yellow
+            Write-Host '  [1] Günlük Görev Kur         (Her gün belirlenen saatte)' -ForegroundColor White
+            Write-Host '  [2] Haftalık Görev Kur       (Haftanın seçilen günü ve saatinde)' -ForegroundColor White
+            Write-Host '  [3] Aylık Görev Kur          (Ayın seçilen günü ve saatinde)' -ForegroundColor White
+            Write-Host '  [4] 10 Dakikada Bir (Test)   (Her 10 dakikada bir otomatik çalışır)' -ForegroundColor Green
+            Write-Host '  [5] E-Posta / SMTP Ayarlarını Yönet (SMTP & Microsoft Graph)' -ForegroundColor Cyan
+            Write-Host '  [0] İptal / Çıkış' -ForegroundColor DarkGray
+            Write-Host ''
+
+            Write-Host '  Seçiminiz (0-5): ' -NoNewline -ForegroundColor Yellow
+            $ch = Read-Host
+            if ($null -eq $ch) { return }
+            switch ($ch.Trim()) {
+                '1' { $freq = 'Daily';          $freqLabel = 'Günlük';                      break }
+                '2' { $freq = 'Weekly';         $freqLabel = 'Haftalık';                    break }
+                '3' { $freq = 'Monthly';        $freqLabel = 'Aylık';                       break }
+                '4' { $freq = 'Every10Minutes'; $freqLabel = 'Her 10 Dakikada Bir (Test)';  break }
+                '5' { Invoke-WindowsSmtpMenu -RootDir $RootDir; continue }
+                '0' {
+                    Write-Host ''
+                    Write-Host '  [BİLGİ] Görev kurulumundan çıkıldı.' -ForegroundColor Yellow
+                    Write-Host ''
+                    return
+                }
+                default { Write-Host '  Lütfen 0 ile 5 arasında bir değer girin.' -ForegroundColor Red; Write-Host '' }
+            }
+            if ($freq) { break }
+        }
     }
 
     if ($freq -eq 'Weekly') {
@@ -1062,7 +1171,12 @@ function Invoke-WindowsScheduleWizard {
     if ($regRes.Success) {
         $timeFmt = '{0:D2}:{1:D2}' -f $hh, $mm
         Write-Host $line -ForegroundColor Green
-        Write-Host '         ZAMANLANMIŞ GÖREV BAŞARIYLA KURULDU (TASK SCHEDULER)          ' -ForegroundColor White
+        if ($isModify) {
+            Write-Host '        ZAMANLANMIŞ GÖREV BAŞARIYLA GÜNCELLENDİ (TASK SCHEDULER)        ' -ForegroundColor White
+        }
+        else {
+            Write-Host '         ZAMANLANMIŞ GÖREV BAŞARIYLA KURULDU (TASK SCHEDULER)          ' -ForegroundColor White
+        }
         Write-Host $line -ForegroundColor Green
         Write-Host ("  Görev Adı       : {0}" -f $regRes.TaskName) -ForegroundColor White
         if ($freq -eq 'Every10Minutes') {
@@ -1125,6 +1239,10 @@ function Send-WindowsReportEmailIfEnabled {
 
     $cfg = Get-SkSmtpConfig -RootDir $RootDir
     if (-not (Test-SkMailConfigActive -Config $cfg)) {
+        try {
+            [System.IO.File]::AppendAllText($LogPath, "`r`n[E-POSTA GÖNDERİMİ] Atlandı: Aktif SMTP / Microsoft Graph yapılandırması bulunamadı.`r`n", [System.Text.Encoding]::UTF8)
+        }
+        catch { }
         return
     }
 
@@ -1307,12 +1425,20 @@ function Send-WindowsReportEmailIfEnabled {
                 -AttachmentPath $attachPath
         }
 
+        try {
+            [System.IO.File]::AppendAllText($LogPath, ("`r`n[E-POSTA GÖNDERİMİ] Başarılı -> {0} (Konu: {1})`r`n" -f $cfg.To, $subject), [System.Text.Encoding]::UTF8)
+        }
+        catch { }
         if (-not $Silent) {
             Write-Host ("  [MAIL] Rapor e-posta ile gönderildi: {0}" -f $cfg.To) -ForegroundColor Green
             Write-Host ''
         }
     }
     catch {
+        try {
+            [System.IO.File]::AppendAllText($LogPath, ("`r`n[E-POSTA GÖNDERİMİ] HATA -> {0} (Alıcı: {1})`r`n" -f $_.Exception.Message, $cfg.To), [System.Text.Encoding]::UTF8)
+        }
+        catch { }
         if (-not $Silent) {
             Write-Host ("  [UYARI] E-posta gönderilemedi ({0}); rapor .log dosyasında saklandı." -f $_.Exception.Message) -ForegroundColor Yellow
             Write-Host ''
@@ -1320,4 +1446,4 @@ function Send-WindowsReportEmailIfEnabled {
     }
 }
 
-Export-ModuleMember -Function Get-SkSmtpConfig, Test-SkMailConfigActive, Save-SkSmtpConfig, Send-SkSmtpMail, Send-SkGraphMail, Invoke-SmtpSetupWizard, Invoke-WindowsSmtpMenu, Register-SkScheduledTask, Unregister-SkScheduledTask, Invoke-WindowsScheduleWizard, Send-WindowsReportEmailIfEnabled
+Export-ModuleMember -Function Get-SkSmtpConfig, Test-SkMailConfigActive, Save-SkSmtpConfig, Send-SkSmtpMail, Send-SkGraphMail, Invoke-SmtpSetupWizard, Invoke-WindowsSmtpMenu, Get-SkScheduledTaskStatus, Register-SkScheduledTask, Unregister-SkScheduledTask, Invoke-WindowsScheduleWizard, Send-WindowsReportEmailIfEnabled

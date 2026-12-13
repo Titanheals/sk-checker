@@ -123,12 +123,16 @@ send_graph_email() {
     fi
 
     if has_cmd python3; then
+        local subj_file="${SK_WORKDIR}/graph_subject.txt"
+        printf '%s' "$subject" > "$subj_file"
+        PYTHONUTF8=1 \
+        PYTHONIOENCODING=utf-8 \
         SK_GRAPH_TENANT="$GRAPH_TENANT_ID" \
         SK_GRAPH_CLIENT_ID="$GRAPH_CLIENT_ID" \
         SK_GRAPH_CLIENT_SECRET="$GRAPH_CLIENT_SECRET" \
         SK_GRAPH_FROM="$SMTP_FROM" \
         SK_GRAPH_TO="$SMTP_TO" \
-        SK_MAIL_SUBJECT="$subject" \
+        SK_MAIL_SUBJECT_FILE="$subj_file" \
         SK_MAIL_BODY_FILE="$body_file" \
         SK_MAIL_ATTACH="$attach_file" \
         python3 - <<'PYEOF' 2>"$err_log"
@@ -139,7 +143,8 @@ client_id = os.environ["SK_GRAPH_CLIENT_ID"].strip()
 client_secret = os.environ["SK_GRAPH_CLIENT_SECRET"]
 mail_from = os.environ["SK_GRAPH_FROM"].strip()
 mail_to_list = [x.strip() for x in os.environ["SK_GRAPH_TO"].replace(";", ",").split(",") if x.strip()]
-subject = os.environ["SK_MAIL_SUBJECT"]
+with open(os.environ["SK_MAIL_SUBJECT_FILE"], "r", encoding="utf-8", errors="replace") as sf:
+    subject = sf.read().strip()
 body_file = os.environ["SK_MAIL_BODY_FILE"]
 attach_path = os.environ.get("SK_MAIL_ATTACH", "")
 
@@ -339,6 +344,10 @@ send_smtp_email() {
     [[ -z "$from_addr" ]] && from_addr="sk-checker@$(hostname 2>/dev/null || echo localhost)"
 
     if has_cmd python3; then
+        local subj_file="${SK_WORKDIR}/smtp_subject.txt"
+        printf '%s' "$subject" > "$subj_file"
+        PYTHONUTF8=1 \
+        PYTHONIOENCODING=utf-8 \
         SK_SMTP_HOST="$SMTP_HOST" \
         SK_SMTP_PORT="${SMTP_PORT:-587}" \
         SK_SMTP_TLS="${SMTP_TLS:-1}" \
@@ -346,7 +355,7 @@ send_smtp_email() {
         SK_SMTP_PASS="${SMTP_PASS:-}" \
         SK_SMTP_FROM="$from_addr" \
         SK_SMTP_TO="$SMTP_TO" \
-        SK_MAIL_SUBJECT="$subject" \
+        SK_MAIL_SUBJECT_FILE="$subj_file" \
         SK_MAIL_BODY_FILE="$body_file" \
         SK_MAIL_ATTACH="$attach_file" \
         python3 - <<'PYEOF' 2>"$err_log"
@@ -360,7 +369,8 @@ user = os.environ.get("SK_SMTP_USER", "")
 pwd = os.environ.get("SK_SMTP_PASS", "")
 mail_from = os.environ["SK_SMTP_FROM"]
 mail_to_list = [x.strip() for x in os.environ["SK_SMTP_TO"].split(",") if x.strip()]
-subject = os.environ["SK_MAIL_SUBJECT"]
+with open(os.environ["SK_MAIL_SUBJECT_FILE"], "r", encoding="utf-8", errors="replace") as sf:
+    subject = sf.read().strip()
 body_file = os.environ["SK_MAIL_BODY_FILE"]
 attach_path = os.environ.get("SK_MAIL_ATTACH", "")
 
@@ -838,16 +848,63 @@ remove_linux_cron_job() {
     return 1
 }
 
+# Sistemde aktif bir Sk-Checker crontab görevi olup olmadığını kontrol eder ve özetini çıkarır
+get_linux_active_cron_job() {
+    SK_ACTIVE_CRON_LINE=""
+    SK_ACTIVE_CRON_SUMMARY=""
+    has_cmd crontab || return 1
+
+    local matched=""
+    matched="$(crontab -l 2>/dev/null | grep -F "$SK_CRON_MARKER" | head -n 1 || true)"
+    [[ -z "$matched" ]] && return 1
+
+    SK_ACTIVE_CRON_LINE="$matched"
+    local f1 f2 f3 f4 f5 _rest
+    read -r f1 f2 f3 f4 f5 _rest <<< "$matched"
+    if [[ "$f1" == "*/10" && "$f2" == "*" && "$f3" == "*" && "$f4" == "*" && "$f5" == "*" ]]; then
+        SK_ACTIVE_CRON_SUMMARY="Her 10 Dakikada Bir (Test) [*/10 * * * *]"
+    elif [[ "$f3" == "*" && "$f4" == "*" && "$f5" == "*" ]]; then
+        SK_ACTIVE_CRON_SUMMARY="$(printf 'Günlük - %02d:%02d [%s %s * * *]' "${f2:-0}" "${f1:-0}" "$f1" "$f2")"
+    elif [[ "$f3" == "*" && "$f4" == "*" && "$f5" != "*" ]]; then
+        local d_name="$f5"
+        case "$f5" in
+            0|7) d_name="Pazar" ;;
+            1) d_name="Pazartesi" ;;
+            2) d_name="Salı" ;;
+            3) d_name="Çarşamba" ;;
+            4) d_name="Perşembe" ;;
+            5) d_name="Cuma" ;;
+            6) d_name="Cumartesi" ;;
+        esac
+        SK_ACTIVE_CRON_SUMMARY="$(printf 'Haftalık (%s) - %02d:%02d [%s %s * * %s]' "$d_name" "${f2:-0}" "${f1:-0}" "$f1" "$f2" "$f5")"
+    elif [[ "$f3" != "*" && "$f4" == "*" && "$f5" == "*" ]]; then
+        SK_ACTIVE_CRON_SUMMARY="$(printf 'Aylık (Ayın %s. günü) - %02d:%02d [%s %s %s * *]' "$f3" "${f2:-0}" "${f1:-0}" "$f1" "$f2" "$f3")"
+    else
+        SK_ACTIVE_CRON_SUMMARY="${f1} ${f2} ${f3} ${f4} ${f5}"
+    fi
+    return 0
+}
+
 # Etkileşimli Linux Crontab + SMTP kurulum sihirbazı
 run_linux_schedule_wizard() {
     local line="========================================================================"
-    local freq="" freq_label="" dow="1" dom="1" ch=""
+    local freq="" freq_label="" dow="1" dom="1" ch="" is_modify=0
 
     while true; do
         load_smtp_config || true
+        local has_active_job=0
+        if get_linux_active_cron_job; then
+            has_active_job=1
+        fi
+
         printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
         printf '%b            ZAMANLANMIŞ GÖREV KURULUMU (LINUX CRONTAB)                  %b\n' "$C_WHITE" "$C_RESET"
         printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        if [[ "$has_active_job" -eq 1 ]]; then
+            printf '  %bMevcut Görev: %bAktif -> %s%b\n' "$C_GRAY" "$C_GREEN" "$SK_ACTIVE_CRON_SUMMARY" "$C_RESET"
+        else
+            printf '  %bMevcut Görev: %bKurulu zamanlanmış görev yok%b\n' "$C_GRAY" "$C_DARKGRAY" "$C_RESET"
+        fi
         if is_mail_config_active; then
             if [[ "${MAIL_PROVIDER:-smtp}" == "graph" ]]; then
                 printf '  %bMevcut Mail : %bAktif (Microsoft Graph) -> %s (%s)%b\n\n' "$C_GRAY" "$C_GREEN" "$SMTP_TO" "$SMTP_FROM" "$C_RESET"
@@ -858,28 +915,70 @@ run_linux_schedule_wizard() {
             printf '  %bMevcut Mail : %bKapalı (yalnızca .log dosyası yazılır)%b\n\n' "$C_GRAY" "$C_YELLOW" "$C_RESET"
         fi
 
-        printf '  %bİŞLEM SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
-        printf '  %b[1] Günlük Görev Kur         (Her gün belirlenen saatte)%b\n' "$C_WHITE" "$C_RESET"
-        printf '  %b[2] Haftalık Görev Kur       (Haftanın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
-        printf '  %b[3] Aylık Görev Kur          (Ayın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
-        printf '  %b[4] 10 Dakikada Bir (Test)   (Her 10 dakikada bir otomatik çalışır)%b\n' "$C_GREEN" "$C_RESET"
-        printf '  %b[5] E-Posta / SMTP Ayarlarını Yönet (SMTP & Microsoft Graph)%b\n' "$C_CYAN" "$C_RESET"
-        printf '  %b[6] Mevcut Zamanlanmış Görevi Kaldır%b\n' "$C_YELLOW" "$C_RESET"
-        printf '  %b[0] İptal / Çıkış%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        if [[ "$has_active_job" -eq 1 ]]; then
+            printf '  %bİŞLEM SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
+            printf '  %b[1] Mevcut Zamanlanmış Görevi Değiştir / Güncelle%b\n' "$C_GREEN" "$C_RESET"
+            printf '  %b[2] E-Posta / SMTP Ayarlarını Yönet (SMTP & Microsoft Graph)%b\n' "$C_CYAN" "$C_RESET"
+            printf '  %b[3] Mevcut Zamanlanmış Görevi Kaldır%b\n' "$C_YELLOW" "$C_RESET"
+            printf '  %b[0] İptal / Çıkış%b\n\n' "$C_DARKGRAY" "$C_RESET"
 
-        printf '  %bSeçiminiz (0-6): %b' "$C_YELLOW" "$C_RESET"
-        IFS= read -r ch || return 0
-        ch="$(trim_str "$ch")"
-        case "$ch" in
-            1) freq="daily";    freq_label="Günlük";                  break ;;
-            2) freq="weekly";   freq_label="Haftalık";                break ;;
-            3) freq="monthly";  freq_label="Aylık";                   break ;;
-            4) freq="every10m"; freq_label="Her 10 Dakikada Bir (Test)"; break ;;
-            5) run_linux_smtp_menu; continue ;;
-            6) remove_linux_cron_job; continue ;;
-            0) printf '\n  %b[BİLGİ] Görev kurulumundan çıkıldı.%b\n\n' "$C_YELLOW" "$C_RESET"; return 0 ;;
-            *) printf '  %bLütfen 0 ile 6 arasında bir değer girin.%b\n\n' "$C_RED" "$C_RESET" ;;
-        esac
+            printf '  %bSeçiminiz (0-3): %b' "$C_YELLOW" "$C_RESET"
+            IFS= read -r ch || return 0
+            ch="$(trim_str "$ch")"
+            case "$ch" in
+                1)
+                    is_modify=1
+                    printf '\n  %bYENİ ÇALIŞMA SIKLIĞINI SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
+                    printf '  %b[1] Günlük Görev             (Her gün belirlenen saatte)%b\n' "$C_WHITE" "$C_RESET"
+                    printf '  %b[2] Haftalık Görev           (Haftanın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
+                    printf '  %b[3] Aylık Görev              (Ayın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
+                    printf '  %b[4] 10 Dakikada Bir (Test)   (Her 10 dakikada bir otomatik çalışır)%b\n' "$C_GREEN" "$C_RESET"
+                    printf '  %b[0] Geri Dön%b\n\n' "$C_DARKGRAY" "$C_RESET"
+                    local mch=""
+                    while true; do
+                        printf '  %bYeni sıklık seçiminiz (0-4): %b' "$C_YELLOW" "$C_RESET"
+                        IFS= read -r mch || return 0
+                        mch="$(trim_str "$mch")"
+                        case "$mch" in
+                            1) freq="daily";    freq_label="Günlük";                     break ;;
+                            2) freq="weekly";   freq_label="Haftalık";                   break ;;
+                            3) freq="monthly";  freq_label="Aylık";                      break ;;
+                            4) freq="every10m"; freq_label="Her 10 Dakikada Bir (Test)"; break ;;
+                            0) freq=""; break ;;
+                            *) printf '  %bLütfen 0 ile 4 arasında bir değer girin.%b\n' "$C_RED" "$C_RESET" ;;
+                        esac
+                    done
+                    [[ -n "$freq" ]] && break
+                    printf '\n'
+                    continue
+                    ;;
+                2) run_linux_smtp_menu; continue ;;
+                3) remove_linux_cron_job; continue ;;
+                0) printf '\n  %b[BİLGİ] Görev kurulumundan çıkıldı.%b\n\n' "$C_YELLOW" "$C_RESET"; return 0 ;;
+                *) printf '  %bLütfen 0 ile 3 arasında bir değer girin.%b\n\n' "$C_RED" "$C_RESET" ;;
+            esac
+        else
+            printf '  %bİŞLEM SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
+            printf '  %b[1] Günlük Görev Kur         (Her gün belirlenen saatte)%b\n' "$C_WHITE" "$C_RESET"
+            printf '  %b[2] Haftalık Görev Kur       (Haftanın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
+            printf '  %b[3] Aylık Görev Kur          (Ayın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
+            printf '  %b[4] 10 Dakikada Bir (Test)   (Her 10 dakikada bir otomatik çalışır)%b\n' "$C_GREEN" "$C_RESET"
+            printf '  %b[5] E-Posta / SMTP Ayarlarını Yönet (SMTP & Microsoft Graph)%b\n' "$C_CYAN" "$C_RESET"
+            printf '  %b[0] İptal / Çıkış%b\n\n' "$C_DARKGRAY" "$C_RESET"
+
+            printf '  %bSeçiminiz (0-5): %b' "$C_YELLOW" "$C_RESET"
+            IFS= read -r ch || return 0
+            ch="$(trim_str "$ch")"
+            case "$ch" in
+                1) freq="daily";    freq_label="Günlük";                     break ;;
+                2) freq="weekly";   freq_label="Haftalık";                   break ;;
+                3) freq="monthly";  freq_label="Aylık";                      break ;;
+                4) freq="every10m"; freq_label="Her 10 Dakikada Bir (Test)"; break ;;
+                5) run_linux_smtp_menu; continue ;;
+                0) printf '\n  %b[BİLGİ] Görev kurulumundan çıkıldı.%b\n\n' "$C_YELLOW" "$C_RESET"; return 0 ;;
+                *) printf '  %bLütfen 0 ile 5 arasında bir değer girin.%b\n\n' "$C_RED" "$C_RESET" ;;
+            esac
+        fi
     done
 
     if [[ "$freq" == "weekly" ]]; then
@@ -947,9 +1046,16 @@ run_linux_schedule_wizard() {
     cron_expr="$(build_cron_expression "$freq" "$hh" "$mm" "$dow" "$dom")"
     SK_INSTALLED_CRON_LINE=""
 
-    if install_linux_cron_job "$cron_expr" "${SMTP_ENABLED:-0}"; then
+    local mail_flag_on=0
+    is_mail_config_active && mail_flag_on=1
+
+    if install_linux_cron_job "$cron_expr" "$mail_flag_on"; then
         printf '%b%s%b\n' "$C_GREEN" "$line" "$C_RESET"
-        printf '%b              ZAMANLANMIŞ GÖREV BAŞARIYLA KURULDU (CRONTAB)             %b\n' "$C_WHITE" "$C_RESET"
+        if [[ "$is_modify" -eq 1 ]]; then
+            printf '%b             ZAMANLANMIŞ GÖREV BAŞARIYLA GÜNCELLENDİ (CRONTAB)          %b\n' "$C_WHITE" "$C_RESET"
+        else
+            printf '%b              ZAMANLANMIŞ GÖREV BAŞARIYLA KURULDU (CRONTAB)             %b\n' "$C_WHITE" "$C_RESET"
+        fi
         printf '%b%s%b\n' "$C_GREEN" "$line" "$C_RESET"
         if [[ "$freq" == "every10m" ]]; then
             printf '  %bSıklık / Saat   : %s (%s)%b\n' "$C_WHITE" "$freq_label" "$cron_expr" "$C_RESET"
@@ -981,9 +1087,15 @@ send_linux_report_email_if_enabled() {
     [[ -z "$log_path" || ! -f "$log_path" ]] && return 0
 
     if ! load_smtp_config; then
+        {
+            printf '\n[E-POSTA GÖNDERİMİ] Atlandı: %s dosyası bulunamadı veya okunamadı.\n' "$(smtp_config_path)"
+        } >> "$log_path" 2>/dev/null || true
         return 0
     fi
     if ! is_mail_config_active; then
+        {
+            printf '\n[E-POSTA GÖNDERİMİ] Atlandı: E-posta yapılandırması kapalı veya eksik (SMTP_ENABLED=%s, MAIL_PROVIDER=%s).\n' "${SMTP_ENABLED:-0}" "${MAIL_PROVIDER:-smtp}"
+        } >> "$log_path" 2>/dev/null || true
         return 0
     fi
 
@@ -1203,12 +1315,18 @@ send_linux_report_email_if_enabled() {
     fi
 
     if send_smtp_email "$subject" "$body_file" "$attach_to_send" "$err_file"; then
+        {
+            printf '\n[E-POSTA GÖNDERİMİ] Başarılı -> %s (Konu: %s)\n' "$SMTP_TO" "$subject"
+        } >> "$log_path" 2>/dev/null || true
         if [[ "${OPT_JSON:-0}" -eq 0 ]]; then
             printf '  %b[MAIL] Rapor e-posta ile gönderildi: %s%b\n\n' "$C_GREEN" "$SMTP_TO" "$C_RESET"
         fi
     else
         local err_msg
         err_msg="$(tail -n 1 "$err_file" 2>/dev/null || echo 'Bilinmeyen hata')"
+        {
+            printf '\n[E-POSTA GÖNDERİMİ] HATA -> %s (Alıcı: %s)\n' "$err_msg" "$SMTP_TO"
+        } >> "$log_path" 2>/dev/null || true
         if [[ "${OPT_JSON:-0}" -eq 0 ]]; then
             printf '  %b[UYARI] E-posta gönderilemedi (%s); rapor .log dosyasında saklandı.%b\n\n' "$C_YELLOW" "$err_msg" "$C_RESET"
         fi
