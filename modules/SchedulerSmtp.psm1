@@ -9,7 +9,7 @@ function Get-SkSmtpConfigPath {
 function Get-SkSmtpConfig {
     <#
     .SYNOPSIS
-        Kayıtlı SMTP yapılandırmasını okur (şifre DPAPI ile mevcut kullanıcı bağlamında çözülür).
+        Kayıtlı SMTP veya Microsoft Graph yapılandırmasını okur (gizli anahtarlar DPAPI ile çözülür).
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$RootDir)
@@ -26,39 +26,71 @@ function Get-SkSmtpConfig {
         if ($obj.PSObject.Properties['EncryptedPassword'] -and -not [string]::IsNullOrWhiteSpace($obj.EncryptedPassword)) {
             $secPass = ConvertTo-SecureString -String $obj.EncryptedPassword
         }
+        $secGraphSecret = $null
+        if ($obj.PSObject.Properties['EncryptedGraphSecret'] -and -not [string]::IsNullOrWhiteSpace($obj.EncryptedGraphSecret)) {
+            $secGraphSecret = ConvertTo-SecureString -String $obj.EncryptedGraphSecret
+        }
+        $prov = if ($obj.PSObject.Properties['Provider'] -and -not [string]::IsNullOrWhiteSpace($obj.Provider)) { [string]$obj.Provider } else { 'smtp' }
+        $gTen = if ($obj.PSObject.Properties['GraphTenantId']) { [string]$obj.GraphTenantId } else { '' }
+        $gCid = if ($obj.PSObject.Properties['GraphClientId']) { [string]$obj.GraphClientId } else { '' }
+
         return [PSCustomObject]@{
-            Enabled        = [bool]$obj.Enabled
-            Host           = [string]$obj.Host
-            Port           = [int]$obj.Port
-            UseSsl         = [bool]$obj.UseSsl
-            Username       = [string]$obj.Username
-            SecurePassword = $secPass
-            From           = [string]$obj.From
-            To             = [string]$obj.To
+            Enabled           = [bool]$obj.Enabled
+            Provider          = $prov
+            Host              = [string]$obj.Host
+            Port              = [int]$obj.Port
+            UseSsl            = [bool]$obj.UseSsl
+            Username          = [string]$obj.Username
+            SecurePassword    = $secPass
+            From              = [string]$obj.From
+            To                = [string]$obj.To
+            GraphTenantId     = $gTen
+            GraphClientId     = $gCid
+            GraphSecureSecret = $secGraphSecret
         }
     }
     catch {
-        Write-Verbose "SMTP yapılandırması okunamadı: $($_.Exception.Message)"
+        Write-Verbose "E-posta yapılandırması okunamadı: $($_.Exception.Message)"
         return $null
     }
+}
+
+function Test-SkMailConfigActive {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter()][PSCustomObject]$Config)
+
+    if (-not $Config -or -not $Config.Enabled) { return $false }
+    if ($Config.Provider -eq 'graph') {
+        return (-not [string]::IsNullOrWhiteSpace($Config.GraphTenantId)) -and `
+               (-not [string]::IsNullOrWhiteSpace($Config.GraphClientId)) -and `
+               ($null -ne $Config.GraphSecureSecret) -and `
+               (-not [string]::IsNullOrWhiteSpace($Config.From)) -and `
+               (-not [string]::IsNullOrWhiteSpace($Config.To))
+    }
+    return (-not [string]::IsNullOrWhiteSpace($Config.Host)) -and (-not [string]::IsNullOrWhiteSpace($Config.To))
 }
 
 function Save-SkSmtpConfig {
     <#
     .SYNOPSIS
-        SMTP ayarlarını config\smtp.json dosyasına şifreyi DPAPI ile şifreleyerek kaydeder.
+        E-posta (SMTP / Microsoft Graph) ayarlarını config\smtp.json dosyasına gizli alanları DPAPI ile şifreleyerek kaydeder.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$RootDir,
         [Parameter(Mandatory = $true)][bool]$Enabled,
+        [Parameter()][ValidateSet('smtp', 'graph')][string]$Provider = 'smtp',
         [Parameter()][string]$HostName = '',
         [Parameter()][int]$Port = 587,
         [Parameter()][bool]$UseSsl = $true,
         [Parameter()][string]$Username = '',
         [Parameter()][SecureString]$SecurePassword,
         [Parameter()][string]$From = '',
-        [Parameter()][string]$To = ''
+        [Parameter()][string]$To = '',
+        [Parameter()][string]$GraphTenantId = '',
+        [Parameter()][string]$GraphClientId = '',
+        [Parameter()][SecureString]$GraphSecureSecret
     )
 
     $cfgDir = Join-Path -Path $RootDir -ChildPath 'config'
@@ -70,22 +102,162 @@ function Save-SkSmtpConfig {
     if ($null -ne $SecurePassword -and $SecurePassword.Length -gt 0) {
         $encPass = ConvertFrom-SecureString -SecureString $SecurePassword
     }
+    $encGraphSecret = ''
+    if ($null -ne $GraphSecureSecret -and $GraphSecureSecret.Length -gt 0) {
+        $encGraphSecret = ConvertFrom-SecureString -SecureString $GraphSecureSecret
+    }
 
     $payload = [PSCustomObject]@{
-        Enabled           = $Enabled
-        Host              = $HostName
-        Port              = $Port
-        UseSsl            = $UseSsl
-        Username          = $Username
-        EncryptedPassword = $encPass
-        From              = $From
-        To                = $To
-        UpdatedAt         = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+        Enabled              = $Enabled
+        Provider             = $Provider
+        Host                 = $HostName
+        Port                 = $Port
+        UseSsl               = $UseSsl
+        Username             = $Username
+        EncryptedPassword    = $encPass
+        From                 = $From
+        To                   = $To
+        GraphTenantId        = $GraphTenantId
+        GraphClientId        = $GraphClientId
+        EncryptedGraphSecret = $encGraphSecret
+        UpdatedAt            = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
     }
 
     $cfgPath = Get-SkSmtpConfigPath -RootDir $RootDir
     $json = $payload | ConvertTo-Json -Depth 4
     [System.IO.File]::WriteAllText($cfgPath, $json, [System.Text.Encoding]::UTF8)
+}
+
+function Send-SkGraphMail {
+    <#
+    .SYNOPSIS
+        Microsoft Graph API (OAuth2 Client Credentials - Mail.Send) kullanarak UTF-8 e-posta ve isteğe bağlı .log eki gönderir.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$TenantId,
+        [Parameter(Mandatory = $true)][string]$ClientId,
+        [Parameter(Mandatory = $true)][SecureString]$ClientSecret,
+        [Parameter(Mandatory = $true)][string]$From,
+        [Parameter(Mandatory = $true)][string]$To,
+        [Parameter(Mandatory = $true)][string]$Subject,
+        [Parameter(Mandatory = $true)][string]$Body,
+        [Parameter()][string]$AttachmentPath = ''
+    )
+
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    }
+    catch { }
+
+    $recipients = @($To -split '[,;]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+    if ($recipients.Count -eq 0) {
+        throw 'En az bir geçerli alıcı e-posta adresi gereklidir.'
+    }
+
+    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($ClientSecret)
+    $plainSecret = ''
+    try {
+        $plainSecret = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+    }
+    finally {
+        if ($bstr -ne [IntPtr]::Zero) {
+            [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+        }
+    }
+
+    $encTenant = [System.Uri]::EscapeDataString($TenantId.Trim())
+    $tokenUri = "https://login.microsoftonline.com/$encTenant/oauth2/v2.0/token"
+    $tokenBody = @{
+        client_id     = $ClientId.Trim()
+        client_secret = $plainSecret
+        scope         = 'https://graph.microsoft.com/.default'
+        grant_type    = 'client_credentials'
+    }
+
+    $accessToken = ''
+    try {
+        $tokResp = Invoke-RestMethod -Method Post -Uri $tokenUri -ContentType 'application/x-www-form-urlencoded' -Body $tokenBody -TimeoutSec 20
+        $accessToken = [string]$tokResp.access_token
+    }
+    catch {
+        $errDetail = $_.Exception.Message
+        if ($_.Exception.Response) {
+            try {
+                $sr = New-Object System.IO.StreamReader($_.Exception.Response.GetResponseStream())
+                $rawErr = $sr.ReadToEnd()
+                $sr.Close()
+                $ej = $rawErr | ConvertFrom-Json
+                if ($ej.error_description) { $errDetail = ($ej.error_description -split "`r?`n")[0] }
+                elseif ($ej.error) { $errDetail = [string]$ej.error }
+            }
+            catch { }
+        }
+        throw "Microsoft Graph token hatası: $errDetail"
+    }
+    finally {
+        $plainSecret = ''
+    }
+
+    if ([string]::IsNullOrWhiteSpace($accessToken)) {
+        throw 'Microsoft Graph access_token alınamadı.'
+    }
+
+    $toObjs = @($recipients | ForEach-Object { @{ emailAddress = @{ address = $_ } } })
+    $msgObj = [ordered]@{
+        subject      = $Subject
+        body         = @{
+            contentType = 'Text'
+            content     = $Body
+        }
+        toRecipients = $toObjs
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($AttachmentPath) -and (Test-Path -Path $AttachmentPath -PathType Leaf)) {
+        $fi = Get-Item -Path $AttachmentPath
+        if ($fi.Length -le (3 * 1024 * 1024)) {
+            $bytes = [System.IO.File]::ReadAllBytes($AttachmentPath)
+            $b64 = [Convert]::ToBase64String($bytes)
+            $msgObj['attachments'] = @(
+                @{
+                    '@odata.type' = '#microsoft.graph.fileAttachment'
+                    name          = $fi.Name
+                    contentType   = 'text/plain'
+                    contentBytes  = $b64
+                }
+            )
+        }
+    }
+
+    $payloadJson = (@{ message = $msgObj; saveToSentItems = $true } | ConvertTo-Json -Depth 8)
+    $payloadBytes = [System.Text.Encoding]::UTF8.GetBytes($payloadJson)
+    $encFrom = [System.Uri]::EscapeDataString($From.Trim())
+    $sendUri = "https://graph.microsoft.com/v1.0/users/$encFrom/sendMail"
+    $headers = @{
+        Authorization = "Bearer $accessToken"
+    }
+
+    try {
+        $null = Invoke-RestMethod -Method Post -Uri $sendUri -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $payloadBytes -TimeoutSec 25
+        return $true
+    }
+    catch {
+        $errDetail = $_.Exception.Message
+        if ($_.Exception.Response) {
+            try {
+                $sr = New-Object System.IO.StreamReader($_.Exception.Response.GetResponseStream())
+                $rawErr = $sr.ReadToEnd()
+                $sr.Close()
+                $ej = $rawErr | ConvertFrom-Json
+                if ($ej.error -and $ej.error.message) {
+                    $code = if ($ej.error.code) { "$($ej.error.code): " } else { '' }
+                    $errDetail = "$code$($ej.error.message)"
+                }
+            }
+            catch { }
+        }
+        throw "Microsoft Graph sendMail hatası: $errDetail"
+    }
 }
 
 function Send-SkSmtpMail {
@@ -176,37 +348,171 @@ function Invoke-SmtpSetupWizard {
     )
 
     $prev = Get-SkSmtpConfig -RootDir $RootDir
+    $prevProv = if ($prev -and $prev.Provider) { $prev.Provider } else { 'smtp' }
     $prevHost = if ($prev -and $prev.Host) { $prev.Host } else { '' }
     $prevPort = if ($prev -and $prev.Port -gt 0) { $prev.Port } else { 587 }
     $prevUser = if ($prev -and $prev.Username) { $prev.Username } else { '' }
     $prevFrom = if ($prev -and $prev.From) { $prev.From } else { '' }
     $prevTo = if ($prev -and $prev.To) { $prev.To } else { '' }
+    $prevTenant = if ($prev -and $prev.GraphTenantId) { $prev.GraphTenantId } else { '' }
+    $prevClientId = if ($prev -and $prev.GraphClientId) { $prev.GraphClientId } else { '' }
 
     $wantsSmtp = [bool]$SkipInitialPrompt
     if (-not $SkipInitialPrompt) {
         while ($true) {
-            Write-Host '  Tarama raporunu e-posta (SMTP) ile göndermek istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow
+            Write-Host '  Tarama raporunu e-posta (SMTP / Microsoft Graph) ile göndermek istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow
             $ans = Read-Host
             if ($null -eq $ans) { break }
             $up = $ans.Trim().ToUpperInvariant()
             if ($up -in @('E', 'EVET', 'Y', 'YES')) { $wantsSmtp = $true; Write-Host ''; break }
             if ($up -in @('H', 'HAYIR', 'HAYİR', 'N', 'NO')) {
                 Write-Host ''
-                Write-Host '  [BİLGİ] SMTP eklenmedi; raporlar betik dizinindeki .log dosyasına yazılmaya devam edecek.' -ForegroundColor Yellow
+                Write-Host '  [BİLGİ] E-posta gönderimi eklenmedi; raporlar betik dizinindeki .log dosyasına yazılmaya devam edecek.' -ForegroundColor Yellow
                 Write-Host ''
                 Save-SkSmtpConfig -RootDir $RootDir -Enabled $false
-                return [PSCustomObject]@{ Enabled = $false; Host = ''; Port = 0; To = '' }
+                return [PSCustomObject]@{ Enabled = $false; Provider = 'smtp'; Host = ''; Port = 0; From = ''; To = '' }
             }
             Write-Host '  Lütfen yalnızca E (Evet) veya H (Hayır) girin.' -ForegroundColor Red
         }
     }
 
     if (-not $wantsSmtp) {
-        return [PSCustomObject]@{ Enabled = $false; Host = ''; Port = 0; To = '' }
+        return [PSCustomObject]@{ Enabled = $false; Provider = 'smtp'; Host = ''; Port = 0; From = ''; To = '' }
+    }
+
+    # E-posta sağlayıcı seçimi: Klasik SMTP veya Microsoft Graph API
+    $selectedProvider = 'smtp'
+    Write-Host '  E-POSTA GÖNDERİM YÖNTEMİ SEÇİN:' -ForegroundColor Yellow
+    Write-Host '  [1] Klasik SMTP          (Sunucu / Port / TLS / Kullanıcı-Şifre)' -ForegroundColor White
+    Write-Host '  [2] Microsoft Graph API  (Entra ID / M365 - Tenant ID, Client ID, Secret)' -ForegroundColor Cyan
+    Write-Host '  [0] İptal' -ForegroundColor DarkGray
+    Write-Host ''
+    $defP = if ($prevProv -eq 'graph') { '2' } else { '1' }
+    while ($true) {
+        Write-Host ("  Yöntem seçiminiz (0-2) [{0}]: " -f $defP) -NoNewline -ForegroundColor Yellow
+        $pChoice = Read-Host
+        if ($null -eq $pChoice) { return [PSCustomObject]@{ Enabled = $false; Provider = 'smtp'; Host = ''; Port = 0; From = ''; To = '' } }
+        $pTrim = $pChoice.Trim()
+        if ([string]::IsNullOrWhiteSpace($pTrim)) { $pTrim = $defP }
+        switch ($pTrim) {
+            '1' { $selectedProvider = 'smtp'; Write-Host ''; break }
+            '2' { $selectedProvider = 'graph'; Write-Host ''; break }
+            '0' { Write-Host ''; return [PSCustomObject]@{ Enabled = $false; Provider = 'smtp'; Host = ''; Port = 0; From = ''; To = '' } }
+            default { Write-Host '  Lütfen 0, 1 veya 2 girin.' -ForegroundColor Red }
+        }
+        if ($pTrim -in @('1', '2')) { break }
+    }
+
+    if ($selectedProvider -eq 'graph') {
+        while ($true) {
+            Write-Host '  --- Microsoft Graph API (Mail.Send) Ayarları ---' -ForegroundColor Cyan
+            Write-Host '  [i] Entra ID uygulamasında "Mail.Send" (Application) izni ve Admin Consent gereklidir.' -ForegroundColor DarkGray
+            Write-Host ''
+
+            $tenHint = if ($prevTenant) { $prevTenant } else { 'gerekli' }
+            Write-Host ("  Tenant ID (Directory ID) [{0}] : " -f $tenHint) -NoNewline -ForegroundColor Yellow
+            $inTen = Read-Host
+            if ($null -eq $inTen) { break }
+            $gTenant = if ([string]::IsNullOrWhiteSpace($inTen)) { $prevTenant } else { $inTen.Trim() }
+            if ([string]::IsNullOrWhiteSpace($gTenant)) {
+                Write-Host '  [HATA] Tenant ID boş bırakılamaz.' -ForegroundColor Red
+                continue
+            }
+
+            $cidHint = if ($prevClientId) { $prevClientId } else { 'gerekli' }
+            Write-Host ("  Client ID (Application ID) [{0}] : " -f $cidHint) -NoNewline -ForegroundColor Yellow
+            $inCid = Read-Host
+            if ($null -eq $inCid) { break }
+            $gClientId = if ([string]::IsNullOrWhiteSpace($inCid)) { $prevClientId } else { $inCid.Trim() }
+            if ([string]::IsNullOrWhiteSpace($gClientId)) {
+                Write-Host '  [HATA] Client ID boş bırakılamaz.' -ForegroundColor Red
+                continue
+            }
+
+            Write-Host '  Client Secret (maskeli) : ' -NoNewline -ForegroundColor Yellow
+            $gSecret = Read-Host -AsSecureString
+            if ($null -eq $gSecret -or $gSecret.Length -eq 0) {
+                Write-Host '  [HATA] Client Secret boş bırakılamaz.' -ForegroundColor Red
+                continue
+            }
+
+            $fromHint = if ($prevFrom) { $prevFrom } else { 'ör. rapor@sirket.com' }
+            Write-Host ("  Gönderici Posta Kutusu (From / UPN) [{0}] : " -f $fromHint) -NoNewline -ForegroundColor Yellow
+            $inFrom = Read-Host
+            if ($null -eq $inFrom) { break }
+            $gFrom = if ([string]::IsNullOrWhiteSpace($inFrom)) { $prevFrom } else { $inFrom.Trim() }
+            if ([string]::IsNullOrWhiteSpace($gFrom)) {
+                Write-Host '  [HATA] Gönderici posta kutusu (From) boş bırakılamaz.' -ForegroundColor Red
+                continue
+            }
+
+            $toHint = if ($prevTo) { $prevTo } else { 'gerekli' }
+            Write-Host ("  Alıcı Adresi (To, çoklu için virgül) [{0}] : " -f $toHint) -NoNewline -ForegroundColor Yellow
+            $inTo = Read-Host
+            if ($null -eq $inTo) { break }
+            $gTo = if ([string]::IsNullOrWhiteSpace($inTo)) { $prevTo } else { $inTo.Trim() }
+            if ([string]::IsNullOrWhiteSpace($gTo)) {
+                Write-Host '  [HATA] En az bir alıcı e-posta adresi girilmelidir.' -ForegroundColor Red
+                continue
+            }
+
+            Write-Host ''
+            Write-Host ("  [*] Microsoft Graph OAuth2 token ve Mail.Send bağlantısı doğrulanıyor ({0})..." -f $gFrom) -ForegroundColor Cyan
+            $testBody = @"
+Sk-Checker (Windows) Microsoft Graph API Doğrulama Testi
+
+Ana Makine : $($env:COMPUTERNAME)
+Tarih      : $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))
+Sağlayıcı  : Microsoft Graph API (Mail.Send)
+Durum      : OAuth2 kimlik doğrulaması ve e-posta gönderimi başarıyla tamamlandı.
+"@
+            try {
+                $null = Send-SkGraphMail `
+                    -TenantId $gTenant `
+                    -ClientId $gClientId `
+                    -ClientSecret $gSecret `
+                    -From $gFrom `
+                    -To $gTo `
+                    -Subject ("[Sk-Checker] Microsoft Graph Doğrulama Testi ({0})" -f $env:COMPUTERNAME) `
+                    -Body $testBody
+
+                Save-SkSmtpConfig `
+                    -RootDir $RootDir `
+                    -Enabled $true `
+                    -Provider 'graph' `
+                    -From $gFrom `
+                    -To $gTo `
+                    -GraphTenantId $gTenant `
+                    -GraphClientId $gClientId `
+                    -GraphSecureSecret $gSecret
+
+                Write-Host '  [OK] Microsoft Graph doğrulaması başarılı! Test e-postası gönderildi ve ayarlar DPAPI ile şifrelenerek kaydedildi.' -ForegroundColor Green
+                Write-Host ''
+                return [PSCustomObject]@{ Enabled = $true; Provider = 'graph'; Host = 'graph.microsoft.com'; Port = 443; From = $gFrom; To = $gTo }
+            }
+            catch {
+                Write-Host ("  [HATA] Microsoft Graph doğrulaması başarısız oldu: {0}" -f $_.Exception.Message) -ForegroundColor Red
+                Write-Host ''
+                $retry = $false
+                while ($true) {
+                    Write-Host '  Microsoft Graph bilgilerini tekrar girmek ister misiniz? (E = Tekrar dene, H = Vazgeç): ' -NoNewline -ForegroundColor Yellow
+                    $rAns = Read-Host
+                    if ($null -eq $rAns) { break }
+                    $up = $rAns.Trim().ToUpperInvariant()
+                    if ($up -in @('E', 'EVET', 'Y', 'YES')) { $retry = $true; Write-Host ''; break }
+                    if ($up -in @('H', 'HAYIR', 'HAYİR', 'N', 'NO')) { $retry = $false; Write-Host ''; break }
+                    Write-Host '  Lütfen E veya H girin.' -ForegroundColor Red
+                }
+                if (-not $retry) {
+                    return [PSCustomObject]@{ Enabled = $false; Provider = 'graph'; Host = ''; Port = 0; From = ''; To = '' }
+                }
+            }
+        }
+        return [PSCustomObject]@{ Enabled = $false; Provider = 'graph'; Host = ''; Port = 0; From = ''; To = '' }
     }
 
     while ($true) {
-        Write-Host '  --- SMTP E-Posta Ayarları ---' -ForegroundColor Cyan
+        Write-Host '  --- Klasik SMTP E-Posta Ayarları ---' -ForegroundColor Cyan
 
         $hostHint = if ($prevHost) { $prevHost } else { 'ör. smtp.gmail.com' }
         Write-Host ("  SMTP Sunucusu [{0}] : " -f $hostHint) -NoNewline -ForegroundColor Yellow
@@ -293,6 +599,7 @@ Durum      : SMTP bağlantısı ve kimlik doğrulaması başarıyla tamamlandı.
             Save-SkSmtpConfig `
                 -RootDir $RootDir `
                 -Enabled $true `
+                -Provider 'smtp' `
                 -HostName $smtpHost `
                 -Port $portNum `
                 -UseSsl $useSsl `
@@ -303,7 +610,7 @@ Durum      : SMTP bağlantısı ve kimlik doğrulaması başarıyla tamamlandı.
 
             Write-Host '  [OK] SMTP doğrulaması başarılı! Test e-postası gönderildi ve ayarlar güvenle kaydedildi.' -ForegroundColor Green
             Write-Host ''
-            return [PSCustomObject]@{ Enabled = $true; Host = $smtpHost; Port = $portNum; To = $smtpTo }
+            return [PSCustomObject]@{ Enabled = $true; Provider = 'smtp'; Host = $smtpHost; Port = $portNum; From = $smtpFrom; To = $smtpTo }
         }
         catch {
             Write-Host ("  [HATA] SMTP doğrulaması başarısız oldu: {0}" -f $_.Exception.Message) -ForegroundColor Red
@@ -340,22 +647,30 @@ function Invoke-WindowsSmtpMenu {
         $cfg = Get-SkSmtpConfig -RootDir $RootDir
         Write-Host ''
         Write-Host $line -ForegroundColor Cyan
-        Write-Host '                    SMTP E-POSTA AYARLARI MENÜSÜ                        ' -ForegroundColor White
+        Write-Host '              E-POSTA AYARLARI MENÜSÜ (SMTP / MS GRAPH)                 ' -ForegroundColor White
         Write-Host $line -ForegroundColor Cyan
-        if ($cfg -and $cfg.Enabled -and $cfg.Host) {
-            Write-Host '  Durum     : ' -NoNewline -ForegroundColor Gray
-            Write-Host 'Aktif (Doğrulanmış)' -ForegroundColor Green
-            Write-Host ("  Sunucu    : {0}:{1} (TLS/SSL: {2})" -f $cfg.Host, $cfg.Port, $(if ($cfg.UseSsl) { 'Açık' } else { 'Kapalı' })) -ForegroundColor White
-            Write-Host ("  Gönderici : {0}  |  Alıcı: {1}" -f $cfg.From, $cfg.To) -ForegroundColor White
+        if (Test-SkMailConfigActive -Config $cfg) {
+            if ($cfg.Provider -eq 'graph') {
+                Write-Host '  Durum     : ' -NoNewline -ForegroundColor Gray
+                Write-Host 'Aktif (Microsoft Graph API - Doğrulanmış)' -ForegroundColor Green
+                Write-Host ("  Tenant    : {0}  |  Client ID: {1}" -f $cfg.GraphTenantId, $cfg.GraphClientId) -ForegroundColor White
+                Write-Host ("  Gönderici : {0}  |  Alıcı: {1}" -f $cfg.From, $cfg.To) -ForegroundColor White
+            }
+            else {
+                Write-Host '  Durum     : ' -NoNewline -ForegroundColor Gray
+                Write-Host 'Aktif (Klasik SMTP - Doğrulanmış)' -ForegroundColor Green
+                Write-Host ("  Sunucu    : {0}:{1} (TLS/SSL: {2})" -f $cfg.Host, $cfg.Port, $(if ($cfg.UseSsl) { 'Açık' } else { 'Kapalı' })) -ForegroundColor White
+                Write-Host ("  Gönderici : {0}  |  Alıcı: {1}" -f $cfg.From, $cfg.To) -ForegroundColor White
+            }
         }
         else {
             Write-Host '  Durum     : ' -NoNewline -ForegroundColor Gray
             Write-Host 'Kapalı (Raporlar yalnızca .log dosyasına yazılır)' -ForegroundColor Yellow
         }
         Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
-        Write-Host '  [1] SMTP Bilgilerini Gir / Değiştir ve Doğrula' -ForegroundColor White
-        Write-Host '  [2] Mevcut SMTP Ayarlarıyla Test E-Postası Gönder' -ForegroundColor Cyan
-        Write-Host '  [3] SMTP Ayarlarını Kaldır / Devre Dışı Bırak' -ForegroundColor Yellow
+        Write-Host '  [1] E-Posta Ayarı Gir / Değiştir (SMTP veya Microsoft Graph)' -ForegroundColor White
+        Write-Host '  [2] Mevcut Ayarlarla Test E-Postası Gönder' -ForegroundColor Cyan
+        Write-Host '  [3] E-Posta Ayarlarını Kaldır / Devre Dışı Bırak' -ForegroundColor Yellow
         Write-Host '  [0] Zamanlanmış Görev Menüsüne Dön' -ForegroundColor DarkGray
         Write-Host ''
 
@@ -369,29 +684,48 @@ function Invoke-WindowsSmtpMenu {
             }
             '2' {
                 Write-Host ''
-                if (-not $cfg -or -not $cfg.Enabled -or -not $cfg.Host) {
-                    Write-Host '  [UYARI] Kayıtlı aktif SMTP ayarı bulunamadı. Önce [1] ile SMTP ekleyin.' -ForegroundColor Yellow
+                if (-not (Test-SkMailConfigActive -Config $cfg)) {
+                    Write-Host '  [UYARI] Kayıtlı aktif SMTP / Microsoft Graph ayarı bulunamadı. Önce [1] ile ekleyin.' -ForegroundColor Yellow
                 }
                 else {
-                    Write-Host ("  [*] Test e-postası gönderiliyor ({0}:{1} -> {2})..." -f $cfg.Host, $cfg.Port, $cfg.To) -ForegroundColor Cyan
+                    $provLabel = if ($cfg.Provider -eq 'graph') { 'Microsoft Graph API' } else { 'Klasik SMTP' }
+                    if ($cfg.Provider -eq 'graph') {
+                        Write-Host ("  [*] Test e-postası gönderiliyor (Microsoft Graph: {0} -> {1})..." -f $cfg.From, $cfg.To) -ForegroundColor Cyan
+                    }
+                    else {
+                        Write-Host ("  [*] Test e-postası gönderiliyor (SMTP: {0}:{1} -> {2})..." -f $cfg.Host, $cfg.Port, $cfg.To) -ForegroundColor Cyan
+                    }
                     $testBody = @"
-Sk-Checker (Windows) Manuel SMTP Test E-Postası
+Sk-Checker (Windows) Manuel E-Posta Testi
 
 Ana Makine : $($env:COMPUTERNAME)
 Tarih      : $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))
-Durum      : Mevcut SMTP yapılandırması sorunsuz çalışıyor.
+Sağlayıcı  : $provLabel
+Durum      : Mevcut e-posta yapılandırması sorunsuz çalışıyor.
 "@
                     try {
-                        $null = Send-SkSmtpMail `
-                            -SmtpHost $cfg.Host `
-                            -Port $cfg.Port `
-                            -UseSsl $cfg.UseSsl `
-                            -Username $cfg.Username `
-                            -SecurePassword $cfg.SecurePassword `
-                            -From $cfg.From `
-                            -To $cfg.To `
-                            -Subject ("[Sk-Checker] Manuel SMTP Testi ({0})" -f $env:COMPUTERNAME) `
-                            -Body $testBody
+                        if ($cfg.Provider -eq 'graph') {
+                            $null = Send-SkGraphMail `
+                                -TenantId $cfg.GraphTenantId `
+                                -ClientId $cfg.GraphClientId `
+                                -ClientSecret $cfg.GraphSecureSecret `
+                                -From $cfg.From `
+                                -To $cfg.To `
+                                -Subject ("[Sk-Checker] Manuel E-Posta Testi ({0})" -f $env:COMPUTERNAME) `
+                                -Body $testBody
+                        }
+                        else {
+                            $null = Send-SkSmtpMail `
+                                -SmtpHost $cfg.Host `
+                                -Port $cfg.Port `
+                                -UseSsl $cfg.UseSsl `
+                                -Username $cfg.Username `
+                                -SecurePassword $cfg.SecurePassword `
+                                -From $cfg.From `
+                                -To $cfg.To `
+                                -Subject ("[Sk-Checker] Manuel E-Posta Testi ({0})" -f $env:COMPUTERNAME) `
+                                -Body $testBody
+                        }
                         Write-Host ("  [OK] Test e-postası başarıyla gönderildi: {0}" -f $cfg.To) -ForegroundColor Green
                     }
                     catch {
@@ -402,7 +736,7 @@ Durum      : Mevcut SMTP yapılandırması sorunsuz çalışıyor.
             '3' {
                 Write-Host ''
                 Save-SkSmtpConfig -RootDir $RootDir -Enabled $false
-                Write-Host '  [OK] SMTP ayarları kaldırıldı. Düzenli görevler yalnızca .log dosyası yazacaktır.' -ForegroundColor Green
+                Write-Host '  [OK] E-posta (SMTP / Graph) ayarları kaldırıldı. Düzenli görevler yalnızca .log dosyası yazacaktır.' -ForegroundColor Green
             }
             '0' {
                 Write-Host ''
@@ -558,12 +892,17 @@ function Invoke-WindowsScheduleWizard {
         Write-Host $line -ForegroundColor Cyan
         Write-Host '         ZAMANLANMIŞ GÖREV KURULUMU (WINDOWS TASK SCHEDULER)           ' -ForegroundColor White
         Write-Host $line -ForegroundColor Cyan
-        if ($existingSmtp -and $existingSmtp.Enabled -and $existingSmtp.Host) {
-            Write-Host '  Mevcut SMTP : ' -NoNewline -ForegroundColor Gray
-            Write-Host ("Aktif -> {0} ({1}:{2})" -f $existingSmtp.To, $existingSmtp.Host, $existingSmtp.Port) -ForegroundColor Green
+        if (Test-SkMailConfigActive -Config $existingSmtp) {
+            Write-Host '  Mevcut Mail : ' -NoNewline -ForegroundColor Gray
+            if ($existingSmtp.Provider -eq 'graph') {
+                Write-Host ("Aktif (Microsoft Graph) -> {0} ({1})" -f $existingSmtp.To, $existingSmtp.From) -ForegroundColor Green
+            }
+            else {
+                Write-Host ("Aktif (SMTP) -> {0} ({1}:{2})" -f $existingSmtp.To, $existingSmtp.Host, $existingSmtp.Port) -ForegroundColor Green
+            }
         }
         else {
-            Write-Host '  Mevcut SMTP : ' -NoNewline -ForegroundColor Gray
+            Write-Host '  Mevcut Mail : ' -NoNewline -ForegroundColor Gray
             Write-Host 'Kapalı (yalnızca .log dosyası yazılır)' -ForegroundColor Yellow
         }
         Write-Host ''
@@ -571,7 +910,7 @@ function Invoke-WindowsScheduleWizard {
         Write-Host '  [1] Günlük Görev Kur    (Her gün belirlenen saatte)' -ForegroundColor White
         Write-Host '  [2] Haftalık Görev Kur  (Haftanın seçilen günü ve saatinde)' -ForegroundColor White
         Write-Host '  [3] Aylık Görev Kur     (Ayın seçilen günü ve saatinde)' -ForegroundColor White
-        Write-Host '  [4] SMTP Ayarlarını Yönet (Ekle / Değiştir / Test Et / Kaldır)' -ForegroundColor Cyan
+        Write-Host '  [4] E-Posta / SMTP Ayarlarını Yönet (SMTP & Microsoft Graph)' -ForegroundColor Cyan
         Write-Host '  [5] Mevcut Zamanlanmış Görevi Kaldır' -ForegroundColor Yellow
         Write-Host '  [0] İptal / Çıkış' -ForegroundColor DarkGray
         Write-Host ''
@@ -649,11 +988,16 @@ function Invoke-WindowsScheduleWizard {
 
     $existingSmtp = Get-SkSmtpConfig -RootDir $RootDir
     $smtpRes = $null
-    if ($existingSmtp -and $existingSmtp.Enabled -and $existingSmtp.Host) {
-        Write-Host ("  [i] Kayıtlı doğrulanmış SMTP ayarı bulundu: {0} ({1}:{2})" -f $existingSmtp.To, $existingSmtp.Host, $existingSmtp.Port) -ForegroundColor Cyan
+    if (Test-SkMailConfigActive -Config $existingSmtp) {
+        if ($existingSmtp.Provider -eq 'graph') {
+            Write-Host ("  [i] Kayıtlı doğrulanmış Microsoft Graph ayarı bulundu: {0} -> {1}" -f $existingSmtp.From, $existingSmtp.To) -ForegroundColor Cyan
+        }
+        else {
+            Write-Host ("  [i] Kayıtlı doğrulanmış SMTP ayarı bulundu: {0} ({1}:{2})" -f $existingSmtp.To, $existingSmtp.Host, $existingSmtp.Port) -ForegroundColor Cyan
+        }
         $useExisting = $true
         while ($true) {
-            Write-Host '  Bu mevcut SMTP ayarını görevde kullanmak istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow
+            Write-Host '  Bu mevcut e-posta ayarını görevde kullanmak istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow
             $uAns = Read-Host
             if ($null -eq $uAns) { break }
             $up = $uAns.Trim().ToUpperInvariant()
@@ -662,7 +1006,7 @@ function Invoke-WindowsScheduleWizard {
             Write-Host '  Lütfen E veya H girin.' -ForegroundColor Red
         }
         if ($useExisting) {
-            $smtpRes = [PSCustomObject]@{ Enabled = $true; Host = $existingSmtp.Host; Port = $existingSmtp.Port; To = $existingSmtp.To }
+            $smtpRes = [PSCustomObject]@{ Enabled = $true; Provider = $existingSmtp.Provider; Host = $existingSmtp.Host; Port = $existingSmtp.Port; From = $existingSmtp.From; To = $existingSmtp.To }
         }
         else {
             $smtpRes = Invoke-SmtpSetupWizard -RootDir $RootDir
@@ -690,10 +1034,15 @@ function Invoke-WindowsScheduleWizard {
         Write-Host '  Otomatik Mod    : Tam Otomatik (Tarama + KB/Servis/Konteyner Güncelleme + Doğrulama + Yeniden Tarama)' -ForegroundColor Green
         Write-Host ("  Log Klasörü     : {0}" -f $RootDir) -ForegroundColor Cyan
         if ($smtpRes.Enabled) {
-            Write-Host ("  E-Posta (SMTP)  : Aktif -> {0} ({1}:{2})" -f $smtpRes.To, $smtpRes.Host, $smtpRes.Port) -ForegroundColor Green
+            if ($smtpRes.Provider -eq 'graph') {
+                Write-Host ("  E-Posta (Graph) : Aktif -> {0} (Gönderici: {1})" -f $smtpRes.To, $smtpRes.From) -ForegroundColor Green
+            }
+            else {
+                Write-Host ("  E-Posta (SMTP)  : Aktif -> {0} ({1}:{2})" -f $smtpRes.To, $smtpRes.Host, $smtpRes.Port) -ForegroundColor Green
+            }
         }
         else {
-            Write-Host '  E-Posta (SMTP)  : Kapalı (yalnızca .log dosyası oluşturulur)' -ForegroundColor Yellow
+            Write-Host '  E-Posta         : Kapalı (yalnızca .log dosyası oluşturulur)' -ForegroundColor Yellow
         }
         Write-Host $line -ForegroundColor Green
         Write-Host ''
@@ -728,7 +1077,7 @@ function Send-WindowsReportEmailIfEnabled {
     }
 
     $cfg = Get-SkSmtpConfig -RootDir $RootDir
-    if (-not $cfg -or -not $cfg.Enabled) {
+    if (-not (Test-SkMailConfigActive -Config $cfg)) {
         return
     }
 
@@ -772,17 +1121,30 @@ Ayrıntılı rapor ekte ($(Split-Path -Leaf $LogPath)) yer almaktadır.
 "@
 
     try {
-        $null = Send-SkSmtpMail `
-            -SmtpHost $cfg.Host `
-            -Port $cfg.Port `
-            -UseSsl $cfg.UseSsl `
-            -Username $cfg.Username `
-            -SecurePassword $cfg.SecurePassword `
-            -From $cfg.From `
-            -To $cfg.To `
-            -Subject $subject `
-            -Body $body `
-            -AttachmentPath $LogPath
+        if ($cfg.Provider -eq 'graph') {
+            $null = Send-SkGraphMail `
+                -TenantId $cfg.GraphTenantId `
+                -ClientId $cfg.GraphClientId `
+                -ClientSecret $cfg.GraphSecureSecret `
+                -From $cfg.From `
+                -To $cfg.To `
+                -Subject $subject `
+                -Body $body `
+                -AttachmentPath $LogPath
+        }
+        else {
+            $null = Send-SkSmtpMail `
+                -SmtpHost $cfg.Host `
+                -Port $cfg.Port `
+                -UseSsl $cfg.UseSsl `
+                -Username $cfg.Username `
+                -SecurePassword $cfg.SecurePassword `
+                -From $cfg.From `
+                -To $cfg.To `
+                -Subject $subject `
+                -Body $body `
+                -AttachmentPath $LogPath
+        }
 
         if (-not $Silent) {
             Write-Host ("  [MAIL] Rapor e-posta ile gönderildi: {0}" -f $cfg.To) -ForegroundColor Green
@@ -797,4 +1159,4 @@ Ayrıntılı rapor ekte ($(Split-Path -Leaf $LogPath)) yer almaktadır.
     }
 }
 
-Export-ModuleMember -Function Get-SkSmtpConfig, Save-SkSmtpConfig, Send-SkSmtpMail, Invoke-SmtpSetupWizard, Invoke-WindowsSmtpMenu, Register-SkScheduledTask, Unregister-SkScheduledTask, Invoke-WindowsScheduleWizard, Send-WindowsReportEmailIfEnabled
+Export-ModuleMember -Function Get-SkSmtpConfig, Test-SkMailConfigActive, Save-SkSmtpConfig, Send-SkSmtpMail, Send-SkGraphMail, Invoke-SmtpSetupWizard, Invoke-WindowsSmtpMenu, Register-SkScheduledTask, Unregister-SkScheduledTask, Invoke-WindowsScheduleWizard, Send-WindowsReportEmailIfEnabled

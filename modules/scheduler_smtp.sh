@@ -10,9 +10,10 @@ smtp_config_path() {
     printf '%s/config/smtp.conf' "${SK_ROOT_DIR:-.}"
 }
 
-# Kayıtlı SMTP ayarlarını güvenli biçimde (kod çalıştırmadan) okur
+# Kayıtlı SMTP / Microsoft Graph ayarlarını güvenli biçimde (kod çalıştırmadan) okur
 load_smtp_config() {
     SMTP_ENABLED=0
+    MAIL_PROVIDER="smtp"
     SMTP_HOST=""
     SMTP_PORT="587"
     SMTP_TLS=1
@@ -20,6 +21,9 @@ load_smtp_config() {
     SMTP_PASS=""
     SMTP_FROM=""
     SMTP_TO=""
+    GRAPH_TENANT_ID=""
+    GRAPH_CLIENT_ID=""
+    GRAPH_CLIENT_SECRET=""
 
     local conf
     conf="$(smtp_config_path)"
@@ -31,20 +35,35 @@ load_smtp_config() {
         key="${line%%=*}"
         val="${line#*=}"
         case "$key" in
-            SMTP_ENABLED) SMTP_ENABLED="$val" ;;
-            SMTP_HOST)    SMTP_HOST="$val" ;;
-            SMTP_PORT)    SMTP_PORT="$val" ;;
-            SMTP_TLS)     SMTP_TLS="$val" ;;
-            SMTP_USER)    SMTP_USER="$val" ;;
-            SMTP_PASS)    SMTP_PASS="$val" ;;
-            SMTP_FROM)    SMTP_FROM="$val" ;;
-            SMTP_TO)      SMTP_TO="$val" ;;
+            SMTP_ENABLED)        SMTP_ENABLED="$val" ;;
+            MAIL_PROVIDER)       MAIL_PROVIDER="${val:-smtp}" ;;
+            SMTP_HOST)           SMTP_HOST="$val" ;;
+            SMTP_PORT)           SMTP_PORT="$val" ;;
+            SMTP_TLS)            SMTP_TLS="$val" ;;
+            SMTP_USER)           SMTP_USER="$val" ;;
+            SMTP_PASS)           SMTP_PASS="$val" ;;
+            SMTP_FROM)           SMTP_FROM="$val" ;;
+            SMTP_TO)             SMTP_TO="$val" ;;
+            GRAPH_TENANT_ID)     GRAPH_TENANT_ID="$val" ;;
+            GRAPH_CLIENT_ID)     GRAPH_CLIENT_ID="$val" ;;
+            GRAPH_CLIENT_SECRET) GRAPH_CLIENT_SECRET="$val" ;;
         esac
     done < "$conf"
+    [[ -z "$MAIL_PROVIDER" ]] && MAIL_PROVIDER="smtp"
     return 0
 }
 
-# SMTP ayarlarını yalnızca dosya sahibinin okuyabileceği izinlerle (chmod 600) kaydeder
+# Aktif ve doğrulanmış e-posta yapılandırması var mı kontrol eder (SMTP veya Microsoft Graph)
+is_mail_config_active() {
+    [[ "${SMTP_ENABLED:-0}" -eq 1 ]] || return 1
+    if [[ "${MAIL_PROVIDER:-smtp}" == "graph" ]]; then
+        [[ -n "${GRAPH_TENANT_ID:-}" && -n "${GRAPH_CLIENT_ID:-}" && -n "${GRAPH_CLIENT_SECRET:-}" && -n "${SMTP_FROM:-}" && -n "${SMTP_TO:-}" ]]
+    else
+        [[ -n "${SMTP_HOST:-}" && -n "${SMTP_TO:-}" ]]
+    fi
+}
+
+# E-posta (SMTP / Microsoft Graph) ayarlarını yalnızca dosya sahibinin okuyabileceği izinlerle (chmod 600) kaydeder
 save_smtp_config() {
     local cfg_dir="${SK_ROOT_DIR}/config"
     local conf
@@ -56,8 +75,9 @@ save_smtp_config() {
     (
         umask 077
         {
-            printf '# Sk Checker SMTP Yapilandirmasi (otomatik olusturuldu)\n'
+            printf '# Sk Checker E-Posta (SMTP / Microsoft Graph) Yapilandirmasi (otomatik olusturuldu)\n'
             printf 'SMTP_ENABLED=%s\n' "${SMTP_ENABLED:-0}"
+            printf 'MAIL_PROVIDER=%s\n' "${MAIL_PROVIDER:-smtp}"
             printf 'SMTP_HOST=%s\n' "${SMTP_HOST:-}"
             printf 'SMTP_PORT=%s\n' "${SMTP_PORT:-587}"
             printf 'SMTP_TLS=%s\n' "${SMTP_TLS:-1}"
@@ -65,19 +85,234 @@ save_smtp_config() {
             printf 'SMTP_PASS=%s\n' "${SMTP_PASS:-}"
             printf 'SMTP_FROM=%s\n' "${SMTP_FROM:-}"
             printf 'SMTP_TO=%s\n' "${SMTP_TO:-}"
+            printf 'GRAPH_TENANT_ID=%s\n' "${GRAPH_TENANT_ID:-}"
+            printf 'GRAPH_CLIENT_ID=%s\n' "${GRAPH_CLIENT_ID:-}"
+            printf 'GRAPH_CLIENT_SECRET=%s\n' "${GRAPH_CLIENT_SECRET:-}"
         } > "$conf"
     ) || return 1
     chmod 600 "$conf" 2>/dev/null || true
     return 0
 }
 
-# SMTP üzerinden UTF-8 e-posta gönderir (python3 smtplib öncelikli, curl yedekli)
+# Microsoft Graph API (OAuth2 Client Credentials - Mail.Send) üzerinden UTF-8 e-posta ve ek gönderir
+send_graph_email() {
+    local subject="$1"
+    local body_file="$2"
+    local attach_file="${3:-}"
+    local err_log="$4"
+    : > "$err_log"
+
+    if [[ -z "${GRAPH_TENANT_ID:-}" || -z "${GRAPH_CLIENT_ID:-}" || -z "${GRAPH_CLIENT_SECRET:-}" || -z "${SMTP_FROM:-}" || -z "${SMTP_TO:-}" ]]; then
+        printf 'Microsoft Graph ayarları (Tenant ID, Client ID, Client Secret, Gönderici veya Alıcı) eksik.\n' > "$err_log"
+        return 1
+    fi
+
+    if has_cmd python3; then
+        SK_GRAPH_TENANT="$GRAPH_TENANT_ID" \
+        SK_GRAPH_CLIENT_ID="$GRAPH_CLIENT_ID" \
+        SK_GRAPH_CLIENT_SECRET="$GRAPH_CLIENT_SECRET" \
+        SK_GRAPH_FROM="$SMTP_FROM" \
+        SK_GRAPH_TO="$SMTP_TO" \
+        SK_MAIL_SUBJECT="$subject" \
+        SK_MAIL_BODY_FILE="$body_file" \
+        SK_MAIL_ATTACH="$attach_file" \
+        python3 - <<'PYEOF' 2>"$err_log"
+import base64, json, os, sys, urllib.error, urllib.parse, urllib.request
+
+tenant = os.environ["SK_GRAPH_TENANT"].strip()
+client_id = os.environ["SK_GRAPH_CLIENT_ID"].strip()
+client_secret = os.environ["SK_GRAPH_CLIENT_SECRET"]
+mail_from = os.environ["SK_GRAPH_FROM"].strip()
+mail_to_list = [x.strip() for x in os.environ["SK_GRAPH_TO"].replace(";", ",").split(",") if x.strip()]
+subject = os.environ["SK_MAIL_SUBJECT"]
+body_file = os.environ["SK_MAIL_BODY_FILE"]
+attach_path = os.environ.get("SK_MAIL_ATTACH", "")
+
+if not mail_to_list:
+    raise RuntimeError("En az bir geçerli alıcı e-posta adresi gereklidir.")
+
+with open(body_file, "r", encoding="utf-8", errors="replace") as f:
+    body_text = f.read()
+
+# 1. OAuth2 Access Token al
+token_url = f"https://login.microsoftonline.com/{urllib.parse.quote(tenant, safe='')}/oauth2/v2.0/token"
+token_data = urllib.parse.urlencode({
+    "client_id": client_id,
+    "client_secret": client_secret,
+    "scope": "https://graph.microsoft.com/.default",
+    "grant_type": "client_credentials",
+}).encode("utf-8")
+
+req_tok = urllib.request.Request(token_url, data=token_data, method="POST")
+req_tok.add_header("Content-Type", "application/x-www-form-urlencoded")
+try:
+    with urllib.request.urlopen(req_tok, timeout=20) as resp:
+        tok_json = json.loads(resp.read().decode("utf-8", errors="replace"))
+except urllib.error.HTTPError as e:
+    err_body = e.read().decode("utf-8", errors="replace")
+    try:
+        ej = json.loads(err_body)
+        msg = ej.get("error_description") or ej.get("error") or err_body
+    except Exception:
+        msg = err_body or str(e)
+    sys.stderr.write(f"Graph Token Hatası (HTTP {e.code}): {msg.splitlines()[0]}\n")
+    sys.exit(1)
+
+access_token = tok_json.get("access_token", "")
+if not access_token:
+    sys.stderr.write("Microsoft Graph access_token alınamadı.\n")
+    sys.exit(1)
+
+# 2. sendMail JSON gövdesini hazırla
+message = {
+    "subject": subject,
+    "body": {"contentType": "Text", "content": body_text},
+    "toRecipients": [{"emailAddress": {"address": r}} for r in mail_to_list],
+}
+
+if attach_path and os.path.isfile(attach_path):
+    st_size = os.path.getsize(attach_path)
+    if st_size <= 3 * 1024 * 1024:
+        with open(attach_path, "rb") as af:
+            b64_data = base64.b64encode(af.read()).decode("ascii")
+        message["attachments"] = [{
+            "@odata.type": "#microsoft.graph.fileAttachment",
+            "name": os.path.basename(attach_path),
+            "contentType": "text/plain",
+            "contentBytes": b64_data,
+        }]
+
+payload = json.dumps({"message": message, "saveToSentItems": True}).encode("utf-8")
+send_url = f"https://graph.microsoft.com/v1.0/users/{urllib.parse.quote(mail_from, safe='')}/sendMail"
+req_mail = urllib.request.Request(send_url, data=payload, method="POST")
+req_mail.add_header("Authorization", f"Bearer {access_token}")
+req_mail.add_header("Content-Type", "application/json; charset=utf-8")
+
+try:
+    with urllib.request.urlopen(req_mail, timeout=25) as resp:
+        if resp.status not in (200, 202, 204):
+            sys.stderr.write(f"Graph sendMail beklenmeyen HTTP durumu: {resp.status}\n")
+            sys.exit(1)
+except urllib.error.HTTPError as e:
+    err_body = e.read().decode("utf-8", errors="replace")
+    try:
+        ej = json.loads(err_body)
+        err_obj = ej.get("error") or {}
+        code = err_obj.get("code", "")
+        msg = err_obj.get("message") or err_body
+        detail = f"{code}: {msg}" if code else msg
+    except Exception:
+        detail = err_body or str(e)
+    sys.stderr.write(f"Graph sendMail Hatası (HTTP {e.code}): {detail.splitlines()[0]}\n")
+    sys.exit(1)
+PYEOF
+        return $?
+    elif has_cmd curl && has_cmd jq; then
+        local tok_resp="${SK_WORKDIR}/graph_tok.json"
+        local tok_cfg="${SK_WORKDIR}/graph_tok.cfg"
+        local pay_file="${SK_WORKDIR}/graph_mail.json"
+        local mail_resp="${SK_WORKDIR}/graph_send.json"
+        local http_code=""
+        (
+            umask 077
+            {
+                printf 'data-urlencode = "client_id=%s"\n' "$GRAPH_CLIENT_ID"
+                printf 'data-urlencode = "client_secret=%s"\n' "$GRAPH_CLIENT_SECRET"
+                printf 'data-urlencode = "scope=https://graph.microsoft.com/.default"\n'
+                printf 'data-urlencode = "grant_type=client_credentials"\n'
+            } > "$tok_cfg"
+        )
+        chmod 600 "$tok_cfg" 2>/dev/null || true
+        http_code="$(curl -sS --connect-timeout 15 --max-time 25 -w '%{http_code}' -o "$tok_resp" \
+            -X POST "https://login.microsoftonline.com/${GRAPH_TENANT_ID}/oauth2/v2.0/token" \
+            --config "$tok_cfg" 2>"$err_log" || echo "000")"
+        rm -f -- "$tok_cfg" 2>/dev/null || true
+
+        local access_token=""
+        if [[ "$http_code" == "200" ]]; then
+            access_token="$(jq -r '.access_token // empty' "$tok_resp" 2>/dev/null || true)"
+        fi
+        if [[ -z "$access_token" ]]; then
+            local g_err
+            g_err="$(jq -r '.error_description // .error // empty' "$tok_resp" 2>/dev/null | head -n 1 || true)"
+            printf 'Graph Token Hatası (HTTP %s): %s\n' "$http_code" "${g_err:-Token alınamadı}" > "$err_log"
+            rm -f -- "$tok_resp" 2>/dev/null || true
+            return 1
+        fi
+        rm -f -- "$tok_resp" 2>/dev/null || true
+
+        local att_b64="" att_name=""
+        if [[ -n "$attach_file" && -f "$attach_file" ]] && has_cmd base64; then
+            att_name="$(basename "$attach_file")"
+            att_b64="$(base64 "$attach_file" 2>/dev/null | tr -d '\r\n' || true)"
+        fi
+
+        jq -n \
+            --arg subj "$subject" \
+            --rawfile body "$body_file" \
+            --arg to "$SMTP_TO" \
+            --arg att_name "$att_name" \
+            --arg att_b64 "$att_b64" \
+            '{
+                message: (
+                    {
+                        subject: $subj,
+                        body: { contentType: "Text", content: $body },
+                        toRecipients: ($to | gsub(";"; ",") | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | map({emailAddress: {address: .}}))
+                    }
+                    + (if ($att_name != "" and $att_b64 != "") then {
+                        attachments: [{
+                            "@odata.type": "#microsoft.graph.fileAttachment",
+                            name: $att_name,
+                            contentType: "text/plain",
+                            contentBytes: $att_b64
+                        }]
+                    } else {} end)
+                ),
+                saveToSentItems: true
+            }' > "$pay_file" 2>"$err_log" || return 1
+
+        local hdr_cfg="${SK_WORKDIR}/graph_hdr.cfg"
+        ( umask 077; printf 'header = "Authorization: Bearer %s"\n' "$access_token" > "$hdr_cfg" )
+        chmod 600 "$hdr_cfg" 2>/dev/null || true
+
+        local enc_from
+        enc_from="$(printf '%s' "$SMTP_FROM" | jq -sRr @uri)"
+        http_code="$(curl -sS --connect-timeout 15 --max-time 30 -w '%{http_code}' -o "$mail_resp" \
+            -X POST "https://graph.microsoft.com/v1.0/users/${enc_from}/sendMail" \
+            --config "$hdr_cfg" \
+            -H "Content-Type: application/json; charset=utf-8" \
+            --data-binary "@${pay_file}" 2>"$err_log" || echo "000")"
+        rm -f -- "$hdr_cfg" "$pay_file" 2>/dev/null || true
+
+        if [[ "$http_code" == "202" || "$http_code" == "200" || "$http_code" == "204" ]]; then
+            rm -f -- "$mail_resp" 2>/dev/null || true
+            return 0
+        fi
+        local s_err
+        s_err="$(jq -r '(.error.code // "") + ": " + (.error.message // "")' "$mail_resp" 2>/dev/null | head -n 1 || true)"
+        printf 'Graph sendMail Hatası (HTTP %s): %s\n' "$http_code" "${s_err:-Gönderim başarısız}" > "$err_log"
+        rm -f -- "$mail_resp" 2>/dev/null || true
+        return 1
+    else
+        printf 'Microsoft Graph gönderimi için python3 veya (curl + jq) gereklidir.\n' > "$err_log"
+        return 127
+    fi
+}
+
+# Aktif sağlayıcıya göre (SMTP veya Microsoft Graph) UTF-8 e-posta gönderir
 # Şifreler ortam değişkeni veya chmod 600 geçici dosya ile geçirilir (ps çıktısında görünmez)
 send_smtp_email() {
     local subject="$1"
     local body_file="$2"
     local attach_file="${3:-}"
     local err_log="$4"
+
+    if [[ "${MAIL_PROVIDER:-smtp}" == "graph" ]]; then
+        send_graph_email "$subject" "$body_file" "$attach_file" "$err_log"
+        return $?
+    fi
+
     : > "$err_log"
 
     if [[ -z "${SMTP_HOST:-}" || -z "${SMTP_TO:-}" ]]; then
@@ -195,21 +430,26 @@ PYEOF
     fi
 }
 
-# Kullanıcıdan SMTP bilgilerini alır, canlı test e-postasıyla doğrular ve yalnızca doğrulandıysa kaydeder
-# $1 = skip_ask (1 ise doğrudan SMTP giriş ekranına geçer, 0 ise önce "eklemek istiyor musunuz?" sorar)
+# Kullanıcıdan SMTP veya Microsoft Graph bilgilerini alır, canlı test e-postasıyla doğrular ve yalnızca doğrulandıysa kaydeder
+# $1 = skip_ask (1 ise doğrudan giriş ekranına geçer, 0 ise önce "eklemek istiyor musunuz?" sorar)
 prompt_and_verify_smtp() {
     local skip_ask="${1:-0}"
 
-    local prev_host="" prev_port="587" prev_user="" prev_from="" prev_to=""
-    if load_smtp_config && [[ -n "${SMTP_HOST:-}" ]]; then
-        prev_host="$SMTP_HOST"
+    local prev_provider="smtp" prev_host="" prev_port="587" prev_user="" prev_from="" prev_to=""
+    local prev_tenant="" prev_client_id=""
+    if load_smtp_config; then
+        prev_provider="${MAIL_PROVIDER:-smtp}"
+        prev_host="${SMTP_HOST:-}"
         prev_port="${SMTP_PORT:-587}"
         prev_user="${SMTP_USER:-}"
         prev_from="${SMTP_FROM:-}"
         prev_to="${SMTP_TO:-}"
+        prev_tenant="${GRAPH_TENANT_ID:-}"
+        prev_client_id="${GRAPH_CLIENT_ID:-}"
     fi
 
     SMTP_ENABLED=0
+    MAIL_PROVIDER="smtp"
     SMTP_HOST=""
     SMTP_PORT="587"
     SMTP_TLS=1
@@ -217,16 +457,120 @@ prompt_and_verify_smtp() {
     SMTP_PASS=""
     SMTP_FROM=""
     SMTP_TO=""
+    GRAPH_TENANT_ID=""
+    GRAPH_CLIENT_ID=""
+    GRAPH_CLIENT_SECRET=""
 
     if [[ "$skip_ask" -eq 0 ]]; then
-        if ! confirm_yes_no "Tarama raporunu e-posta (SMTP) ile göndermek istiyor musunuz?" "SMTP eklenmedi; raporlar betik dizinindeki .log dosyasına yazılmaya devam edecek."; then
+        if ! confirm_yes_no "Tarama raporunu e-posta (SMTP / Microsoft Graph) ile göndermek istiyor musunuz?" "E-posta gönderimi eklenmedi; raporlar betik dizinindeki .log dosyasına yazılmaya devam edecek."; then
             save_smtp_config || true
             return 0
         fi
     fi
 
+    # Gönderim yöntemi seçimi: Klasik SMTP veya Microsoft Graph API
+    local prov_ch=""
+    printf '  %bE-POSTA GÖNDERİM YÖNTEMİ SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
+    printf '  %b[1] Klasik SMTP          (Sunucu / Port / TLS / Kullanıcı-Şifre)%b\n' "$C_WHITE" "$C_RESET"
+    printf '  %b[2] Microsoft Graph API  (Entra ID / M365 - Tenant ID, Client ID, Secret)%b\n' "$C_CYAN" "$C_RESET"
+    printf '  %b[0] İptal%b\n\n' "$C_DARKGRAY" "$C_RESET"
     while true; do
-        printf '  %b--- SMTP E-Posta Ayarları ---%b\n' "$C_CYAN" "$C_RESET"
+        local def_p="1"
+        [[ "$prev_provider" == "graph" ]] && def_p="2"
+        printf '  %bYöntem seçiminiz (0-2) [%s]: %b' "$C_YELLOW" "$def_p" "$C_RESET"
+        IFS= read -r prov_ch || return 1
+        prov_ch="$(trim_str "$prov_ch")"
+        [[ -z "$prov_ch" ]] && prov_ch="$def_p"
+        case "$prov_ch" in
+            1) MAIL_PROVIDER="smtp"; printf '\n'; break ;;
+            2) MAIL_PROVIDER="graph"; printf '\n'; break ;;
+            0) printf '\n'; return 1 ;;
+            *) printf '  %bLütfen 0, 1 veya 2 girin.%b\n' "$C_RED" "$C_RESET" ;;
+        esac
+    done
+
+    if [[ "$MAIL_PROVIDER" == "graph" ]]; then
+        while true; do
+            printf '  %b--- Microsoft Graph API (Mail.Send) Ayarları ---%b\n' "$C_CYAN" "$C_RESET"
+            printf '  %b[i] Entra ID uygulamasında "Mail.Send" (Application) izni ve Admin Consent gereklidir.%b\n\n' "$C_DARKGRAY" "$C_RESET"
+
+            printf '  %bTenant ID (Directory ID) [%s] : %b' "$C_YELLOW" "${prev_tenant:-gerekli}" "$C_RESET"
+            local in_ten=""
+            IFS= read -r in_ten || return 1
+            in_ten="$(trim_str "$in_ten")"
+            GRAPH_TENANT_ID="${in_ten:-$prev_tenant}"
+            if [[ -z "$GRAPH_TENANT_ID" ]]; then
+                printf '  %b[HATA] Tenant ID boş bırakılamaz.%b\n' "$C_RED" "$C_RESET"
+                continue
+            fi
+
+            printf '  %bClient ID (Application ID) [%s] : %b' "$C_YELLOW" "${prev_client_id:-gerekli}" "$C_RESET"
+            local in_cid=""
+            IFS= read -r in_cid || return 1
+            in_cid="$(trim_str "$in_cid")"
+            GRAPH_CLIENT_ID="${in_cid:-$prev_client_id}"
+            if [[ -z "$GRAPH_CLIENT_ID" ]]; then
+                printf '  %b[HATA] Client ID boş bırakılamaz.%b\n' "$C_RED" "$C_RESET"
+                continue
+            fi
+
+            printf '  %bClient Secret (görünmez) : %b' "$C_YELLOW" "$C_RESET"
+            IFS= read -rs GRAPH_CLIENT_SECRET || return 1
+            printf '\n'
+            if [[ -z "$GRAPH_CLIENT_SECRET" ]]; then
+                printf '  %b[HATA] Client Secret boş bırakılamaz.%b\n' "$C_RED" "$C_RESET"
+                continue
+            fi
+
+            printf '  %bGönderici Posta Kutusu (From / UPN) [%s] : %b' "$C_YELLOW" "${prev_from:-ör. rapor@sirket.com}" "$C_RESET"
+            local in_gfrom=""
+            IFS= read -r in_gfrom || return 1
+            in_gfrom="$(trim_str "$in_gfrom")"
+            SMTP_FROM="${in_gfrom:-$prev_from}"
+            if [[ -z "$SMTP_FROM" ]]; then
+                printf '  %b[HATA] Gönderici posta kutusu (From) boş bırakılamaz.%b\n' "$C_RED" "$C_RESET"
+                continue
+            fi
+
+            printf '  %bAlıcı Adresi (To, çoklu için virgül) [%s] : %b' "$C_YELLOW" "${prev_to:-gerekli}" "$C_RESET"
+            local in_gto=""
+            IFS= read -r in_gto || return 1
+            in_gto="$(trim_str "$in_gto")"
+            SMTP_TO="${in_gto:-$prev_to}"
+            if [[ -z "$SMTP_TO" ]]; then
+                printf '  %b[HATA] En az bir alıcı e-posta adresi girilmelidir.%b\n' "$C_RED" "$C_RESET"
+                continue
+            fi
+
+            printf '\n  %b[*] Microsoft Graph OAuth2 token ve Mail.Send bağlantısı doğrulanıyor (%s)...%b\n' "$C_CYAN" "$SMTP_FROM" "$C_RESET"
+            local g_body="${SK_WORKDIR}/graph_test_body.txt"
+            local g_err="${SK_WORKDIR}/graph_test.err"
+            {
+                printf 'Sk-Checker (Linux) Microsoft Graph API Doğrulama Testi\n\n'
+                printf 'Ana Makine : %s\n' "$(hostname 2>/dev/null || echo unknown)"
+                printf 'Tarih      : %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
+                printf 'Sağlayıcı  : Microsoft Graph API (Mail.Send)\n'
+                printf 'Durum      : OAuth2 kimlik doğrulaması ve e-posta gönderimi başarıyla tamamlandı.\n'
+            } > "$g_body"
+
+            if send_graph_email "[Sk-Checker] Microsoft Graph Doğrulama Testi ($(hostname 2>/dev/null || echo Linux))" "$g_body" "" "$g_err"; then
+                SMTP_ENABLED=1
+                save_smtp_config || true
+                printf '  %b[OK] Microsoft Graph doğrulaması başarılı! Test e-postası gönderildi ve ayarlar kaydedildi.%b\n\n' "$C_GREEN" "$C_RESET"
+                return 0
+            else
+                local err_msg
+                err_msg="$(tail -n 1 "$g_err" 2>/dev/null || echo 'Bilinmeyen Graph hatası')"
+                printf '  %b[HATA] Microsoft Graph doğrulaması başarısız oldu: %s%b\n\n' "$C_RED" "$err_msg" "$C_RESET"
+                if ! confirm_yes_no "Microsoft Graph bilgilerini tekrar girmek ister misiniz?" "Değişiklik kaydedilmedi; raporlar .log dosyasına yazılmaya devam edecek."; then
+                    return 1
+                fi
+            fi
+        done
+    fi
+
+    while true; do
+        printf '  %b--- Klasik SMTP E-Posta Ayarları ---%b\n' "$C_CYAN" "$C_RESET"
 
         printf '  %bSMTP Sunucusu [%s] : %b' "$C_YELLOW" "${prev_host:-ör. smtp.gmail.com}" "$C_RESET"
         local in_host=""
@@ -310,25 +654,31 @@ prompt_and_verify_smtp() {
     done
 }
 
-# Ayrı SMTP yönetim alt menüsü (Ekle / Değiştir / Test Et / Kaldır)
+# Ayrı E-Posta (SMTP / Microsoft Graph) yönetim alt menüsü (Ekle / Değiştir / Test Et / Kaldır)
 run_linux_smtp_menu() {
     local line="========================================================================"
     while true; do
         load_smtp_config || true
         printf '\n%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-        printf '%b                    SMTP E-POSTA AYARLARI MENÜSÜ                        %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b              E-POSTA AYARLARI MENÜSÜ (SMTP / MS GRAPH)                 %b\n' "$C_WHITE" "$C_RESET"
         printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-        if [[ "${SMTP_ENABLED:-0}" -eq 1 && -n "${SMTP_HOST:-}" ]]; then
-            printf '  %bDurum     : %bAktif (Doğrulanmış)%b\n' "$C_GRAY" "$C_GREEN" "$C_RESET"
-            printf '  %bSunucu    : %s:%s (TLS/SSL: %s)%b\n' "$C_WHITE" "$SMTP_HOST" "${SMTP_PORT:-587}" "$( [[ "${SMTP_TLS:-1}" -eq 1 ]] && echo 'Açık' || echo 'Kapalı' )" "$C_RESET"
-            printf '  %bGönderici : %s  |  Alıcı: %s%b\n' "$C_WHITE" "${SMTP_FROM:--}" "${SMTP_TO:--}" "$C_RESET"
+        if is_mail_config_active; then
+            if [[ "${MAIL_PROVIDER:-smtp}" == "graph" ]]; then
+                printf '  %bDurum     : %bAktif (Microsoft Graph API - Doğrulanmış)%b\n' "$C_GRAY" "$C_GREEN" "$C_RESET"
+                printf '  %bTenant    : %s  |  Client ID: %s%b\n' "$C_WHITE" "$GRAPH_TENANT_ID" "$GRAPH_CLIENT_ID" "$C_RESET"
+                printf '  %bGönderici : %s  |  Alıcı: %s%b\n' "$C_WHITE" "${SMTP_FROM:--}" "${SMTP_TO:--}" "$C_RESET"
+            else
+                printf '  %bDurum     : %bAktif (Klasik SMTP - Doğrulanmış)%b\n' "$C_GRAY" "$C_GREEN" "$C_RESET"
+                printf '  %bSunucu    : %s:%s (TLS/SSL: %s)%b\n' "$C_WHITE" "$SMTP_HOST" "${SMTP_PORT:-587}" "$( [[ "${SMTP_TLS:-1}" -eq 1 ]] && echo 'Açık' || echo 'Kapalı' )" "$C_RESET"
+                printf '  %bGönderici : %s  |  Alıcı: %s%b\n' "$C_WHITE" "${SMTP_FROM:--}" "${SMTP_TO:--}" "$C_RESET"
+            fi
         else
             printf '  %bDurum     : %bKapalı (Raporlar yalnızca .log dosyasına yazılır)%b\n' "$C_GRAY" "$C_YELLOW" "$C_RESET"
         fi
         printf '%b%s%b\n' "$C_DARKGRAY" "  --------------------------------------------------------------------" "$C_RESET"
-        printf '  %b[1] SMTP Bilgilerini Gir / Değiştir ve Doğrula%b\n' "$C_WHITE" "$C_RESET"
-        printf '  %b[2] Mevcut SMTP Ayarlarıyla Test E-Postası Gönder%b\n' "$C_CYAN" "$C_RESET"
-        printf '  %b[3] SMTP Ayarlarını Kaldır / Devre Dışı Bırak%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b[1] E-Posta Ayarı Gir / Değiştir (SMTP veya Microsoft Graph)%b\n' "$C_WHITE" "$C_RESET"
+        printf '  %b[2] Mevcut Ayarlarla Test E-Postası Gönder%b\n' "$C_CYAN" "$C_RESET"
+        printf '  %b[3] E-Posta Ayarlarını Kaldır / Devre Dışı Bırak%b\n' "$C_YELLOW" "$C_RESET"
         printf '  %b[0] Zamanlanmış Görev Menüsüne Dön%b\n\n' "$C_DARKGRAY" "$C_RESET"
 
         local sc=""
@@ -342,32 +692,38 @@ run_linux_smtp_menu() {
                 ;;
             2)
                 printf '\n'
-                if ! load_smtp_config || [[ "${SMTP_ENABLED:-0}" -ne 1 || -z "${SMTP_HOST:-}" ]]; then
-                    printf '  %b[UYARI] Kayıtlı aktif SMTP ayarı bulunamadı. Önce [1] ile SMTP ekleyin.%b\n' "$C_YELLOW" "$C_RESET"
+                if ! load_smtp_config || ! is_mail_config_active; then
+                    printf '  %b[UYARI] Kayıtlı aktif SMTP / Microsoft Graph ayarı bulunamadı. Önce [1] ile ekleyin.%b\n' "$C_YELLOW" "$C_RESET"
                 else
-                    printf '  %b[*] Test e-postası gönderiliyor (%s:%s -> %s)...%b\n' "$C_CYAN" "$SMTP_HOST" "$SMTP_PORT" "$SMTP_TO" "$C_RESET"
+                    if [[ "${MAIL_PROVIDER:-smtp}" == "graph" ]]; then
+                        printf '  %b[*] Test e-postası gönderiliyor (Microsoft Graph: %s -> %s)...%b\n' "$C_CYAN" "$SMTP_FROM" "$SMTP_TO" "$C_RESET"
+                    else
+                        printf '  %b[*] Test e-postası gönderiliyor (SMTP: %s:%s -> %s)...%b\n' "$C_CYAN" "$SMTP_HOST" "$SMTP_PORT" "$SMTP_TO" "$C_RESET"
+                    fi
                     local tb="${SK_WORKDIR}/smtp_manual_test.txt"
                     local te="${SK_WORKDIR}/smtp_manual_test.err"
                     {
-                        printf 'Sk-Checker (Linux) Manuel SMTP Test E-Postası\n\n'
+                        printf 'Sk-Checker (Linux) Manuel E-Posta Testi\n\n'
                         printf 'Ana Makine : %s\n' "$(hostname 2>/dev/null || echo unknown)"
                         printf 'Tarih      : %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
-                        printf 'Durum      : Mevcut SMTP yapılandırması sorunsuz çalışıyor.\n'
+                        printf 'Sağlayıcı  : %s\n' "$( [[ "${MAIL_PROVIDER:-smtp}" == "graph" ]] && echo 'Microsoft Graph API' || echo 'Klasik SMTP' )"
+                        printf 'Durum      : Mevcut e-posta yapılandırması sorunsuz çalışıyor.\n'
                     } > "$tb"
-                    if send_smtp_email "[Sk-Checker] Manuel SMTP Testi ($(hostname 2>/dev/null || echo Linux))" "$tb" "" "$te"; then
+                    if send_smtp_email "[Sk-Checker] Manuel E-Posta Testi ($(hostname 2>/dev/null || echo Linux))" "$tb" "" "$te"; then
                         printf '  %b[OK] Test e-postası başarıyla gönderildi: %s%b\n' "$C_GREEN" "$SMTP_TO" "$C_RESET"
                     else
                         local em
-                        em="$(tail -n 1 "$te" 2>/dev/null || echo 'Bilinmeyen SMTP hatası')"
+                        em="$(tail -n 1 "$te" 2>/dev/null || echo 'Bilinmeyen e-posta hatası')"
                         printf '  %b[HATA] Test e-postası gönderilemedi: %s%b\n' "$C_RED" "$em" "$C_RESET"
                     fi
                 fi
                 ;;
             3)
                 printf '\n'
-                SMTP_ENABLED=0; SMTP_HOST=""; SMTP_PORT="587"; SMTP_TLS=1; SMTP_USER=""; SMTP_PASS=""; SMTP_FROM=""; SMTP_TO=""
+                SMTP_ENABLED=0; MAIL_PROVIDER="smtp"; SMTP_HOST=""; SMTP_PORT="587"; SMTP_TLS=1; SMTP_USER=""; SMTP_PASS=""; SMTP_FROM=""; SMTP_TO=""
+                GRAPH_TENANT_ID=""; GRAPH_CLIENT_ID=""; GRAPH_CLIENT_SECRET=""
                 save_smtp_config || true
-                printf '  %b[OK] SMTP ayarları kaldırıldı. Düzenli görevler yalnızca .log dosyası yazacaktır.%b\n' "$C_GREEN" "$C_RESET"
+                printf '  %b[OK] E-posta (SMTP / Graph) ayarları kaldırıldı. Düzenli görevler yalnızca .log dosyası yazacaktır.%b\n' "$C_GREEN" "$C_RESET"
                 ;;
             0)
                 printf '\n'
@@ -474,17 +830,21 @@ run_linux_schedule_wizard() {
         printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
         printf '%b            ZAMANLANMIŞ GÖREV KURULUMU (LINUX CRONTAB)                  %b\n' "$C_WHITE" "$C_RESET"
         printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
-        if [[ "${SMTP_ENABLED:-0}" -eq 1 && -n "${SMTP_HOST:-}" ]]; then
-            printf '  %bMevcut SMTP : %bAktif -> %s (%s:%s)%b\n\n' "$C_GRAY" "$C_GREEN" "$SMTP_TO" "$SMTP_HOST" "$SMTP_PORT" "$C_RESET"
+        if is_mail_config_active; then
+            if [[ "${MAIL_PROVIDER:-smtp}" == "graph" ]]; then
+                printf '  %bMevcut Mail : %bAktif (Microsoft Graph) -> %s (%s)%b\n\n' "$C_GRAY" "$C_GREEN" "$SMTP_TO" "$SMTP_FROM" "$C_RESET"
+            else
+                printf '  %bMevcut Mail : %bAktif (SMTP) -> %s (%s:%s)%b\n\n' "$C_GRAY" "$C_GREEN" "$SMTP_TO" "$SMTP_HOST" "$SMTP_PORT" "$C_RESET"
+            fi
         else
-            printf '  %bMevcut SMTP : %bKapalı (yalnızca .log dosyası yazılır)%b\n\n' "$C_GRAY" "$C_YELLOW" "$C_RESET"
+            printf '  %bMevcut Mail : %bKapalı (yalnızca .log dosyası yazılır)%b\n\n' "$C_GRAY" "$C_YELLOW" "$C_RESET"
         fi
 
         printf '  %bİŞLEM SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
         printf '  %b[1] Günlük Görev Kur    (Her gün belirlenen saatte)%b\n' "$C_WHITE" "$C_RESET"
         printf '  %b[2] Haftalık Görev Kur  (Haftanın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
         printf '  %b[3] Aylık Görev Kur     (Ayın seçilen günü ve saatinde)%b\n' "$C_WHITE" "$C_RESET"
-        printf '  %b[4] SMTP Ayarlarını Yönet (Ekle / Değiştir / Test Et / Kaldır)%b\n' "$C_CYAN" "$C_RESET"
+        printf '  %b[4] E-Posta / SMTP Ayarlarını Yönet (SMTP & Microsoft Graph)%b\n' "$C_CYAN" "$C_RESET"
         printf '  %b[5] Mevcut Zamanlanmış Görevi Kaldır%b\n' "$C_YELLOW" "$C_RESET"
         printf '  %b[0] İptal / Çıkış%b\n\n' "$C_DARKGRAY" "$C_RESET"
 
@@ -546,11 +906,15 @@ run_linux_schedule_wizard() {
     done
     printf '\n'
 
-    # SMTP kurulum ve doğrulama sorusu (mevcut doğrulanmış ayar varsa doğrudan kullanım öner)
+    # E-posta (SMTP / Graph) kurulum ve doğrulama sorusu (mevcut doğrulanmış ayar varsa doğrudan kullanım öner)
     load_smtp_config || true
-    if [[ "${SMTP_ENABLED:-0}" -eq 1 && -n "${SMTP_HOST:-}" ]]; then
-        printf '  %b[i] Kayıtlı doğrulanmış SMTP ayarı bulundu: %s (%s:%s)%b\n' "$C_CYAN" "$SMTP_TO" "$SMTP_HOST" "$SMTP_PORT" "$C_RESET"
-        if ! confirm_yes_no "Bu mevcut SMTP ayarını görevde kullanmak istiyor musunuz?" "Yeni SMTP seçimi açılıyor..."; then
+    if is_mail_config_active; then
+        if [[ "${MAIL_PROVIDER:-smtp}" == "graph" ]]; then
+            printf '  %b[i] Kayıtlı doğrulanmış Microsoft Graph ayarı bulundu: %s -> %s%b\n' "$C_CYAN" "$SMTP_FROM" "$SMTP_TO" "$C_RESET"
+        else
+            printf '  %b[i] Kayıtlı doğrulanmış SMTP ayarı bulundu: %s (%s:%s)%b\n' "$C_CYAN" "$SMTP_TO" "$SMTP_HOST" "$SMTP_PORT" "$C_RESET"
+        fi
+        if ! confirm_yes_no "Bu mevcut e-posta ayarını görevde kullanmak istiyor musunuz?" "Yeni e-posta ayarı seçimi açılıyor..."; then
             prompt_and_verify_smtp 0 || true
         fi
     else
@@ -568,10 +932,14 @@ run_linux_schedule_wizard() {
         printf '  %bSıklık / Saat   : %s - %s:%s (%s)%b\n' "$C_WHITE" "$freq_label" "$hh" "$mm" "$cron_expr" "$C_RESET"
         printf '  %bOtomatik Mod    : Tam Otomatik (Tarama + Paket/Konteyner Güncelleme + Servis Doğrulama + Yeniden Tarama)%b\n' "$C_GREEN" "$C_RESET"
         printf '  %bLog Klasörü     : %s%b\n' "$C_CYAN" "$SK_ROOT_DIR" "$C_RESET"
-        if [[ "${SMTP_ENABLED:-0}" -eq 1 ]]; then
-            printf '  %bE-Posta (SMTP)  : Aktif -> %s (%s:%s)%b\n' "$C_GREEN" "$SMTP_TO" "$SMTP_HOST" "$SMTP_PORT" "$C_RESET"
+        if is_mail_config_active; then
+            if [[ "${MAIL_PROVIDER:-smtp}" == "graph" ]]; then
+                printf '  %bE-Posta (Graph) : Aktif -> %s (Gönderici: %s)%b\n' "$C_GREEN" "$SMTP_TO" "$SMTP_FROM" "$C_RESET"
+            else
+                printf '  %bE-Posta (SMTP)  : Aktif -> %s (%s:%s)%b\n' "$C_GREEN" "$SMTP_TO" "$SMTP_HOST" "$SMTP_PORT" "$C_RESET"
+            fi
         else
-            printf '  %bE-Posta (SMTP)  : Kapalı (yalnızca .log dosyası oluşturulur)%b\n' "$C_YELLOW" "$C_RESET"
+            printf '  %bE-Posta         : Kapalı (yalnızca .log dosyası oluşturulur)%b\n' "$C_YELLOW" "$C_RESET"
         fi
         printf '  %bCrontab Kaydı   : %s%b\n' "$C_DARKGRAY" "$SK_INSTALLED_CRON_LINE" "$C_RESET"
         printf '%b%s%b\n\n' "$C_GREEN" "$line" "$C_RESET"
@@ -586,7 +954,7 @@ send_linux_report_email_if_enabled() {
     if ! load_smtp_config; then
         return 0
     fi
-    if [[ "${SMTP_ENABLED:-0}" -ne 1 ]]; then
+    if ! is_mail_config_active; then
         return 0
     fi
 
