@@ -183,6 +183,23 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+trap {
+    if ($ScheduledRun) {
+        try {
+            $errLogDir = Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath 'logs'
+            if (-not (Test-Path -Path $errLogDir -PathType Container)) {
+                [void](New-Item -Path $errLogDir -ItemType Directory -Force)
+            }
+            $errFile = Join-Path -Path $errLogDir -ChildPath ("sk-checker-windows-error-{0}.log" -f (Get-Date).ToString('yyyyMMdd_HHmmss'))
+            $who = try { [Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { 'Unknown' }
+            $errMsg = "Sk-Checker ScheduledRun Hatasi ($(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))`r`nKullanici : $who`r`nHata      : $($_.Exception.Message)`r`nKonum     : $($_.InvocationInfo.PositionMessage)`r`n$($_.ScriptStackTrace)"
+            [System.IO.File]::WriteAllText($errFile, $errMsg, [System.Text.Encoding]::UTF8)
+        }
+        catch { }
+    }
+    break
+}
+
 # Türkçe karakterlerin konsolda doğru görüntülenmesi için UTF-8 kodlamasını ayarla
 try {
     [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -659,8 +676,11 @@ function Invoke-SkUpdaterAutoUpdate {
 
     $script:lastAutoUpdateInstalledCount = 0
 
+    $requiredKbs = @(if ($cveReport -and $cveReport.PSObject.Properties['RequiredKbs'] -and $cveReport.RequiredKbs) { $cveReport.RequiredKbs })
+    $serviceTargets = @(if ($serviceReport -and $serviceReport.PSObject.Properties['UpdatableThirdParty'] -and $serviceReport.UpdatableThirdParty) { $serviceReport.UpdatableThirdParty })
+
     # Guncelleme nedenlerini (CVE kodlari ve onem dereceleri) yeniden tarama oncesinde kaydet
-    if ($cveReport -and $cveReport.Cves) {
+    if ($cveReport -and $cveReport.PSObject.Properties['Cves'] -and $cveReport.Cves) {
         foreach ($kbItem in $requiredKbs) {
             $kbCode = [string]$kbItem.KB
             if (-not $kbCode) { continue }
@@ -672,7 +692,7 @@ function Invoke-SkUpdaterAutoUpdate {
             }
         }
     }
-    if ($serviceReport -and $serviceReport.ThirdPartyFindings) {
+    if ($serviceReport -and $serviceReport.PSObject.Properties['ThirdPartyFindings'] -and $serviceReport.ThirdPartyFindings) {
         foreach ($stItem in $serviceTargets) {
             $compName = if ($stItem.PSObject.Properties['Component']) { [string]$stItem.Component } elseif ($stItem.PSObject.Properties['Name']) { [string]$stItem.Name } else { '' }
             if (-not $compName) { continue }
@@ -684,9 +704,6 @@ function Invoke-SkUpdaterAutoUpdate {
             }
         }
     }
-
-    $requiredKbs = @(if ($cveReport -and $cveReport.RequiredKbs) { $cveReport.RequiredKbs })
-    $serviceTargets = @(if ($serviceReport -and $serviceReport.PSObject.Properties['UpdatableThirdParty'] -and $serviceReport.UpdatableThirdParty) { $serviceReport.UpdatableThirdParty })
 
     $isAdmin = Test-IsAdministrator
     $shouldInstall = if ($SkipConfirm) {

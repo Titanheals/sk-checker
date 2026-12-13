@@ -29,10 +29,130 @@ function Get-SkHostIpAddress {
     return 'Bilinmiyor'
 }
 
+function Protect-SkSecretValue {
+    <#
+    .SYNOPSIS
+        SecureString gizli anahtarını LocalMachine DPAPI (LMDPAPI:) ile şifreler;
+        böylece hem yönetici hem de NT AUTHORITY\SYSTEM zamanlanmış görevi aynı makinede çözebilir.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter()][SecureString]$SecureValue)
+
+    if ($null -eq $SecureValue -or $SecureValue.Length -eq 0) {
+        return ''
+    }
+
+    Add-Type -AssemblyName System.Security -ErrorAction SilentlyContinue
+    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($SecureValue)
+    $plainBytes = $null
+    try {
+        $plainText = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+        $plainBytes = [System.Text.Encoding]::UTF8.GetBytes($plainText)
+        $entropy = [System.Text.Encoding]::UTF8.GetBytes('SkChecker-LocalMachine-DPAPI-v1')
+        $encBytes = [System.Security.Cryptography.ProtectedData]::Protect(
+            $plainBytes,
+            $entropy,
+            [System.Security.Cryptography.DataProtectionScope]::LocalMachine
+        )
+        return ('LMDPAPI:' + [Convert]::ToBase64String($encBytes))
+    }
+    finally {
+        if ($bstr -ne [IntPtr]::Zero) {
+            [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+        }
+        if ($null -ne $plainBytes) {
+            [Array]::Clear($plainBytes, 0, $plainBytes.Length)
+        }
+    }
+}
+
+function Unprotect-SkSecretValue {
+    <#
+    .SYNOPSIS
+        LMDPAPI: (LocalMachine DPAPI) veya eski CurrentUser DPAPI (ConvertFrom-SecureString) şifreli metni SecureString'e çözer.
+    #>
+    [CmdletBinding()]
+    [OutputType([SecureString])]
+    param([Parameter()][string]$CipherText)
+
+    if ([string]::IsNullOrWhiteSpace($CipherText)) {
+        return $null
+    }
+
+    if ($CipherText.StartsWith('LMDPAPI:', [System.StringComparison]::Ordinal)) {
+        Add-Type -AssemblyName System.Security -ErrorAction SilentlyContinue
+        $b64 = $CipherText.Substring(8)
+        $encBytes = [Convert]::FromBase64String($b64)
+        $entropy = [System.Text.Encoding]::UTF8.GetBytes('SkChecker-LocalMachine-DPAPI-v1')
+        $plainBytes = [System.Security.Cryptography.ProtectedData]::Unprotect(
+            $encBytes,
+            $entropy,
+            [System.Security.Cryptography.DataProtectionScope]::LocalMachine
+        )
+        try {
+            $plainText = [System.Text.Encoding]::UTF8.GetString($plainBytes)
+            $sec = New-Object System.Security.SecureString
+            foreach ($ch in $plainText.ToCharArray()) {
+                $sec.AppendChar($ch)
+            }
+            $sec.MakeReadOnly()
+            return $sec
+        }
+        finally {
+            if ($null -ne $plainBytes) {
+                [Array]::Clear($plainBytes, 0, $plainBytes.Length)
+            }
+        }
+    }
+
+    # Geriye dönük uyumluluk: eski CurrentUser ConvertFrom-SecureString formatı
+    return (ConvertTo-SecureString -String $CipherText)
+}
+
+function Set-SkConfigFileAcl {
+    <#
+    .SYNOPSIS
+        config\smtp.json dosyasına yalnızca NT AUTHORITY\SYSTEM ve BUILTIN\Administrators erişebilecek şekilde NTFS ACL uygular.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    if (-not (Test-Path -Path $Path -PathType Leaf)) { return }
+    try {
+        $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $pr = New-Object Security.Principal.WindowsPrincipal($id)
+        if (-not $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { return }
+
+        $acl = New-Object System.Security.AccessControl.FileSecurity
+        $acl.SetAccessRuleProtection($true, $false)
+
+        $sysSid = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::LocalSystemSid, $null)
+        $admSid = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null)
+
+        $sysRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $sysSid,
+            [System.Security.AccessControl.FileSystemRights]::FullControl,
+            [System.Security.AccessControl.AccessControlType]::Allow
+        )
+        $admRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $admSid,
+            [System.Security.AccessControl.FileSystemRights]::FullControl,
+            [System.Security.AccessControl.AccessControlType]::Allow
+        )
+        $acl.AddAccessRule($sysRule)
+        $acl.AddAccessRule($admRule)
+        Set-Acl -Path $Path -AclObject $acl
+    }
+    catch {
+        Write-Verbose "smtp.json NTFS ACL sıkılaştırması atlandı: $($_.Exception.Message)"
+    }
+}
+
 function Get-SkSmtpConfig {
     <#
     .SYNOPSIS
-        Kayıtlı SMTP veya Microsoft Graph yapılandırmasını okur (gizli anahtarlar DPAPI ile çözülür).
+        Kayıtlı SMTP veya Microsoft Graph yapılandırmasını okur (gizli anahtarlar LocalMachine/Legacy DPAPI ile çözülür).
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$RootDir)
@@ -47,11 +167,11 @@ function Get-SkSmtpConfig {
         $obj = $raw | ConvertFrom-Json
         $secPass = $null
         if ($obj.PSObject.Properties['EncryptedPassword'] -and -not [string]::IsNullOrWhiteSpace($obj.EncryptedPassword)) {
-            $secPass = ConvertTo-SecureString -String $obj.EncryptedPassword
+            $secPass = Unprotect-SkSecretValue -CipherText ([string]$obj.EncryptedPassword)
         }
         $secGraphSecret = $null
         if ($obj.PSObject.Properties['EncryptedGraphSecret'] -and -not [string]::IsNullOrWhiteSpace($obj.EncryptedGraphSecret)) {
-            $secGraphSecret = ConvertTo-SecureString -String $obj.EncryptedGraphSecret
+            $secGraphSecret = Unprotect-SkSecretValue -CipherText ([string]$obj.EncryptedGraphSecret)
         }
         $prov = if ($obj.PSObject.Properties['Provider'] -and -not [string]::IsNullOrWhiteSpace($obj.Provider)) { [string]$obj.Provider } else { 'smtp' }
         $gTen = if ($obj.PSObject.Properties['GraphTenantId']) { [string]$obj.GraphTenantId } else { '' }
@@ -121,14 +241,8 @@ function Save-SkSmtpConfig {
         [void](New-Item -Path $cfgDir -ItemType Directory -Force)
     }
 
-    $encPass = ''
-    if ($null -ne $SecurePassword -and $SecurePassword.Length -gt 0) {
-        $encPass = ConvertFrom-SecureString -SecureString $SecurePassword
-    }
-    $encGraphSecret = ''
-    if ($null -ne $GraphSecureSecret -and $GraphSecureSecret.Length -gt 0) {
-        $encGraphSecret = ConvertFrom-SecureString -SecureString $GraphSecureSecret
-    }
+    $encPass = Protect-SkSecretValue -SecureValue $SecurePassword
+    $encGraphSecret = Protect-SkSecretValue -SecureValue $GraphSecureSecret
 
     $payload = [PSCustomObject]@{
         Enabled              = $Enabled
@@ -149,6 +263,7 @@ function Save-SkSmtpConfig {
     $cfgPath = Get-SkSmtpConfigPath -RootDir $RootDir
     $json = $payload | ConvertTo-Json -Depth 4
     [System.IO.File]::WriteAllText($cfgPath, $json, [System.Text.Encoding]::UTF8)
+    Set-SkConfigFileAcl -Path $cfgPath
 }
 
 function Send-SkGraphMail {
@@ -971,7 +1086,9 @@ Durum      : Mevcut e-posta yapılandırması sorunsuz çalışıyor.
 function Register-SkScheduledTask {
     <#
     .SYNOPSIS
-        Windows Görev Zamanlayıcısı'nda (Task Scheduler) Günlük, Haftalık veya Aylık Sk-Checker görevi oluşturur.
+        Windows Görev Zamanlayıcısı'nda (Task Scheduler) NT AUTHORITY\SYSTEM (Yüksek Yetki) hesabı ile
+        Günlük, Haftalık, Aylık veya 10 Dakikalık Sk-Checker görevi oluşturur.
+        Yönetici yetkisi yoksa UAC (RunAs Administrator) ile yükseltme ister.
     #>
     [CmdletBinding()]
     param(
@@ -982,14 +1099,38 @@ function Register-SkScheduledTask {
         [Parameter()][int]$DayOfWeek = 1,
         [Parameter()][int]$DayOfMonth = 1,
         [Parameter()][bool]$WithMail = $false,
-        [Parameter()][string]$TaskName = 'Sk-Checker-Scheduled-Scan'
+        [Parameter()][string]$TaskName = 'Sk-Checker-Scheduled-Scan',
+        [Parameter()][switch]$NoElevate
     )
 
+    $psExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $scriptPath = Join-Path -Path $RootDir -ChildPath 'modules\sk-checker.ps1'
     $mailArg = if ($WithMail) { ' -SendMail' } else { '' }
     $psArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`" -Yes -SkipMenu -ScheduledRun -AutoInstall -AutoUpdateContainers -NoRestart$mailArg"
 
-    $startDt = (Get-Date -Hour $Hour -Minute $Minute -Second 0).ToString('yyyy-MM-ddTHH:mm:ss')
+    # Eski CurrentUser DPAPI ile kaydedilmiş smtp.json varsa LocalMachine DPAPI'ye (LMDPAPI:) otomatik yükselt
+    # ki NT AUTHORITY\SYSTEM görevi şifreyi sorunsuz çözebilsin
+    try {
+        $existingCfg = Get-SkSmtpConfig -RootDir $RootDir
+        if (Test-SkMailConfigActive -Config $existingCfg) {
+            Save-SkSmtpConfig `
+                -RootDir $RootDir `
+                -Enabled $true `
+                -Provider $existingCfg.Provider `
+                -HostName $existingCfg.Host `
+                -Port $existingCfg.Port `
+                -UseSsl $existingCfg.UseSsl `
+                -Username $existingCfg.Username `
+                -SecurePassword $existingCfg.SecurePassword `
+                -From $existingCfg.From `
+                -To $existingCfg.To `
+                -GraphTenantId $existingCfg.GraphTenantId `
+                -GraphClientId $existingCfg.GraphClientId `
+                -GraphSecureSecret $existingCfg.GraphSecureSecret
+        }
+    }
+    catch { }
+
     $isAdminNow = $false
     try {
         $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -998,25 +1139,114 @@ function Register-SkScheduledTask {
     }
     catch { $isAdminNow = $false }
 
+    # NT AUTHORITY\SYSTEM görevi kaydı Yönetici yetkisi gerektirir; değilse RunAs (UAC) ile yükselt
+    if (-not $isAdminNow -and -not $NoElevate) {
+        Write-Host '  [BİLGİ] Görevin NT AUTHORITY\SYSTEM (Yüksek Yetki) ile kaydedilmesi için Yönetici (UAC) onayı isteniyor...' -ForegroundColor Yellow
+        $guid = [Guid]::NewGuid().ToString('N')
+        $helperPs1 = Join-Path -Path $env:TEMP -ChildPath "sk_reg_task_$guid.ps1"
+        $resultJson = Join-Path -Path $env:TEMP -ChildPath "sk_reg_res_$guid.json"
+        $modPathEsc = (Join-Path -Path $RootDir -ChildPath 'modules\SchedulerSmtp.psm1').Replace("'", "''")
+        $rootEsc = $RootDir.Replace("'", "''")
+        $taskEsc = $TaskName.Replace("'", "''")
+        $resEsc = $resultJson.Replace("'", "''")
+        $withMailLit = if ($WithMail) { '$true' } else { '$false' }
+
+        $helperCode = @"
+`$ErrorActionPreference = 'Stop'
+try {
+    `$raw = [System.IO.File]::ReadAllText('$modPathEsc', [System.Text.Encoding]::UTF8)
+    `$mod = New-Module -Name 'SchedulerSmtp' -ScriptBlock ([scriptblock]::Create(`$raw))
+    `$null = Import-Module -ModuleInfo `$mod -Force -Global -Verbose:`$false
+    `$r = Register-SkScheduledTask -RootDir '$rootEsc' -Frequency '$Frequency' -Hour $Hour -Minute $Minute -DayOfWeek $DayOfWeek -DayOfMonth $DayOfMonth -WithMail $withMailLit -TaskName '$taskEsc' -NoElevate
+    `$json = `$r | ConvertTo-Json -Depth 4
+    [System.IO.File]::WriteAllText('$resEsc', `$json, [System.Text.Encoding]::UTF8)
+}
+catch {
+    `$errObj = [PSCustomObject]@{ Success = `$false; TaskName = '$taskEsc'; RunAs = 'NT AUTHORITY\SYSTEM'; Command = ''; Error = `$_.Exception.Message }
+    [System.IO.File]::WriteAllText('$resEsc', (`$errObj | ConvertTo-Json -Depth 4), [System.Text.Encoding]::UTF8)
+}
+"@
+        try {
+            $utf8Bom = New-Object System.Text.UTF8Encoding($true)
+            [System.IO.File]::WriteAllText($helperPs1, $helperCode, $utf8Bom)
+            $proc = Start-Process -FilePath $psExe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$helperPs1`"" -Verb RunAs -Wait -PassThru
+            if (Test-Path -Path $resultJson -PathType Leaf) {
+                $resObj = [System.IO.File]::ReadAllText($resultJson, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+                return [PSCustomObject]@{
+                    Success  = [bool]$resObj.Success
+                    TaskName = [string]$resObj.TaskName
+                    RunAs    = if ($resObj.PSObject.Properties['RunAs'] -and $resObj.RunAs) { [string]$resObj.RunAs } else { 'NT AUTHORITY\SYSTEM' }
+                    Command  = [string]$resObj.Command
+                    Error    = $resObj.Error
+                }
+            }
+            return [PSCustomObject]@{
+                Success  = $false
+                TaskName = $TaskName
+                RunAs    = 'NT AUTHORITY\SYSTEM'
+                Command  = "`"$psExe`" $psArgs"
+                Error    = ("Yönetici yardımcı işlemi sonuç döndürmedi (Çıkış kodu: {0})." -f $proc.ExitCode)
+            }
+        }
+        catch {
+            return [PSCustomObject]@{
+                Success  = $false
+                TaskName = $TaskName
+                RunAs    = 'NT AUTHORITY\SYSTEM'
+                Command  = "`"$psExe`" $psArgs"
+                Error    = ("Yönetici (UAC) yükseltmesi iptal edildi veya başarısız oldu: {0}" -f $_.Exception.Message)
+            }
+        }
+        finally {
+            Remove-Item -Path $helperPs1 -Force -ErrorAction SilentlyContinue
+            Remove-Item -Path $resultJson -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    if (-not $isAdminNow) {
+        return [PSCustomObject]@{
+            Success  = $false
+            TaskName = $TaskName
+            RunAs    = 'NT AUTHORITY\SYSTEM'
+            Command  = "`"$psExe`" $psArgs"
+            Error    = 'NT AUTHORITY\SYSTEM zamanlanmış görevi oluşturmak için Yönetici (Administrator) yetkisi gereklidir.'
+        }
+    }
+
+    # Yönetici olarak smtp.json NTFS izinlerini SYSTEM + Administrators ile sınırla
+    $cfgPath = Get-SkSmtpConfigPath -RootDir $RootDir
+    if (Test-Path -Path $cfgPath -PathType Leaf) {
+        Set-SkConfigFileAcl -Path $cfgPath
+    }
+
+    $startDtObj = Get-Date -Hour $Hour -Minute $Minute -Second 0
+    if ($Frequency -ne 'Every10Minutes' -and $startDtObj -lt (Get-Date)) {
+        $startDtObj = $startDtObj.AddDays(1)
+    }
+    $startDt = $startDtObj.ToString('yyyy-MM-ddTHH:mm:ss')
+
     try {
         $svc = New-Object -ComObject 'Schedule.Service'
         $svc.Connect()
         $rootFolder = $svc.GetFolder('\')
 
         $taskDef = $svc.NewTask(0)
-        $taskDef.RegistrationInfo.Description = 'Sk-Checker (Windows) Tam Otomatik Zamanlanmis CVE, Guncelleme ve Konteyner Gorevi'
-        $taskDef.RegistrationInfo.Author = $env:USERNAME
+        $taskDef.RegistrationInfo.Description = 'Sk-Checker (Windows) Tam Otomatik Zamanlanmis CVE, Guncelleme ve Konteyner Gorevi (NT AUTHORITY\SYSTEM)'
+        $taskDef.RegistrationInfo.Author = 'NT AUTHORITY\SYSTEM'
 
         $taskDef.Settings.Enabled = $true
+        $taskDef.Settings.Hidden = $false
         $taskDef.Settings.StartWhenAvailable = $true
+        $taskDef.Settings.AllowDemandStart = $true
+        $taskDef.Settings.MultipleInstances = 2 # TASK_INSTANCES_IGNORE_NEW
         $taskDef.Settings.DisallowStartIfOnBatteries = $false
         $taskDef.Settings.StopIfGoingOnBatteries = $false
         $taskDef.Settings.ExecutionTimeLimit = 'PT2H'
 
-        $taskDef.Principal.LogonType = 3 # TASK_LOGON_INTERACTIVE_TOKEN (DPAPI uyumlu, şifre istemez)
-        if ($isAdminNow) {
-            $taskDef.Principal.RunLevel = 1 # TASK_RUNLEVEL_HIGHEST (otomatik KB ve servis güncellemesi için)
-        }
+        # NT AUTHORITY\SYSTEM + Yüksek Yetki (Run whether user is logged on or not + Highest privileges)
+        $taskDef.Principal.UserId = 'NT AUTHORITY\SYSTEM'
+        $taskDef.Principal.LogonType = 5 # TASK_LOGON_SERVICE_ACCOUNT
+        $taskDef.Principal.RunLevel = 1  # TASK_RUNLEVEL_HIGHEST
 
         if ($Frequency -eq 'Every10Minutes') {
             $trigger = $taskDef.Triggers.Create(2) # TASK_TRIGGER_DAILY + 10 dakikalık tekrar
@@ -1056,17 +1286,18 @@ function Register-SkScheduledTask {
         }
 
         $action = $taskDef.Actions.Create(0) # TASK_ACTION_EXEC
-        $action.Path = 'powershell.exe'
+        $action.Path = $psExe
         $action.Arguments = $psArgs
         $action.WorkingDirectory = $RootDir
 
-        # TASK_CREATE_OR_UPDATE = 6
-        $null = $rootFolder.RegisterTaskDefinition($TaskName, $taskDef, 6, $null, $null, 3)
+        # TASK_CREATE_OR_UPDATE = 6, userId = 'SYSTEM', password = $null, logonType = 5 (TASK_LOGON_SERVICE_ACCOUNT)
+        $null = $rootFolder.RegisterTaskDefinition($TaskName, $taskDef, 6, 'SYSTEM', $null, 5)
 
         return [PSCustomObject]@{
             Success  = $true
             TaskName = $TaskName
-            Command  = "powershell.exe $psArgs"
+            RunAs    = 'NT AUTHORITY\SYSTEM (En Yüksek Yetki)'
+            Command  = "`"$psExe`" $psArgs"
             Error    = $null
         }
     }
@@ -1074,7 +1305,8 @@ function Register-SkScheduledTask {
         return [PSCustomObject]@{
             Success  = $false
             TaskName = $TaskName
-            Command  = "powershell.exe $psArgs"
+            RunAs    = 'NT AUTHORITY\SYSTEM'
+            Command  = "`"$psExe`" $psArgs"
             Error    = $_.Exception.Message
         }
     }
@@ -1082,7 +1314,10 @@ function Register-SkScheduledTask {
 
 function Unregister-SkScheduledTask {
     [CmdletBinding()]
-    param([Parameter()][string]$TaskName = 'Sk-Checker-Scheduled-Scan')
+    param(
+        [Parameter()][string]$TaskName = 'Sk-Checker-Scheduled-Scan',
+        [Parameter()][switch]$NoElevate
+    )
 
     try {
         $svc = New-Object -ComObject 'Schedule.Service'
@@ -1094,6 +1329,30 @@ function Unregister-SkScheduledTask {
         return $true
     }
     catch {
+        $isAdminNow = $false
+        try {
+            $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+            $pr = New-Object Security.Principal.WindowsPrincipal($id)
+            $isAdminNow = $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        }
+        catch { $isAdminNow = $false }
+
+        if (-not $isAdminNow -and -not $NoElevate) {
+            Write-Host '  [BİLGİ] SYSTEM görevini kaldırmak için Yönetici (UAC) onayı isteniyor...' -ForegroundColor Yellow
+            try {
+                $psExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe'
+                $tEsc = $TaskName.Replace("'", "''")
+                $cmd = "`$s = New-Object -ComObject 'Schedule.Service'; `$s.Connect(); `$s.GetFolder('\').DeleteTask('$tEsc', 0)"
+                $proc = Start-Process -FilePath $psExe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command `"$cmd`"" -Verb RunAs -Wait -PassThru
+                if ($proc.ExitCode -eq 0) {
+                    Write-Host ("  [OK] Zamanlanmış görev kaldırıldı: {0}" -f $TaskName) -ForegroundColor Green
+                    Write-Host ''
+                    return $true
+                }
+            }
+            catch { }
+        }
+
         Write-Host ("  [BİLGİ] Kaldırılacak görev bulunamadı veya yetki yetersiz ({0}): {1}" -f $TaskName, $_.Exception.Message) -ForegroundColor Yellow
         Write-Host ''
         return $false
@@ -1103,7 +1362,7 @@ function Unregister-SkScheduledTask {
 function Get-SkScheduledTaskStatus {
     <#
     .SYNOPSIS
-        Windows Görev Zamanlayıcısı'nda kayıtlı aktif Sk-Checker görevi olup olmadığını ve özetini döndürür.
+        Windows Görev Zamanlayıcısı'nda kayıtlı aktif Sk-Checker görevi olup olmadığını, sıklığını ve çalışma hesabını döndürür.
     #>
     [CmdletBinding()]
     param([Parameter()][string]$TaskName = 'Sk-Checker-Scheduled-Scan')
@@ -1114,7 +1373,7 @@ function Get-SkScheduledTaskStatus {
         $rootFolder = $svc.GetFolder('\')
         $task = $rootFolder.GetTask($TaskName)
         if ($null -eq $task) {
-            return [PSCustomObject]@{ Exists = $false; Enabled = $false; Summary = '' }
+            return [PSCustomObject]@{ Exists = $false; Enabled = $false; Summary = ''; RunAs = '' }
         }
         $summary = 'Kayıtlı Görev'
         $triggers = $task.Definition.Triggers
@@ -1135,14 +1394,32 @@ function Get-SkScheduledTaskStatus {
                 $summary = "Aylık - $tStr"
             }
         }
+        $runAsLabel = ''
+        try {
+            $pUid = [string]$task.Definition.Principal.UserId
+            $pLvl = [int]$task.Definition.Principal.RunLevel
+            $lvlTxt = if ($pLvl -eq 1) { 'Yüksek Yetki' } else { 'Standart Yetki' }
+            if ($pUid -in @('S-1-5-18', 'SYSTEM', 'NT AUTHORITY\SYSTEM')) {
+                $runAsLabel = "NT AUTHORITY\SYSTEM | $lvlTxt"
+            }
+            elseif (-not [string]::IsNullOrWhiteSpace($pUid)) {
+                $runAsLabel = "$pUid | $lvlTxt"
+            }
+            else {
+                $runAsLabel = $lvlTxt
+            }
+        }
+        catch { }
+
         return [PSCustomObject]@{
             Exists  = $true
             Enabled = [bool]$task.Enabled
-            Summary = $summary
+            Summary = if ($runAsLabel) { "$summary [$runAsLabel]" } else { $summary }
+            RunAs   = $runAsLabel
         }
     }
     catch {
-        return [PSCustomObject]@{ Exists = $false; Enabled = $false; Summary = '' }
+        return [PSCustomObject]@{ Exists = $false; Enabled = $false; Summary = ''; RunAs = '' }
     }
 }
 
@@ -1375,6 +1652,7 @@ function Invoke-WindowsScheduleWizard {
         }
         Write-Host $line -ForegroundColor Green
         Write-Host ("  Görev Adı       : {0}" -f $regRes.TaskName) -ForegroundColor White
+        Write-Host '  Çalışma Hesabı  : NT AUTHORITY\SYSTEM (En Yüksek Yetki / Oturum Kapalıyken de Çalışır)' -ForegroundColor Green
         if ($freq -eq 'Every10Minutes') {
             Write-Host ("  Sıklık / Saat   : {0} (1 dk sonra başlar, 10 dk aralıkla)" -f $freqLabel) -ForegroundColor White
         }
@@ -1436,7 +1714,13 @@ function Send-WindowsReportEmailIfEnabled {
     $cfg = Get-SkSmtpConfig -RootDir $RootDir
     if (-not (Test-SkMailConfigActive -Config $cfg)) {
         try {
-            [System.IO.File]::AppendAllText($LogPath, "`r`n[E-POSTA GÖNDERİMİ] Atlandı: Aktif SMTP / Microsoft Graph yapılandırması bulunamadı.`r`n", [System.Text.Encoding]::UTF8)
+            $cfgFile = Get-SkSmtpConfigPath -RootDir $RootDir
+            if ((Test-Path -Path $cfgFile -PathType Leaf) -and $null -eq $cfg) {
+                [System.IO.File]::AppendAllText($LogPath, "`r`n[E-POSTA GÖNDERİMİ] HATA -> config\smtp.json şifresi çözülemedi (eski kullanıcı anahtarı). E-posta ayarlarını yeniden kaydedin veya zamanlanmış görevi güncelleyin.`r`n", [System.Text.Encoding]::UTF8)
+            }
+            else {
+                [System.IO.File]::AppendAllText($LogPath, "`r`n[E-POSTA GÖNDERİMİ] Atlandı: Aktif SMTP / Microsoft Graph yapılandırması bulunamadı.`r`n", [System.Text.Encoding]::UTF8)
+            }
         }
         catch { }
         return
