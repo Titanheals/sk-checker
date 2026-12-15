@@ -527,7 +527,7 @@ if ($runRemoteMode) {
         }
     }
 
-    Confirm-WinRmTrustedHosts -Targets $resolvedTargets -UseSSL:$UseSSL -InteractiveOutput $isInteractiveOutput
+    Confirm-WinRmTrustedHosts -Targets $resolvedTargets -UseSSL:$UseSSL -CredentialUser $remoteCred.UserName -InteractiveOutput $isInteractiveOutput
 
     $remoteScanParams = @{
         Targets            = $resolvedTargets

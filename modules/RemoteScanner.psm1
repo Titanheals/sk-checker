@@ -427,6 +427,301 @@ catch {
     }
 }
 
+$script:SkIpToDnsCache = @{}
+
+function Get-LocalDnsSuffixList {
+    param([string]$CredentialUser = '')
+
+    $suffixes = New-Object 'System.Collections.Generic.List[string]'
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+    $addSuffix = {
+        param([string]$Val)
+        if ([string]::IsNullOrWhiteSpace($Val)) { return }
+        $clean = $Val.Trim().TrimStart('.').TrimEnd('.')
+        if ($clean -match '^[a-zA-Z0-9][a-zA-Z0-9\.\-]{0,250}$' -and $clean.Contains('.') -and $seen.Add($clean)) {
+            $suffixes.Add($clean)
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($CredentialUser) -and $CredentialUser -match '@([A-Za-z0-9\.\-]+)$') {
+        & $addSuffix $Matches[1]
+    }
+
+    try {
+        $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+        if ($cs.PartOfDomain -and $cs.Domain) {
+            & $addSuffix ([string]$cs.Domain)
+        }
+    }
+    catch { }
+
+    if ($env:USERDNSDOMAIN) {
+        & $addSuffix $env:USERDNSDOMAIN
+    }
+
+    try {
+        $g = Get-DnsClientGlobalSetting -ErrorAction Stop
+        foreach ($s in @($g.SuffixSearchList)) { & $addSuffix ([string]$s) }
+    }
+    catch { }
+
+    try {
+        foreach ($c in @(Get-DnsClient -ErrorAction Stop)) {
+            if ($c.ConnectionSpecificSuffix) { & $addSuffix ([string]$c.ConnectionSpecificSuffix) }
+        }
+    }
+    catch { }
+
+    return [string[]]@($suffixes)
+}
+
+function Test-DnsNameMatchesIp {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$HostName,
+
+        [Parameter(Mandatory = $true)]
+        [string]$IpAddress
+    )
+
+    try {
+        $addrs = @([System.Net.Dns]::GetHostAddresses($HostName))
+        foreach ($a in $addrs) {
+            if ($a -and $a.IPAddressToString -eq $IpAddress) {
+                return $true
+            }
+        }
+    }
+    catch { }
+    return $false
+}
+
+function Resolve-ShortNameToFqdnForIp {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ShortName,
+
+        [Parameter(Mandatory = $true)]
+        [string]$IpAddress,
+
+        [Parameter()]
+        [string[]]$Suffixes
+    )
+
+    $clean = $ShortName.Trim().TrimEnd('.')
+    if ([string]::IsNullOrWhiteSpace($clean) -or (Test-IsIpAddress -Value $clean)) { return $null }
+    if ($clean -match '^(localhost|broadcasthost)$') { return $null }
+
+    if ($clean.Contains('.')) {
+        return $clean
+    }
+
+    foreach ($suf in @($Suffixes)) {
+        if ([string]::IsNullOrWhiteSpace($suf)) { continue }
+        $fqdn = "$clean.$suf"
+        if (Test-DnsNameMatchesIp -HostName $fqdn -IpAddress $IpAddress) {
+            return $fqdn
+        }
+    }
+
+    if (Test-DnsNameMatchesIp -HostName $clean -IpAddress $IpAddress) {
+        return $clean
+    }
+
+    return $null
+}
+
+function Resolve-RemoteIpToDnsName {
+    <#
+    .SYNOPSIS
+        IP adresini Kerberos WinRM baglantisi icin DNS adina / FQDN'e cozumler.
+        Sira: hosts -> DNS Client Cache -> DNS PTR -> GetHostEntry -> NetBIOS (nbtstat -A) + Forward DNS dogrulamasi.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$IpAddress,
+
+        [Parameter()]
+        [string]$CredentialUser = ''
+    )
+
+    $ip = $IpAddress.Trim()
+    if (-not (Test-IsIpAddress -Value $ip)) { return $null }
+
+    $cacheKey = "$ip|$($CredentialUser.ToLowerInvariant())"
+    if ($script:SkIpToDnsCache.ContainsKey($cacheKey)) {
+        $cached = $script:SkIpToDnsCache[$cacheKey]
+        if (((Get-Date) - $cached.Time).TotalSeconds -lt 60) {
+            return $cached.Value
+        }
+    }
+
+    $suffixes = @(Get-LocalDnsSuffixList -CredentialUser $CredentialUser)
+    $found = $null
+
+    # 1. Yerel hosts dosyasi (0 ms, cevrimdisi calisir)
+    try {
+        $hostsPath = Join-Path -Path $env:SystemRoot -ChildPath 'System32\drivers\etc\hosts'
+        if (Test-Path -Path $hostsPath) {
+            $bestHost = $null
+            foreach ($line in [System.IO.File]::ReadAllLines($hostsPath)) {
+                $noComment = ($line -replace '#.*$', '').Trim()
+                if ([string]::IsNullOrWhiteSpace($noComment)) { continue }
+                $cols = @($noComment -split '\s+')
+                if ($cols.Count -lt 2) { continue }
+                if ($cols[0] -eq $ip) {
+                    for ($i = 1; $i -lt $cols.Count; $i++) {
+                        $cand = $cols[$i].Trim().TrimEnd('.')
+                        if ([string]::IsNullOrWhiteSpace($cand) -or (Test-IsIpAddress -Value $cand)) { continue }
+                        if ($cand -match '^(localhost|broadcasthost)$') { continue }
+                        if ($cand -match '^[a-zA-Z0-9][a-zA-Z0-9\.\-_]{0,252}$') {
+                            if ($cand.Contains('.')) {
+                                $bestHost = $cand
+                                break
+                            }
+                            elseif (-not $bestHost) {
+                                $bestHost = $cand
+                            }
+                        }
+                    }
+                }
+                if ($bestHost -and $bestHost.Contains('.')) { break }
+            }
+            if ($bestHost) {
+                $found = [PSCustomObject]@{ HostName = $bestHost; Source = 'hosts' }
+            }
+        }
+    }
+    catch { }
+
+    # 2. Windows DNS istemci onbellegi (ag trafigi yok, ~5 ms)
+    if (-not $found) {
+        try {
+            $cacheRows = @(Get-DnsClientCache -ErrorAction Stop | Where-Object { $_.Data -eq $ip })
+            $bestCache = $null
+            foreach ($row in $cacheRows) {
+                foreach ($propName in @('Entry', 'Name')) {
+                    if (-not $row.PSObject.Properties[$propName]) { continue }
+                    $cand = [string]$row.$propName
+                    if ([string]::IsNullOrWhiteSpace($cand)) { continue }
+                    $cand = $cand.Trim().TrimEnd('.')
+                    if ((Test-IsIpAddress -Value $cand) -or $cand -match '\.(in-addr|ip6)\.arpa$' -or $cand -match '^(localhost|broadcasthost)$') { continue }
+                    if ($cand -match '^[a-zA-Z0-9][a-zA-Z0-9\.\-_]{0,252}$') {
+                        if ($cand.Contains('.')) {
+                            $bestCache = $cand
+                            break
+                        }
+                        elseif (-not $bestCache) {
+                            $bestCache = $cand
+                        }
+                    }
+                }
+                if ($bestCache -and $bestCache.Contains('.')) { break }
+            }
+            if ($bestCache) {
+                $resolvedCache = if ($bestCache.Contains('.')) { $bestCache } else { Resolve-ShortNameToFqdnForIp -ShortName $bestCache -IpAddress $ip -Suffixes $suffixes }
+                if ($resolvedCache) {
+                    $found = [PSCustomObject]@{ HostName = $resolvedCache; Source = 'DNSCache' }
+                }
+            }
+        }
+        catch { }
+    }
+
+    # 3. DNS Reverse Lookup (PTR)
+    if (-not $found) {
+        try {
+            $ptrRows = @(Resolve-DnsName -Name $ip -Type PTR -DnsOnly -QuickTimeout -ErrorAction Stop)
+            foreach ($pr in $ptrRows) {
+                if ($pr.PSObject.Properties['NameHost'] -and -not [string]::IsNullOrWhiteSpace($pr.NameHost)) {
+                    $cand = ([string]$pr.NameHost).Trim().TrimEnd('.')
+                    if (-not (Test-IsIpAddress -Value $cand) -and $cand -match '^[a-zA-Z0-9][a-zA-Z0-9\.\-_]{0,252}$') {
+                        $resolvedPtr = if ($cand.Contains('.')) { $cand } else { Resolve-ShortNameToFqdnForIp -ShortName $cand -IpAddress $ip -Suffixes $suffixes }
+                        if ($resolvedPtr) {
+                            $found = [PSCustomObject]@{ HostName = $resolvedPtr; Source = 'PTR' }
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
+    }
+
+    # 4. .NET GetHostEntryAsync (1.5 sn zaman asimi - LLMNR / sistem cozumleyici)
+    if (-not $found) {
+        try {
+            $task = [System.Net.Dns]::GetHostEntryAsync($ip)
+            if ($task.Wait(1500) -and -not $task.IsFaulted -and $task.Result) {
+                $hn = ([string]$task.Result.HostName).Trim().TrimEnd('.')
+                if (-not [string]::IsNullOrWhiteSpace($hn) -and $hn -ne $ip -and -not (Test-IsIpAddress -Value $hn) -and $hn -match '^[a-zA-Z0-9][a-zA-Z0-9\.\-_]{0,252}$') {
+                    $resolvedHn = if ($hn.Contains('.')) { $hn } else { Resolve-ShortNameToFqdnForIp -ShortName $hn -IpAddress $ip -Suffixes $suffixes }
+                    if ($resolvedHn) {
+                        $found = [PSCustomObject]@{ HostName = $resolvedHn; Source = 'DNS' }
+                    }
+                }
+            }
+        }
+        catch { }
+    }
+
+    # 5. NetBIOS Node Status (nbtstat -A, yalnizca IPv4, 2 sn zaman asimi) + Forward DNS dogrulamasi
+    if (-not $found -and $ip -match '^\d{1,3}(\.\d{1,3}){3}$') {
+        try {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = 'nbtstat.exe'
+            $psi.Arguments = "-A $ip"
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $p = New-Object System.Diagnostics.Process
+            $p.StartInfo = $psi
+            if ($p.Start()) {
+                $outText = ''
+                if ($p.WaitForExit(2000)) {
+                    $outText = $p.StandardOutput.ReadToEnd()
+                }
+                else {
+                    try { $p.Kill() } catch { }
+                }
+                $p.Dispose()
+
+                if (-not [string]::IsNullOrWhiteSpace($outText)) {
+                    $nbName = $null
+                    $nbFallback = $null
+                    foreach ($nbLine in ($outText -split '\r?\n')) {
+                        # <20> (File Server Service) her zaman makine adidir (TR/EN/tum dillerde gecerli)
+                        if ($nbLine -match '^\s*([A-Za-z0-9\-_]{1,15})\s+<20>\s+') {
+                            $nbName = $Matches[1].Trim()
+                            break
+                        }
+                        # <00> satiri GROUP / GRUP degilse makine adidir
+                        if (-not $nbFallback -and $nbLine -match '^\s*([A-Za-z0-9\-_]{1,15})\s+<00>\s+(\S+)') {
+                            if ($Matches[2] -notmatch '^(GROUP|GRUP)$') {
+                                $nbFallback = $Matches[1].Trim()
+                            }
+                        }
+                    }
+                    $pickedNb = if ($nbName) { $nbName } else { $nbFallback }
+                    if ($pickedNb) {
+                        $verifiedFqdn = Resolve-ShortNameToFqdnForIp -ShortName $pickedNb -IpAddress $ip -Suffixes $suffixes
+                        if ($verifiedFqdn) {
+                            $found = [PSCustomObject]@{ HostName = $verifiedFqdn; Source = 'NetBIOS+DNS' }
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
+    }
+
+    $script:SkIpToDnsCache[$cacheKey] = [PSCustomObject]@{ Time = (Get-Date); Value = $found }
+    return $found
+}
+
 function Confirm-WinRmTrustedHosts {
     <#
     .SYNOPSIS
@@ -442,6 +737,9 @@ function Confirm-WinRmTrustedHosts {
         [switch]$UseSSL,
 
         [Parameter()]
+        [string]$CredentialUser = '',
+
+        [Parameter()]
         [bool]$InteractiveOutput = $true
     )
 
@@ -449,7 +747,13 @@ function Confirm-WinRmTrustedHosts {
 
     $isDomainJoined = Test-LocalMachineDomainJoined
     $targetsToCheck = @(if ($isDomainJoined) {
-        $Targets | Where-Object { Test-IsIpAddress -Value $_ }
+        foreach ($t in $Targets) {
+            if (Test-IsIpAddress -Value $t) {
+                # IP DNS adina (Kerberos) cozumlenebiliyorsa TrustedHosts gerekmez
+                $dnsRes = Resolve-RemoteIpToDnsName -IpAddress $t -CredentialUser $CredentialUser
+                if (-not $dnsRes) { $t }
+            }
+        }
     }
     else {
         $Targets
@@ -811,8 +1115,48 @@ function Invoke-RemoteSkCheckerScan {
     }
     $sessionOption = New-PSSessionOption @sessOptParams
 
+    # IP hedeflerini mumkunse otomatik DNS / FQDN adina cozumle (AD/Kerberos ile TrustedHosts ve NTLM engeline takilmadan baglanmak icin)
+    $connectNames = New-Object 'System.Collections.Generic.List[string]'
+    $connectNameByTarget = @{}
+    $origTargetByConnectName = @{}
+    $autoMappedTargets = New-Object 'System.Collections.Generic.List[string]'
+    $usedConnectNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($t in $Targets) {
+        if (-not (Test-IsIpAddress -Value $t)) {
+            [void]$usedConnectNames.Add($t)
+        }
+    }
+
+    $credUserStr = if ($Credential -and $Credential.UserName) { [string]$Credential.UserName } else { '' }
+    foreach ($t in $Targets) {
+        $origLower = $t.ToLowerInvariant()
+        $chosenName = $t
+        if (-not $UseSSL -and (Test-IsIpAddress -Value $t)) {
+            $dnsInfo = Resolve-RemoteIpToDnsName -IpAddress $t -CredentialUser $credUserStr
+            if ($dnsInfo -and -not [string]::IsNullOrWhiteSpace($dnsInfo.HostName) -and $usedConnectNames.Add($dnsInfo.HostName)) {
+                $chosenName = $dnsInfo.HostName
+                $autoMappedTargets.Add($t)
+                if ($InteractiveOutput) {
+                    if ($isEn) {
+                        Write-Host ("  [INFO] IP -> DNS (Kerberos) resolved: {0} -> {1} ({2})" -f $t, $chosenName, $dnsInfo.Source) -ForegroundColor DarkCyan
+                    }
+                    else {
+                        Write-Host ("  [BİLGİ] IP -> DNS (Kerberos) çözümlendi: {0} -> {1} ({2})" -f $t, $chosenName, $dnsInfo.Source) -ForegroundColor DarkCyan
+                    }
+                }
+            }
+            else {
+                [void]$usedConnectNames.Add($t)
+            }
+        }
+        $connectNames.Add($chosenName)
+        $connectNameByTarget[$origLower] = $chosenName
+        $origTargetByConnectName[$chosenName.ToLowerInvariant()] = $origLower
+    }
+
     $invokeParams = @{
-        ComputerName   = $Targets
+        ComputerName   = [string[]]@($connectNames)
         Credential     = $Credential
         ThrottleLimit  = $ThrottleLimit
         Authentication = $Authentication
@@ -827,7 +1171,7 @@ function Invoke-RemoteSkCheckerScan {
     $invokeErrors = @()
     $rawResponses = @(Invoke-Command @invokeParams -ErrorVariable invokeErrors)
 
-    # Paralel sonuçları hedef IP/ad bazında eşle
+    # Paralel sonuçları hedef IP/ad bazında eşle (otomatik DNS çözümlenen hedefleri orijinal IP anahtarına çevir)
     $responseByTarget = @{}
     foreach ($resp in $rawResponses) {
         if ($null -eq $resp) { continue }
@@ -839,7 +1183,11 @@ function Invoke-RemoteSkCheckerScan {
         }
         else { '' }
         if ($key) {
-            $responseByTarget[$key.ToLowerInvariant()] = $resp
+            $lkResp = $key.ToLowerInvariant()
+            if ($origTargetByConnectName.ContainsKey($lkResp)) {
+                $lkResp = $origTargetByConnectName[$lkResp]
+            }
+            $responseByTarget[$lkResp] = $resp
         }
     }
 
@@ -857,8 +1205,68 @@ function Invoke-RemoteSkCheckerScan {
         $msg = if ($errRec.Exception) { $errRec.Exception.Message } else { $errRec.ToString() }
         if ($tKey) {
             $lk = $tKey.ToLowerInvariant()
+            if ($origTargetByConnectName.ContainsKey($lk)) {
+                $lk = $origTargetByConnectName[$lk]
+            }
             if (-not $errorByTarget.ContainsKey($lk)) {
                 $errorByTarget[$lk] = $msg
+            }
+        }
+    }
+
+    # Otomatik DNS/FQDN cozumlemesi basarisiz olan hedeflerde doğrudan ham IP ile yedek baglanti dene
+    if ($autoMappedTargets.Count -gt 0) {
+        $fqdnFallbackTargets = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($am in $autoMappedTargets) {
+            if (-not $responseByTarget.ContainsKey($am.ToLowerInvariant())) {
+                $fqdnFallbackTargets.Add($am)
+            }
+        }
+        if ($fqdnFallbackTargets.Count -gt 0) {
+            if ($InteractiveOutput) {
+                if ($isEn) {
+                    Write-Host ("  [INFO] DNS connection failed; falling back to direct IP: {0}" -f ($fqdnFallbackTargets -join ', ')) -ForegroundColor DarkGray
+                }
+                else {
+                    Write-Host ("  [BİLGİ] DNS üzerinden bağlanılamadı; doğrudan IP ile tekrar deneniyor: {0}" -f ($fqdnFallbackTargets -join ', ')) -ForegroundColor DarkGray
+                }
+            }
+            $fbParams = $invokeParams.Clone()
+            $fbParams['ComputerName'] = [string[]]@($fqdnFallbackTargets)
+            $fbErrors = @()
+            $fbResponses = @(Invoke-Command @fbParams -ErrorVariable fbErrors)
+
+            foreach ($resp in $fbResponses) {
+                if ($null -eq $resp) { continue }
+                $key = if ($resp.PSObject.Properties['PSComputerName'] -and -not [string]::IsNullOrWhiteSpace($resp.PSComputerName)) {
+                    $resp.PSComputerName.Trim()
+                }
+                elseif ($resp.PSObject.Properties['ComputerName'] -and -not [string]::IsNullOrWhiteSpace($resp.ComputerName)) {
+                    $resp.ComputerName.Trim()
+                }
+                else { '' }
+                if ($key) {
+                    $lkFb = $key.ToLowerInvariant()
+                    $responseByTarget[$lkFb] = $resp
+                    $errorByTarget.Remove($lkFb)
+                }
+            }
+            foreach ($errRec in @($fbErrors)) {
+                if ($null -eq $errRec) { continue }
+                $tKey = ''
+                if ($errRec.TargetObject -is [string] -and -not [string]::IsNullOrWhiteSpace($errRec.TargetObject)) {
+                    $tKey = $errRec.TargetObject.Trim()
+                }
+                elseif ($errRec.PSObject.Properties['OriginInfo'] -and $errRec.OriginInfo -and $errRec.OriginInfo.PSComputerName) {
+                    $tKey = [string]$errRec.OriginInfo.PSComputerName
+                }
+                $msg = if ($errRec.Exception) { $errRec.Exception.Message } else { $errRec.ToString() }
+                if ($tKey) {
+                    $errorByTarget[$tKey.ToLowerInvariant()] = $msg
+                }
+            }
+            if ($fbErrors.Count -gt 0) {
+                $invokeErrors = @($fbErrors) + @($invokeErrors)
             }
         }
     }
@@ -1237,12 +1645,16 @@ function Show-RemoteScanSummary {
         if ($isEn) { Write-Host '  [!] Unreachable Targets:' -ForegroundColor Red }
         else { Write-Host '  [!] Bağlantı Kurulamayan Hedefler:' -ForegroundColor Red }
         $hasTrustedHint = $false
+        $hasAccessDeniedHint = $false
         foreach ($fi in $failedItems) {
             $errOneLine = ([string]$fi.ConnectionError -replace '[\r\n]+', ' ').Trim()
             if ($errOneLine.Length -gt 110) { $errOneLine = $errOneLine.Substring(0, 107) + '...' }
             Write-Host ("      * {0,-16} -> {1}" -f $fi.Target, $errOneLine) -ForegroundColor Yellow
             if ($errOneLine -match 'TrustedHosts|WinRM|5985|5986') {
                 $hasTrustedHint = $true
+            }
+            if ($errOneLine -match 'Access is denied|Erişim engellendi|Erisim engellendi') {
+                $hasAccessDeniedHint = $true
             }
         }
         if ($hasTrustedHint) {
@@ -1253,14 +1665,31 @@ function Show-RemoteScanSummary {
                 Write-Host ("           Start-Service WinRM; Set-Item WSMan:\localhost\Client\TrustedHosts -Value '{0}' -Concatenate -Force" -f $failedListCsv) -ForegroundColor Cyan
                 Write-Host '        2) On the target server(s) (Admin PowerShell), ensure WinRM is enabled:' -ForegroundColor DarkGray
                 Write-Host '           Enable-PSRemoting -Force' -ForegroundColor DarkGray
-                Write-Host '        3) Alternatively, use the server FQDN (Kerberos in AD domain) or HTTPS WinRM (-UseSSL).' -ForegroundColor DarkGray
+                Write-Host '        3) Alternatively, add a DNS PTR record (or hosts entry) so Sk-Checker resolves IP -> Kerberos FQDN.' -ForegroundColor DarkGray
             }
             else {
                 Write-Host '  [İPUCU] 1) Bu yerel bilgisayarda (Yönetici PowerShell) IP / çalışma grubu için TrustedHosts ekleyin:' -ForegroundColor DarkGray
                 Write-Host ("             Start-Service WinRM; Set-Item WSMan:\localhost\Client\TrustedHosts -Value '{0}' -Concatenate -Force" -f $failedListCsv) -ForegroundColor Cyan
                 Write-Host '          2) Uzak sunucuda (Yönetici PowerShell) WinRM dinleyicisinin açık olduğundan emin olun:' -ForegroundColor DarkGray
                 Write-Host '             Enable-PSRemoting -Force' -ForegroundColor DarkGray
-                Write-Host '          3) Alternatif: AD domain ortamında IP yerine sunucu FQDN (Kerberos) veya HTTPS (-UseSSL) kullanın.' -ForegroundColor DarkGray
+                Write-Host '          3) Alternatif: DNS PTR (Reverse Lookup) veya hosts kaydı ekleyin; Sk-Checker IP -> Kerberos FQDN çözümler.' -ForegroundColor DarkGray
+            }
+        }
+        if ($hasAccessDeniedHint) {
+            Write-Host ''
+            if ($isEn) {
+                Write-Host '  [TIP - ACCESS DENIED] IP connections use NTLM (often blocked on AD / Windows Server 2025).' -ForegroundColor DarkGray
+                Write-Host '        1) Recommended (IP with automatic Kerberos): Add a DNS PTR (Reverse Lookup) record for the IP' -ForegroundColor Cyan
+                Write-Host '           or add "<IP>  <SERVER.domain>" to local C:\Windows\System32\drivers\etc\hosts.' -ForegroundColor Cyan
+                Write-Host '        2) For direct NTLM IP access: On target server run Enable-PSRemoting -Force and set' -ForegroundColor DarkGray
+                Write-Host '           HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\LocalAccountTokenFilterPolicy = 1' -ForegroundColor DarkGray
+            }
+            else {
+                Write-Host '  [İPUCU - ERİŞİM ENGELLENDİ] IP bağlantıları NTLM kullanır (AD / Windows Server 2025 ortamında kısıtlı olabilir).' -ForegroundColor DarkGray
+                Write-Host '          1) Önerilen (IP ile otomatik Kerberos): DNS sunucuda bu IP için PTR (Reverse Lookup) kaydı ekleyin' -ForegroundColor Cyan
+                Write-Host '             veya yerel C:\Windows\System32\drivers\etc\hosts dosyasına "<IP>  <SUNUCU.domain>" ekleyin.' -ForegroundColor Cyan
+                Write-Host '          2) Doğrudan NTLM ile IP bağlantısı için uzak sunucuda Enable-PSRemoting -Force ve' -ForegroundColor DarkGray
+                Write-Host '             HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\LocalAccountTokenFilterPolicy = 1 ayarlayın.' -ForegroundColor DarkGray
             }
         }
     }
