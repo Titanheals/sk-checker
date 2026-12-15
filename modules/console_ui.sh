@@ -104,7 +104,7 @@ select_linux_language() {
 }
 
 show_banner() {
-    local version="${1:-2.2}"
+    local version="${1:-3.0}"
     local line="========================================================================"
 
     printf '\n'
@@ -186,23 +186,25 @@ select_linux_run_mode() {
         printf '  %bSELECT RUN MODE:%b\n' "$C_YELLOW" "$C_RESET" >&2
         printf '  %b[1] One-Time Run%b\n' "$C_WHITE" "$C_RESET" >&2
         printf '  %b[2] Setup Scheduled Task (Crontab + Optional Email/Graph)%b\n' "$C_CYAN" "$C_RESET" >&2
-        printf '  %b[3] Change Language / Dil Değiştir (Türkçe <-> English)%b\n' "$C_GREEN" "$C_RESET" >&2
+        printf '  %b[3] DMZ Server Mode (Central CVE Download & Intranet Mirror)%b\n' "$C_CYAN" "$C_RESET" >&2
+        printf '  %b[4] Change Language / Dil Değiştir (Türkçe <-> English)%b\n' "$C_GREEN" "$C_RESET" >&2
         printf '  %b[0] Exit%b\n\n' "$C_DARKGRAY" "$C_RESET" >&2
     else
         printf '  %bAktif Dil       : %bTürkçe (TR)%b\n\n' "$C_GRAY" "$C_CYAN" "$C_RESET" >&2
         printf '  %bÇALIŞMA TÜRÜ SEÇİN:%b\n' "$C_YELLOW" "$C_RESET" >&2
         printf '  %b[1] Tek Seferlik Çalıştır%b\n' "$C_WHITE" "$C_RESET" >&2
         printf '  %b[2] Zamanlanmış Görev Olarak Kur (Crontab + İsteğe Bağlı E-Posta)%b\n' "$C_CYAN" "$C_RESET" >&2
-        printf '  %b[3] Dil Değiştir / Change Language (Türkçe <-> English)%b\n' "$C_GREEN" "$C_RESET" >&2
+        printf '  %b[3] DMZ Sunucu Modu (Merkezi CVE İndirme & İntranet Sunucusu)%b\n' "$C_CYAN" "$C_RESET" >&2
+        printf '  %b[4] Dil Değiştir / Change Language (Türkçe <-> English)%b\n' "$C_GREEN" "$C_RESET" >&2
         printf '  %b[0] Çıkış%b\n\n' "$C_DARKGRAY" "$C_RESET" >&2
     fi
 
     local choice trimmed
     while true; do
         if is_en; then
-            printf '  %bYour choice (0-3): %b' "$C_YELLOW" "$C_RESET" >&2
+            printf '  %bYour choice (0-4): %b' "$C_YELLOW" "$C_RESET" >&2
         else
-            printf '  %bSeçiminiz (0-3): %b' "$C_YELLOW" "$C_RESET" >&2
+            printf '  %bSeçiminiz (0-4): %b' "$C_YELLOW" "$C_RESET" >&2
         fi
         if ! IFS= read -r choice; then
             printf 'exit'
@@ -222,6 +224,11 @@ select_linux_run_mode() {
                 ;;
             3)
                 printf '\n' >&2
+                printf 'dmz_server'
+                return 0
+                ;;
+            4)
+                printf '\n' >&2
                 printf 'lang'
                 return 0
                 ;;
@@ -236,9 +243,9 @@ select_linux_run_mode() {
                 ;;
             *)
                 if is_en; then
-                    printf '  %bPlease enter 0, 1, 2, or 3.%b\n' "$C_RED" "$C_RESET" >&2
+                    printf '  %bPlease enter 0, 1, 2, 3, or 4.%b\n' "$C_RED" "$C_RESET" >&2
                 else
-                    printf '  %bLütfen 0, 1, 2 veya 3 girin.%b\n' "$C_RED" "$C_RESET" >&2
+                    printf '  %bLütfen 0, 1, 2, 3 veya 4 girin.%b\n' "$C_RED" "$C_RESET" >&2
                 fi
                 ;;
         esac
@@ -311,11 +318,21 @@ show_completion_summary() {
         printf '%b          SCAN COMPLETED - DISTRO REPO & CVE REMEDIATION SUMMARY        %b\n' "$C_WHITE" "$C_RESET"
         printf '%b%s%b\n' "$C_GREEN" "$line" "$C_RESET"
         printf '  %bSystem            : %s (Kernel: %s, Repo: %s)%b\n' "$C_WHITE" "$SYS_OS_NAME" "$SYS_KERNEL_VERSION" "$SYS_PKG_MANAGER" "$C_RESET"
+        if [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]; then
+            printf '  %bCVE Source        : %bIntranet / DMZ -> %s%b\n' "$C_WHITE" "$C_CYAN" "$SK_DMZ_URL" "$C_RESET"
+        else
+            printf '  %bCVE Source        : %bDirect Internet%b\n' "$C_WHITE" "$C_GREEN" "$C_RESET"
+        fi
         printf '  %bElapsed Time      : %s sec%b\n' "$C_DARKGRAY" "$elapsed_sec" "$C_RESET"
     else
         printf '%b          İŞLEM TAMAMLANDI - DİSTRO REPO & CVE ÇÖZÜM ÖZETİ             %b\n' "$C_WHITE" "$C_RESET"
         printf '%b%s%b\n' "$C_GREEN" "$line" "$C_RESET"
         printf '  %bSistem            : %s (Kernel: %s, Repo: %s)%b\n' "$C_WHITE" "$SYS_OS_NAME" "$SYS_KERNEL_VERSION" "$SYS_PKG_MANAGER" "$C_RESET"
+        if [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]; then
+            printf '  %bCVE Kaynağı       : %bİntranet / DMZ -> %s%b\n' "$C_WHITE" "$C_CYAN" "$SK_DMZ_URL" "$C_RESET"
+        else
+            printf '  %bCVE Kaynağı       : %bDoğrudan İnternet%b\n' "$C_WHITE" "$C_GREEN" "$C_RESET"
+        fi
         printf '  %bTamamlanma Süresi : %s sn%b\n' "$C_DARKGRAY" "$elapsed_sec" "$C_RESET"
     fi
     if [[ "${OPT_SKIP_CVE:-0}" -eq 0 && -n "${REPO_REFRESH_STATUS:-}" ]]; then
@@ -975,7 +992,7 @@ write_linux_execution_log() {
     {
         printf '%s\n' "$line"
         if is_en; then
-            printf 'SK-CHECKER (LINUX) v%s - EXECUTION REPORT\n' "${SK_VERSION:-2.2}"
+            printf 'SK-CHECKER (LINUX) v%s - EXECUTION REPORT\n' "${SK_VERSION:-3.0}"
             printf '%s\n' "$line"
             printf 'Date / Time        : %s\n' "$ts_human"
             printf 'Hostname           : %s\n' "$host_name"
@@ -984,11 +1001,16 @@ write_linux_execution_log() {
             printf 'Package Manager    : %s | Init: %s | Root: %s\n' "${SYS_PKG_MANAGER:-unknown}" "${SYS_INIT_SYSTEM:-unknown}" "$( [[ "${SYS_IS_ROOT:-0}" -eq 1 ]] && echo 'Yes' || echo 'No' )"
             printf 'Scan Duration      : %s s\n' "$elapsed_sec"
             printf 'Run Mode           : %s\n' "$mode_text"
+            if [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]; then
+                printf 'CVE Source         : Intranet / DMZ (%s)\n' "$SK_DMZ_URL"
+            else
+                printf 'CVE Source         : Direct Internet\n'
+            fi
             printf '\n%s\n' "$dash"
             printf '1. DISTRO REPO REFRESH & OS CVE SCAN\n'
             printf '%s\n' "$dash"
         else
-            printf 'SK-CHECKER (LINUX) v%s - İŞLEM RAPORU\n' "${SK_VERSION:-2.2}"
+            printf 'SK-CHECKER (LINUX) v%s - İŞLEM RAPORU\n' "${SK_VERSION:-3.0}"
             printf '%s\n' "$line"
             printf 'Tarih / Saat       : %s\n' "$ts_human"
             printf 'Ana Makine         : %s\n' "$host_name"
@@ -997,6 +1019,11 @@ write_linux_execution_log() {
             printf 'Paket Yöneticisi   : %s | Init: %s | Root: %s\n' "${SYS_PKG_MANAGER:-unknown}" "${SYS_INIT_SYSTEM:-unknown}" "$( [[ "${SYS_IS_ROOT:-0}" -eq 1 ]] && echo 'Evet' || echo 'Hayır' )"
             printf 'Tarama Süresi      : %s sn\n' "$elapsed_sec"
             printf 'Çalışma Modu       : %s\n' "$mode_text"
+            if [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]; then
+                printf 'CVE Kaynağı        : İntranet / DMZ (%s)\n' "$SK_DMZ_URL"
+            else
+                printf 'CVE Kaynağı        : Doğrudan İnternet\n'
+            fi
             printf '\n%s\n' "$dash"
             printf '1. DİSTRO REPO GÜNCELLEME VE OS CVE TARAMASI\n'
             printf '%s\n' "$dash"

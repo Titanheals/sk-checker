@@ -735,22 +735,32 @@ run_service_cve_scan() {
                 else
                     local safe_key
                     safe_key="$(printf '%s_%s' "$p_vendor" "$p_prod" | tr -c 'a-zA-Z0-9_-' '_')"
-                    nvd_file="${nvd_cache_dir}/${safe_key}.json"
+                    local is_dmz_nvd=0
+                    if [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]; then
+                        is_dmz_nvd=1
+                        nvd_file="${nvd_cache_dir}/dmz_${safe_key}.json"
+                    else
+                        nvd_file="${nvd_cache_dir}/${safe_key}.json"
+                    fi
 
                     if ! is_cache_fresh "$nvd_file"; then
                         if [[ "${SYS_HAS_HTTP:-0}" -eq 0 ]]; then
                             printf '%s: curl/wget bulunamadı\n' "$p_label" >> "${SK_WORKDIR}/nvd_errors.txt"
                             continue
                         fi
-                        # API anahtarı yoksa NVD rate limit (5 istek / 30 sn) için bekle (POSIX/BusyBox uyumlu tamsayı)
-                        if (( live_calls > 0 )) && [[ -z "${OPT_NVD_API_KEY:-}" ]]; then
-                            sleep 2
+                        local api_url="" api_hdr=""
+                        if [[ "$is_dmz_nvd" -eq 1 ]]; then
+                            api_url="${SK_DMZ_URL}/api/v1/nvd/cves?virtualMatchString=cpe%3A2.3%3Aa%3A${p_vendor}%3A${p_prod}&resultsPerPage=40"
+                        else
+                            # API anahtarı yoksa NVD rate limit (5 istek / 30 sn) için bekle (POSIX/BusyBox uyumlu tamsayı)
+                            if (( live_calls > 0 )) && [[ -z "${OPT_NVD_API_KEY:-}" ]]; then
+                                sleep 2
+                            fi
+                            api_url="https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=cpe%3A2.3%3Aa%3A${p_vendor}%3A${p_prod}&resultsPerPage=40"
+                            [[ -n "${OPT_NVD_API_KEY:-}" ]] && api_hdr="apiKey: ${OPT_NVD_API_KEY}"
                         fi
-                        local api_url="https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=cpe%3A2.3%3Aa%3A${p_vendor}%3A${p_prod}&resultsPerPage=40"
-                        local api_hdr=""
-                        [[ -n "${OPT_NVD_API_KEY:-}" ]] && api_hdr="apiKey: ${OPT_NVD_API_KEY}"
 
-                        log_verbose "NVD API sorgulanıyor: ${p_label} (${p_vendor}:${p_prod})..."
+                        log_verbose "NVD API sorgulanıyor: ${p_label} (${p_vendor}:${p_prod}) [${api_url}]..."
                         local tmp_nvd="${SK_WORKDIR}/nvd_tmp_${safe_key}.json"
                         if http_get "$api_url" "$tmp_nvd" "$api_hdr" 25 && [[ -s "$tmp_nvd" ]]; then
                             mv "$tmp_nvd" "$nvd_file"

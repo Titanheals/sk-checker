@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Get-DictValue {
@@ -39,15 +39,16 @@ function ConvertFrom-LargeJson {
         [string]$JsonText
     )
 
+    $clean = $JsonText.TrimStart([char]0xFEFF)
     if ($PSVersionTable.PSVersion.Major -ge 6) {
-        return ($JsonText | ConvertFrom-Json -AsHashtable)
+        return ($clean | ConvertFrom-Json -AsHashtable)
     }
 
     Add-Type -AssemblyName System.Web.Extensions
     $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
     $serializer.MaxJsonLength = [int]::MaxValue
     $serializer.RecursionLimit = 256
-    return $serializer.DeserializeObject($JsonText)
+    return $serializer.DeserializeObject($clean)
 }
 
 function Enable-Tls12 {
@@ -123,10 +124,19 @@ function Get-MsrcUpdatesList {
     param()
 
     Enable-Tls12
-    $url = 'https://api.msrc.microsoft.com/cvrf/v3.0/updates'
+    $isDmz = ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
+    $url = if ($isDmz) {
+        "$($env:SK_DMZ_URL.TrimEnd('/'))/api/v1/msrc/updates"
+    }
+    else {
+        'https://api.msrc.microsoft.com/cvrf/v3.0/updates'
+    }
     $headers = @{
         'Accept'     = 'application/json'
-        'User-Agent' = 'SkUpdater/2.2'
+        'User-Agent' = 'SkUpdater/3.0'
+    }
+    if ($isDmz -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_TOKEN)) {
+        $headers['X-Sk-Token'] = $env:SK_DMZ_TOKEN
     }
 
     Write-Verbose "MSRC güncelleme listesi indiriliyor: $url"
@@ -180,13 +190,15 @@ function Get-MsrcCvrfDocument {
         [switch]$NoCache
     )
 
+    $isDmz = ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
     $cacheFile = $null
     if ($CacheDir) {
         if (-not (Test-Path -Path $CacheDir)) {
             [void](New-Item -Path $CacheDir -ItemType Directory -Force)
         }
         $safeId = $ReleaseId -replace '[^a-zA-Z0-9\-_]', '_'
-        $cacheFile = Join-Path -Path $CacheDir -ChildPath "$safeId.json"
+        $prefix = if ($isDmz) { 'dmz_' } else { '' }
+        $cacheFile = Join-Path -Path $CacheDir -ChildPath "$prefix$safeId.json"
 
         if (-not $NoCache -and (Test-Path -Path $cacheFile)) {
             $fileInfo = Get-Item -Path $cacheFile
@@ -199,10 +211,18 @@ function Get-MsrcCvrfDocument {
     }
 
     Enable-Tls12
-    $url = "https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/$ReleaseId"
+    $url = if ($isDmz) {
+        "$($env:SK_DMZ_URL.TrimEnd('/'))/api/v1/msrc/cvrf/$ReleaseId"
+    }
+    else {
+        "https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/$ReleaseId"
+    }
     $headers = @{
         'Accept'     = 'application/json'
-        'User-Agent' = 'SkUpdater/2.2'
+        'User-Agent' = 'SkUpdater/3.0'
+    }
+    if ($isDmz -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_TOKEN)) {
+        $headers['X-Sk-Token'] = $env:SK_DMZ_TOKEN
     }
 
     Write-Verbose "MSRC CVRF belgesi indiriliyor: $url"

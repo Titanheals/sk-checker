@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # Sk Checker (Linux) - Dağıtım Repo CVE/Güncelleme, Servis ve Repo-Dışı Denetim
-# Sk Updater projesinin Linux dağıtımları için saf Bash ile yeniden yazımı (v2.2)
+# Sk Updater projesinin Linux dağıtımları için saf Bash ile yeniden yazımı (v3.0)
 # ==============================================================================
 
 # POSIX sh / dash / BusyBox ash ile yanlışlıkla çalıştırılırsa açık uyarı ver
@@ -24,7 +24,7 @@ export PYTHONIOENCODING=utf-8
 # Debian/RHEL non-root ve cron oturumlarında standart bin/sbin yollarının eksiksiz olmasını sağla
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH}"
 
-SK_VERSION="2.2"
+SK_VERSION="3.0"
 
 # Betik dizinini (symlink destekli) tespit et
 SOURCE="${BASH_SOURCE[0]}"
@@ -67,6 +67,12 @@ OPT_NO_RESTART=0
 OPT_SCHEDULE=0
 OPT_SCHEDULED_RUN=0
 OPT_SEND_MAIL=0
+OPT_DMZ_SERVER=""
+OPT_DMZ_TOKEN=""
+OPT_DIRECT_INTERNET=0
+OPT_DMZ_SERVER_MENU=0
+OPT_DMZ_SYNC=0
+OPT_DMZ_SERVE=0
 OPT_JSON=0
 OPT_VERBOSE=0
 SK_LANG="${SK_LANG:-tr}"
@@ -74,7 +80,7 @@ OPT_LANG_SET=0
 
 show_usage() {
     cat <<'EOF'
-Sk Checker (Linux) v2.2 - Distro Repo CVE/Güncelleme ve Servis Denetim Aracı
+Sk Checker (Linux) v3.0 - Distro Repo CVE/Güncelleme ve Servis Denetim Aracı
 
 KULLANIM:
   ./start.cmd [SEÇENEKLER]
@@ -109,6 +115,12 @@ SEÇENEKLER:
   --lang <tr|en>              Menü dilini belirler (tr: Türkçe, en: English).
   --schedule                  Crontab zamanlanmış görev ve isteğe bağlı SMTP kurulum sihirbazını açar.
   --send-mail                 Tarama tamamlandığında kayıtlı/doğrulanmış SMTP varsa raporu e-posta ile gönderir.
+  --dmz-server <IP[:PORT]>    İntranet / DMZ modu: CVE sorgularını belirtilen DMZ sunucusundan çeker.
+  --dmz-token <TOKEN>         DMZ sunucusu için isteğe bağlı X-Sk-Token kimlik doğrulama anahtarı.
+  --direct-internet           Kayıtlı DMZ ayarını yoksayarak doğrudan internet erişimi kullanır.
+  --dmz-server-menu           Merkezi DMZ CVE indirme ve HTTP ayna sunucu yönetim menüsünü açar.
+  --dmz-sync                  DMZ sunucusu için tüm CVE veritabanlarını (MSRC+OSV+NVD) indirir/günceller.
+  --dmz-serve                 DMZ HTTP ayna sunucusunu ön planda başlatır (systemd / servis kullanımı).
   --json                      Çıktıyı yapılandırılmış JSON formatında döndürür.
   -v, --verbose               Ayrıntılı tanılama mesajlarını gösterir.
   -h, --help                  Bu yardım metnini gösterir.
@@ -168,6 +180,14 @@ parse_args() {
             --schedule)             OPT_SCHEDULE=1 ;;
             --scheduled-run)        OPT_SCHEDULED_RUN=1; OPT_YES=1; OPT_SKIP_MENU=1 ;;
             --send-mail)            OPT_SEND_MAIL=1 ;;
+            --dmz-server)
+                shift; OPT_DMZ_SERVER="${1:-}" ;;
+            --dmz-token)
+                shift; OPT_DMZ_TOKEN="${1:-}" ;;
+            --direct-internet)      OPT_DIRECT_INTERNET=1 ;;
+            --dmz-server-menu)      OPT_DMZ_SERVER_MENU=1 ;;
+            --dmz-sync)             OPT_DMZ_SYNC=1 ;;
+            --dmz-serve)            OPT_DMZ_SERVE=1 ;;
             --json)                 OPT_JSON=1 ;;
             -v|--verbose)           OPT_VERBOSE=1 ;;
             -h|--help)
@@ -208,6 +228,8 @@ source "${SK_MODULES_DIR}/container_checker.sh"
 source "${SK_MODULES_DIR}/repo_updater.sh"
 # shellcheck source=modules/console_ui.sh
 source "${SK_MODULES_DIR}/console_ui.sh"
+# shellcheck source=modules/dmz.sh
+source "${SK_MODULES_DIR}/dmz.sh"
 # shellcheck source=modules/scheduler_smtp.sh
 source "${SK_MODULES_DIR}/scheduler_smtp.sh"
 
@@ -320,6 +342,24 @@ main() {
         fi
     fi
 
+    # Başsız DMZ Sunucu komutları (--dmz-sync / --dmz-serve)
+    if [[ "$OPT_DMZ_SYNC" -eq 1 ]]; then
+        run_linux_dmz_sync_cli
+        exit $?
+    fi
+    if [[ "$OPT_DMZ_SERVE" -eq 1 ]]; then
+        run_linux_dmz_serve_cli
+        exit $?
+    fi
+    if [[ "$OPT_DMZ_SERVER_MENU" -eq 1 ]]; then
+        if [[ "$is_interactive" -eq 1 && "$OPT_LANG_SET" -eq 0 && "$has_saved_lang" -eq 0 ]]; then
+            select_linux_language
+        fi
+        show_banner "$SK_VERSION"
+        run_linux_dmz_server_menu
+        exit 0
+    fi
+
     # Doğrudan --schedule ile çağrıldıysa ilk kurulumda dil seçimi + zamanlayıcı sihirbazı
     if [[ "$OPT_SCHEDULE" -eq 1 ]]; then
         if [[ "$is_interactive" -eq 1 && "$OPT_LANG_SET" -eq 0 && "$has_saved_lang" -eq 0 ]]; then
@@ -330,7 +370,7 @@ main() {
         exit 0
     fi
 
-    # Giriş dil seçimi (yalnızca ilk açılışta), banner, çalışma türü / dil değiştirme menüsü ve başlangıç onayı
+    # Giriş dil seçimi (yalnızca ilk açılışta), banner, çalışma türü / DMZ / dil değiştirme menüsü ve başlangıç onayı
     if [[ "$is_interactive" -eq 1 ]]; then
         if [[ "$OPT_YES" -eq 0 && "$OPT_LANG_SET" -eq 0 && "$has_saved_lang" -eq 0 ]]; then
             select_linux_language
@@ -347,6 +387,10 @@ main() {
                     run_linux_schedule_wizard
                     exit 0
                     ;;
+                dmz_server)
+                    run_linux_dmz_server_menu
+                    continue
+                    ;;
                 lang)
                     select_linux_language
                     continue
@@ -355,6 +399,11 @@ main() {
                     exit 0
                     ;;
                 once)
+                    if [[ "$OPT_DIRECT_INTERNET" -eq 0 && -z "$OPT_DMZ_SERVER" ]]; then
+                        if ! prompt_linux_network_mode "once"; then
+                            continue
+                        fi
+                    fi
                     if [[ "${SK_LANG:-tr}" == "en" ]]; then
                         if ! confirm_yes_no "Do you want to start the scan?" "Operation cancelled by user."; then
                             exit 0
@@ -368,6 +417,20 @@ main() {
                     ;;
             esac
         done
+    fi
+
+    # CLI / kayıtlı DMZ istemci yapılandırmasını aktif et
+    if [[ "$OPT_DIRECT_INTERNET" -eq 1 ]]; then
+        SK_NET_MODE="direct"
+        SK_DMZ_URL=""
+        SK_DMZ_TOKEN=""
+    elif [[ -n "$OPT_DMZ_SERVER" ]]; then
+        load_dmz_client_config || true
+        SK_NET_MODE="dmz"
+        SK_DMZ_URL="$(normalize_dmz_url "$OPT_DMZ_SERVER")"
+        [[ -n "$OPT_DMZ_TOKEN" ]] && SK_DMZ_TOKEN="$OPT_DMZ_TOKEN"
+    elif [[ "$is_interactive" -eq 0 || "$OPT_YES" -eq 1 ]]; then
+        load_dmz_client_config || true
     fi
 
     # Eşzamanlı çalışma / cron çakışmasını önle (çalışan örnek varsa temiz şekilde atla)

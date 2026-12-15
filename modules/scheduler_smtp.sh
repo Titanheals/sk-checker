@@ -1347,6 +1347,7 @@ install_linux_cron_job() {
     local cron_expr="$1"
     local with_mail="${2:-0}"
     local task_mode="${3:-scan_update}"
+    local dmz_url="${4:-}"
 
     local bash_bin
     bash_bin="$(command -v bash 2>/dev/null || echo '/usr/bin/env bash')"
@@ -1358,7 +1359,12 @@ install_linux_cron_job() {
         mode_flags="--skip-update-prompt"
     fi
 
-    local cron_line="${cron_expr} ${bash_bin} \"${SK_ROOT_DIR}/modules/sk-checker.sh\" -y --skip-menu --scheduled-run ${mode_flags}${mail_flag} >/dev/null 2>&1 ${SK_CRON_MARKER}"
+    local net_flag=" --direct-internet"
+    if [[ -n "$dmz_url" ]]; then
+        net_flag=" --dmz-server \"${dmz_url}\""
+    fi
+
+    local cron_line="${cron_expr} ${bash_bin} \"${SK_ROOT_DIR}/modules/sk-checker.sh\" -y --skip-menu --scheduled-run ${mode_flags}${net_flag}${mail_flag} >/dev/null 2>&1 ${SK_CRON_MARKER}"
 
     if ! has_cmd crontab; then
         if [[ "${SK_LANG:-tr}" == "en" ]]; then
@@ -1481,19 +1487,22 @@ get_linux_active_cron_job() {
     else
         SK_ACTIVE_CRON_SUMMARY="${f1} ${f2} ${f3} ${f4} ${f5}"
     fi
-    local mode_tag=""
+    local mode_tag="" net_tag=""
+    if [[ "$matched" =~ --dmz-server[[:space:]]+\"?([^[:space:]\"]+)\"? ]]; then
+        net_tag=" | DMZ: ${BASH_REMATCH[1]}"
+    fi
     if (( is_en_c == 1 )); then
         mode_tag="Scan + Update"
         if [[ "$matched" == *"--skip-update-prompt"* || "$matched" == *"--scan-only"* ]]; then
             mode_tag="Scan Only"
         fi
-        SK_ACTIVE_CRON_SUMMARY="${SK_ACTIVE_CRON_SUMMARY} | Mode: ${mode_tag}"
+        SK_ACTIVE_CRON_SUMMARY="${SK_ACTIVE_CRON_SUMMARY} | Mode: ${mode_tag}${net_tag}"
     else
         mode_tag="Tarama + Güncelleme"
         if [[ "$matched" == *"--skip-update-prompt"* || "$matched" == *"--scan-only"* ]]; then
             mode_tag="Sadece Tarama"
         fi
-        SK_ACTIVE_CRON_SUMMARY="${SK_ACTIVE_CRON_SUMMARY} | Mod: ${mode_tag}"
+        SK_ACTIVE_CRON_SUMMARY="${SK_ACTIVE_CRON_SUMMARY} | Mod: ${mode_tag}${net_tag}"
     fi
     return 0
 }
@@ -1505,6 +1514,9 @@ run_linux_schedule_wizard() {
 
     while true; do
         load_smtp_config || true
+        if declare -F load_dmz_client_config >/dev/null 2>&1; then
+            load_dmz_client_config || true
+        fi
         local has_active_job=0
         if get_linux_active_cron_job; then
             has_active_job=1
@@ -1528,6 +1540,19 @@ run_linux_schedule_wizard() {
                 printf '  %bActive Task : %bNo scheduled task installed%b\n' "$C_GRAY" "$C_DARKGRAY" "$C_RESET"
             else
                 printf '  %bMevcut Görev: %bKurulu zamanlanmış görev yok%b\n' "$C_GRAY" "$C_DARKGRAY" "$C_RESET"
+            fi
+        fi
+        if [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]; then
+            if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                printf '  %bCVE Source  : %bIntranet / DMZ -> %s%b\n' "$C_GRAY" "$C_CYAN" "$SK_DMZ_URL" "$C_RESET"
+            else
+                printf '  %bCVE Kaynağı : %bİntranet / DMZ -> %s%b\n' "$C_GRAY" "$C_CYAN" "$SK_DMZ_URL" "$C_RESET"
+            fi
+        else
+            if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                printf '  %bCVE Source  : %bDirect Internet%b\n' "$C_GRAY" "$C_GREEN" "$C_RESET"
+            else
+                printf '  %bCVE Kaynağı : %bDoğrudan İnternet%b\n' "$C_GRAY" "$C_GREEN" "$C_RESET"
             fi
         fi
         if is_mail_config_active; then
@@ -1777,6 +1802,13 @@ run_linux_schedule_wizard() {
     done
     printf '\n'
 
+    # Ağ erişimi / DMZ modu seçimi (doğrudan internet mi, DMZ sunucusu mu?)
+    if declare -F prompt_linux_network_mode >/dev/null 2>&1; then
+        if ! prompt_linux_network_mode "schedule"; then
+            return 0
+        fi
+    fi
+
     # E-posta (SMTP / Graph) kurulum ve doğrulama sorusu (mevcut doğrulanmış ayar varsa doğrudan kullanım öner)
     load_smtp_config || true
     if is_mail_config_active; then
@@ -1813,7 +1845,12 @@ run_linux_schedule_wizard() {
     local mail_flag_on=0
     is_mail_config_active && mail_flag_on=1
 
-    if install_linux_cron_job "$cron_expr" "$mail_flag_on" "$task_mode"; then
+    local dmz_cron_arg=""
+    if [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]; then
+        dmz_cron_arg="$SK_DMZ_URL"
+    fi
+
+    if install_linux_cron_job "$cron_expr" "$mail_flag_on" "$task_mode" "$dmz_cron_arg"; then
         printf '%b%s%b\n' "$C_GREEN" "$line" "$C_RESET"
         if (( is_en_w == 1 )); then
             if [[ "$is_modify" -eq 1 ]]; then
@@ -1831,6 +1868,11 @@ run_linux_schedule_wizard() {
                 printf '  %bTask Mode       : %s (No package/container updates applied)%b\n' "$C_CYAN" "$task_mode_label" "$C_RESET"
             else
                 printf '  %bTask Mode       : %s (Scan + Package/Container Update + Verify + Rescan)%b\n' "$C_GREEN" "$task_mode_label" "$C_RESET"
+            fi
+            if [[ -n "$dmz_cron_arg" ]]; then
+                printf '  %bCVE Source      : Intranet / DMZ -> %s%b\n' "$C_CYAN" "$dmz_cron_arg" "$C_RESET"
+            else
+                printf '  %bCVE Source      : Direct Internet%b\n' "$C_GREEN" "$C_RESET"
             fi
             printf '  %bLogs Directory  : %s%b\n' "$C_CYAN" "${SK_LOG_DIR:-${SK_ROOT_DIR}/logs}" "$C_RESET"
             if is_mail_config_active; then
@@ -1859,6 +1901,11 @@ run_linux_schedule_wizard() {
                 printf '  %bGörev Modu      : %s (Paket/konteyner güncellemesi yapılmaz)%b\n' "$C_CYAN" "$task_mode_label" "$C_RESET"
             else
                 printf '  %bGörev Modu      : %s (Tarama + Paket/Konteyner Güncelleme + Doğrulama + Yeniden Tarama)%b\n' "$C_GREEN" "$task_mode_label" "$C_RESET"
+            fi
+            if [[ -n "$dmz_cron_arg" ]]; then
+                printf '  %bCVE Kaynağı     : İntranet / DMZ -> %s%b\n' "$C_CYAN" "$dmz_cron_arg" "$C_RESET"
+            else
+                printf '  %bCVE Kaynağı     : Doğrudan İnternet%b\n' "$C_GREEN" "$C_RESET"
             fi
             printf '  %bLog Klasörü     : %s%b\n' "$C_CYAN" "${SK_LOG_DIR:-${SK_ROOT_DIR}/logs}" "$C_RESET"
             if is_mail_config_active; then

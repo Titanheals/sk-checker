@@ -1,11 +1,14 @@
-# Çalışma zamanı önbellekleri, yerel SMTP ayarları ve indirilen dosyalar
+# Çalışma zamanı önbellekleri, yerel SMTP ayarları, DMZ CVE deposu ve indirilen dosyalar
 cache/
 downloads/
 config/
+dmz-data/
 
 # IDE ve işletim sistemi geçici dosyaları
 .vscode/
 .DS_Store
 Thumbs.db
+__pycache__/
+*.pyc
 *.tmp
 *.log

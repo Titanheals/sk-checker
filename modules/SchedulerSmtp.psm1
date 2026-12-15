@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Get-SkSmtpConfigPath {
@@ -1295,6 +1295,8 @@ function Register-SkScheduledTask {
         [Parameter()][int]$DayOfMonth = 1,
         [Parameter()][bool]$WithMail = $false,
         [Parameter()][ValidateSet('ScanAndUpdate', 'ScanOnly')][string]$TaskMode = 'ScanAndUpdate',
+        [Parameter()][string]$DmzServer = '',
+        [Parameter()][switch]$DirectInternet,
         [Parameter()][string]$TaskName = 'Sk-Checker-Scheduled-Scan',
         [Parameter()][switch]$NoElevate
     )
@@ -1302,13 +1304,20 @@ function Register-SkScheduledTask {
     $psExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $scriptPath = Join-Path -Path $RootDir -ChildPath 'modules\sk-checker.ps1'
     $mailArg = if ($WithMail) { ' -SendMail' } else { '' }
+    $netArg = if (-not [string]::IsNullOrWhiteSpace($DmzServer)) {
+        " -DmzServer `"$DmzServer`""
+    }
+    elseif ($DirectInternet) {
+        ' -DirectInternet'
+    }
+    else { '' }
     $modeArgs = if ($TaskMode -eq 'ScanOnly') {
         '-Yes -SkipMenu -ScheduledRun -SkipUpdatePrompt'
     }
     else {
         '-Yes -SkipMenu -ScheduledRun -AutoInstall -AutoUpdateContainers -NoRestart'
     }
-    $psArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`" $modeArgs$mailArg"
+    $psArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`" $modeArgs$netArg$mailArg"
 
     # Eski CurrentUser DPAPI ile kaydedilmiş smtp.json varsa LocalMachine DPAPI'ye (LMDPAPI:) otomatik yükselt
     # ki NT AUTHORITY\SYSTEM görevi şifreyi sorunsuz çözebilsin
@@ -1351,6 +1360,8 @@ function Register-SkScheduledTask {
         $rootEsc = $RootDir.Replace("'", "''")
         $taskEsc = $TaskName.Replace("'", "''")
         $resEsc = $resultJson.Replace("'", "''")
+        $dmzEsc = $DmzServer.Replace("'", "''")
+        $directLit = if ($DirectInternet) { ' -DirectInternet' } else { '' }
         $withMailLit = if ($WithMail) { '$true' } else { '$false' }
 
         $helperCode = @"
@@ -1359,7 +1370,7 @@ try {
     `$raw = [System.IO.File]::ReadAllText('$modPathEsc', [System.Text.Encoding]::UTF8)
     `$mod = New-Module -Name 'SchedulerSmtp' -ScriptBlock ([scriptblock]::Create(`$raw))
     `$null = Import-Module -ModuleInfo `$mod -Force -Global -Verbose:`$false
-    `$r = Register-SkScheduledTask -RootDir '$rootEsc' -Frequency '$Frequency' -Hour $Hour -Minute $Minute -DayOfWeek $DayOfWeek -DayOfMonth $DayOfMonth -WithMail $withMailLit -TaskMode '$TaskMode' -TaskName '$taskEsc' -NoElevate
+    `$r = Register-SkScheduledTask -RootDir '$rootEsc' -Frequency '$Frequency' -Hour $Hour -Minute $Minute -DayOfWeek $DayOfWeek -DayOfMonth $DayOfMonth -WithMail $withMailLit -TaskMode '$TaskMode' -DmzServer '$dmzEsc'$directLit -TaskName '$taskEsc' -NoElevate
     `$json = `$r | ConvertTo-Json -Depth 4
     [System.IO.File]::WriteAllText('$resEsc', `$json, [System.Text.Encoding]::UTF8)
 }
@@ -1655,12 +1666,16 @@ function Get-SkScheduledTaskStatus {
         catch { }
 
         $modeTag = if ($isEnSt) { 'Scan + Update' } else { 'Tarama + Güncelleme' }
+        $dmzTag = ''
         try {
             $acts = $task.Definition.Actions
             if ($acts -and $acts.Count -gt 0) {
                 $aArgs = [string]$acts.Item(1).Arguments
                 if ($aArgs -match '-SkipUpdatePrompt') {
                     $modeTag = if ($isEnSt) { 'Scan Only' } else { 'Sadece Tarama' }
+                }
+                if ($aArgs -match '-DmzServer\s+"?([^\s"]+)"?') {
+                    $dmzTag = " | DMZ: $($Matches[1])"
                 }
             }
         }
@@ -1670,7 +1685,7 @@ function Get-SkScheduledTaskStatus {
         return [PSCustomObject]@{
             Exists  = $true
             Enabled = [bool]$task.Enabled
-            Summary = if ($runAsLabel) { "$summary | ${modeLbl}: $modeTag [$runAsLabel]" } else { "$summary | ${modeLbl}: $modeTag" }
+            Summary = if ($runAsLabel) { "$summary | ${modeLbl}: $modeTag$dmzTag [$runAsLabel]" } else { "$summary | ${modeLbl}: $modeTag$dmzTag" }
             RunAs   = $runAsLabel
             Mode    = $modeTag
         }
@@ -1699,6 +1714,7 @@ function Invoke-WindowsScheduleWizard {
     while ($true) {
         $existingSmtp = Get-SkSmtpConfig -RootDir $RootDir
         $taskStatus = Get-SkScheduledTaskStatus
+        $existingDmz = if (Get-Command -Name 'Get-SkDmzClientConfig' -ErrorAction SilentlyContinue) { Get-SkDmzClientConfig -RootDir $RootDir } else { $null }
         Write-Host $line -ForegroundColor Cyan
         Write-Host $(if ($isEn) { '            SCHEDULED TASK SETUP (WINDOWS TASK SCHEDULER)               ' } else { '         ZAMANLANMIŞ GÖREV KURULUMU (WINDOWS TASK SCHEDULER)           ' }) -ForegroundColor White
         Write-Host $line -ForegroundColor Cyan
@@ -1709,6 +1725,14 @@ function Invoke-WindowsScheduleWizard {
         else {
             Write-Host $(if ($isEn) { '  Active Task : ' } else { '  Mevcut Görev: ' }) -NoNewline -ForegroundColor Gray
             Write-Host $(if ($isEn) { 'No scheduled task installed' } else { 'Kurulu zamanlanmış görev yok' }) -ForegroundColor DarkGray
+        }
+        if ($existingDmz -and $existingDmz.NetMode -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($existingDmz.DmzUrl)) {
+            Write-Host $(if ($isEn) { '  CVE Source  : ' } else { '  CVE Kaynağı : ' }) -NoNewline -ForegroundColor Gray
+            Write-Host ("{0} -> {1}" -f $(if ($isEn) { 'Intranet / DMZ' } else { 'İntranet / DMZ' }), $existingDmz.DmzUrl) -ForegroundColor Cyan
+        }
+        else {
+            Write-Host $(if ($isEn) { '  CVE Source  : ' } else { '  CVE Kaynağı : ' }) -NoNewline -ForegroundColor Gray
+            Write-Host $(if ($isEn) { 'Direct Internet' } else { 'Doğrudan İnternet' }) -ForegroundColor Green
         }
         if (Test-SkMailConfigActive -Config $existingSmtp) {
             Write-Host $(if ($isEn) { '  Email       : ' } else { '  Mevcut Mail : ' }) -NoNewline -ForegroundColor Gray
@@ -1927,6 +1951,18 @@ function Invoke-WindowsScheduleWizard {
         if ($tmTrim -in @('1', '2')) { Write-Host ''; break }
     }
 
+    # Ağ erişimi / DMZ modu seçimi (doğrudan internet mi, DMZ sunucusu mu?)
+    $dmzServerArg = ''
+    $directNetArg = $true
+    if (Get-Command -Name 'Select-SkNetworkMode' -ErrorAction SilentlyContinue) {
+        $netChoice = Select-SkNetworkMode -RootDir $RootDir -Context 'Schedule'
+        if ($null -eq $netChoice) { return }
+        if ($netChoice.NetMode -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($netChoice.DmzUrl)) {
+            $dmzServerArg = $netChoice.DmzUrl
+            $directNetArg = $false
+        }
+    }
+
     $existingSmtp = Get-SkSmtpConfig -RootDir $RootDir
     $smtpRes = $null
     if (Test-SkMailConfigActive -Config $existingSmtp) {
@@ -1967,7 +2003,9 @@ function Invoke-WindowsScheduleWizard {
         -DayOfWeek $dow `
         -DayOfMonth $dom `
         -WithMail ([bool]$smtpRes.Enabled) `
-        -TaskMode $taskMode
+        -TaskMode $taskMode `
+        -DmzServer $dmzServerArg `
+        -DirectInternet:$directNetArg
 
     if ($regRes.Success) {
         $timeFmt = '{0:D2}:{1:D2}' -f $hh, $mm
@@ -1993,6 +2031,12 @@ function Invoke-WindowsScheduleWizard {
             }
             else {
                 Write-Host ("  Task Mode       : {0} (Scan + KB/Service/Container Update + Verify + Rescan)" -f $taskModeLabel) -ForegroundColor Green
+            }
+            if (-not [string]::IsNullOrWhiteSpace($dmzServerArg)) {
+                Write-Host ("  CVE Source      : Intranet / DMZ -> {0}" -f $dmzServerArg) -ForegroundColor Cyan
+            }
+            else {
+                Write-Host '  CVE Source      : Direct Internet' -ForegroundColor Green
             }
             Write-Host ("  Logs Directory  : {0}" -f (Join-Path -Path $RootDir -ChildPath 'logs')) -ForegroundColor Cyan
             if ($smtpRes.Enabled) {
@@ -2028,6 +2072,12 @@ function Invoke-WindowsScheduleWizard {
             }
             else {
                 Write-Host ("  Görev Modu      : {0} (Tarama + KB/Servis/Konteyner Güncelleme + Doğrulama + Yeniden Tarama)" -f $taskModeLabel) -ForegroundColor Green
+            }
+            if (-not [string]::IsNullOrWhiteSpace($dmzServerArg)) {
+                Write-Host ("  CVE Kaynağı     : İntranet / DMZ -> {0}" -f $dmzServerArg) -ForegroundColor Cyan
+            }
+            else {
+                Write-Host '  CVE Kaynağı     : Doğrudan İnternet' -ForegroundColor Green
             }
             Write-Host ("  Log Klasörü     : {0}" -f (Join-Path -Path $RootDir -ChildPath 'logs')) -ForegroundColor Cyan
             if ($smtpRes.Enabled) {

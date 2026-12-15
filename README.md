@@ -1,27 +1,27 @@
 **Dil / Language:** **Türkçe** | [English](README.en.md)
 
-# Sk Checker v2.2 (Linux & Windows)
+# Sk Checker v3.0 (Linux & Windows)
 
 **Sk Checker**, hem **Linux** hem de **Windows** sistemler için güvenlik açığı (CVE), işletim sistemi ve 3. parti servis güncellemesi, konteyner/Kubernetes denetimi, otomatik zamanlanmış görev ve SMTP / Microsoft Graph API e-posta raporlaması sunan **tek depolu (monorepo), çapraz platform** bir CLI aracıdır.
 
 ---
 
-## Tek Depo, İki Bağımsız Sürüm (`v2.2`)
+## Tek Depo, İki Bağımsız Sürüm (`v3.0`)
 
 Her iki işletim sistemi sürümü tek bir Git deposu altında yer alır ancak çalışma zamanında birbirinden **tamamen bağımsız** olarak çalışır:
 
 | Platform | Çalıştırılacak Dosya | Modüller | Çalışma Zamanı |
 | :--- | :--- | :--- | :--- |
 | **Tek Başlatıcı (Önerilen)** | `./start.cmd` (Linux) / `.\start.cmd` (Windows) | `start.cmd` → `modules/sk-checker.sh` veya `modules/sk-checker.ps1` | İşletim sistemini otomatik tespit eder (seçim sormaz) |
-| **Linux (`v2.2`)** | `./start.cmd` (veya `./modules/sk-checker.sh`) | `modules/*.sh` | Saf Bash 4+ ve standart Linux CLI araçları |
-| **Windows (`v2.2`)** | `.\start.cmd` (veya `.\modules\sk-checker.ps1`) | `modules/*.psm1` | Windows PowerShell 5.1+ / PowerShell 7+ |
+| **Linux (`v3.0`)** | `./start.cmd` (veya `./modules/sk-checker.sh`) | `modules/*.sh` | Saf Bash 4+ ve standart Linux CLI araçları |
+| **Windows (`v3.0`)** | `.\start.cmd` (veya `.\modules\sk-checker.ps1`) | `modules/*.psm1` | Windows PowerShell 5.1+ / PowerShell 7+ |
 
 - Linux ortamında yalnızca `modules/sk-checker.sh` ve `modules/*.sh` dosyaları kullanılır; PowerShell gerektirmez.
 - Windows ortamında yalnızca `modules/sk-checker.ps1` ve `modules/*.psm1` dosyaları kullanılır; Bash/WSL gerektirmez.
 - Her işlem sonunda tarih-saatli işlem raporları **`logs/`** klasörüne kaydedilir:
   - Linux: `logs/sk-checker-linux-YYYY-MM-DD_HH-MM-SS.log`
   - Windows: `logs/sk-checker-windows-YYYY-MM-DD_HH-MM-SS.log`
-- `cache/`, `downloads/`, `config/` ve `*.log` dosyaları `.gitignore` ile Git takibi dışında tutulur (`logs/.gitkeep` dizini korur).
+- `cache/`, `downloads/`, `config/`, `dmz-data/` ve `*.log` dosyaları `.gitignore` ile Git takibi dışında tutulur (`logs/.gitkeep` dizini korur).
 
 ### Proje Dizin Yapısı
 
@@ -30,30 +30,34 @@ skchecker/
 ├── start.cmd                       # Çapraz platform otomatik başlatıcı (Linux/Windows oto-tespit)
 ├── logs/                           # Tarih-saatli işlem raporları (.log) ve hata kayıtları
 │   └── .gitkeep
-├── config/                         # Yerel SMTP / Microsoft Graph ayarları (Git dışı)
+├── config/                         # Yerel SMTP/Graph, dil ve DMZ istemci/sunucu ayarları (Git dışı)
+├── dmz-data/                       # DMZ sunucu modunda indirilen MSRC/OSV/NVD/KB deposu (Git dışı)
 ├── modules/
-│   ├── sk-checker.sh               # Linux ana giriş betiği (Bash - v2.2)
-│   ├── sk-checker.ps1              # Windows ana giriş betiği (PowerShell - v2.2)
+│   ├── sk-checker.sh               # Linux ana giriş betiği (Bash - v3.0)
+│   ├── sk-checker.ps1              # Windows ana giriş betiği (PowerShell - v3.0)
 │   ├── start_launcher.sh           # Linux başlatıcı yardımcısı (start.cmd tarafından çağrılır)
 │   ├── StartLauncher.ps1           # Windows başlatıcı yardımcısı
 │   ├── common.sh                   # Linux ortak yardımcılar ve HTTP/sürüm fonksiyonları
 │   ├── system_info.sh              # Linux dağıtım, çekirdek, mimari, init ve reboot tespiti
-│   ├── cve_checker.sh              # Linux distro repo & OSV.dev CVE taraması
-│   ├── service_checker.sh          # Linux servis envanteri, maruziyet ve NVD API v2.0 analizi
+│   ├── cve_checker.sh              # Linux distro repo & OSV.dev / DMZ CVE taraması
+│   ├── service_checker.sh          # Linux servis envanteri, maruziyet ve NVD / DMZ analizi
 │   ├── container_checker.sh        # Linux Docker/Podman/containerd/K8s CVE tarama & oto-güncelleme
 │   ├── repo_updater.sh             # Linux hedefli CVE güncelleyici, servis restart ve sağlık doğrulama
+│   ├── dmz.sh                      # Linux DMZ istemci yapılandırma ve DMZ sunucu yönetim menüsü
+│   ├── dmz_server.py               # Linux sıfır-bağımlılıklı DMZ CVE senkronizasyon & HTTP ayna sunucusu
 │   ├── scheduler_smtp.sh           # Linux Crontab zamanlayıcı, SMTP & Microsoft Graph e-posta modülü
 │   ├── console_ui.sh               # Linux yeşil banner, etkileşimli menü, JSON ve logs/ raporu
 │   ├── SystemInfo.psm1             # Windows sürüm, Build ve UBR tespiti
-│   ├── CveChecker.psm1             # Windows MSRC CVRF v3.0 CVE/KB analizi
-│   ├── ServiceCveChecker.psm1      # Windows Win32 servis envanteri ve NVD API v2.0 analizi
+│   ├── CveChecker.psm1             # Windows MSRC CVRF v3.0 / DMZ CVE/KB analizi
+│   ├── ServiceCveChecker.psm1      # Windows Win32 servis envanteri ve NVD / DMZ analizi
 │   ├── ContainerChecker.psm1       # Windows Docker/Podman/K8s CVE tarama & oto-güncelleme
-│   ├── CatalogUpdater.psm1         # Windows KB / Microsoft Update Catalog & 3. parti güncelleyici
+│   ├── CatalogUpdater.psm1         # Windows KB / Microsoft Update Catalog (DMZ röle destekli) güncelleyici
 │   ├── RemoteScanner.psm1          # Windows çoklu IP paralel WinRM uzak tarama modülü
+│   ├── DmzServer.psm1              # Windows saf .NET DMZ CVE senkronizasyon & HTTP ayna sunucusu
 │   ├── SchedulerSmtp.psm1          # Windows SYSTEM Task Scheduler, LMDPAPI SMTP & Microsoft Graph modülü
 │   └── ConsoleUI.psm1              # Windows yeşil banner, etkileşimli menü ve logs/ raporu
-├── .gitattributes                  # .sh ve start.cmd için LF, .ps1/.psm1 için CRLF koruması
-├── .gitignore                      # cache/, downloads/, config/ ve *.log hariç tutar
+├── .gitattributes                  # .sh, .py ve start.cmd için LF, .ps1/.psm1 için CRLF koruması
+├── .gitignore                      # cache/, downloads/, config/, dmz-data/ ve *.log hariç tutar
 ├── README.md                       # Türkçe dokümantasyon
 └── README.en.md                    # İngilizce dokümantasyon (English documentation)
 ```
@@ -64,9 +68,24 @@ skchecker/
 
 ### 0. Çoklu Dil Desteği (Türkçe & English)
 - İlk açılışta dil seçimi (`[1] Türkçe`, `[2] English`) sorulur ve tercih **`config/lang.conf`** dosyasına kaydedilir.
-- Sonraki açılışlarda aktif dil doğrudan gösterilir ve başlangıç menüsündeki **`[3] Dil Değiştir / Change Language`** seçeneğiyle istenildiği zaman değiştirilebilir.
+- Sonraki açılışlarda aktif dil doğrudan gösterilir ve başlangıç menüsündeki **`[4] Dil Değiştir / Change Language`** seçeneğiyle istenildiği zaman değiştirilebilir.
 - Seçilen dil tüm etkileşimli menülere, `.log` raporlarına ve zamanlanmış görev e-posta bildirimlerine (konu, restart uyarısı ve rapor gövdesi) otomatik uygulanır.
 - Komut satırından oturum bazlı geçersiz kılınabilir: Linux'ta `--lang en` / `--lang tr`, Windows'ta `-Language en` / `-Language tr`.
+
+### 0.5 İntranet / DMZ Modu (İnternetsiz Ortamlar İçin Merkezi CVE Sunucusu)
+İnternet erişimi olmayan kapalı (intranet / air-gapped) sunucular için **hem Linux hem Windows** üzerinde yerleşik çalışan **DMZ Merkezi CVE Sunucusu** ve **İstemci DMZ Modu** desteklenir:
+
+- **Çapraz Platform Uyumluluk**: Linux DMZ sunucusu (`modules/dmz_server.py`, yalnızca standart Python 3 kütüphanesi — harici paket gerekmez) ve Windows DMZ sunucusu (`modules/DmzServer.psm1`, saf `.NET TcpListener` — `http.sys` URLACL gerekmez) **birebir aynı REST API sözleşmesini** (`/api/v1/*`, varsayılan port `8787`, isteğe bağlı `X-Sk-Token` doğrulaması) sunar. Linux bir DMZ sunucusu Windows istemcilere, Windows bir DMZ sunucusu Linux istemcilere sorunsuz hizmet verir.
+- **DMZ Sunucusunun İndirdiği Veritabanları (`dmz-data/`)**:
+  - **Windows MSRC CVRF v3.0**: `updates.json` + son 12 ay (yapılandırılabilir) aylık CVRF bültenleri.
+  - **Linux & Konteyner OSV.dev**: `Ubuntu`, `Debian`, `Alpine`, `AlmaLinux`, `Rocky Linux`, `Red Hat`, `SUSE`, `openSUSE` toplu `all.zip` arşivleri (ETag destekli hızlı güncelleme ve yerel sürüm aralığı eşleştirme).
+  - **3. Parti Servis NVD API v2.0**: Linux ve Windows bilinen 3. parti servis CPE kataloğunun tamamı (+ isteğe bağlı NVD API Key desteği).
+  - **Windows KB (`.msu`/`.cab`) Önbellek & Röle**: İntranet Windows istemcileri için Microsoft Update Catalog araması ve `.msu`/`.cab` paketlerini (SSRF korumalı Microsoft CDN izin listesiyle) indirip önbellekleyerek dağıtır.
+- **İstemci Akışı (Tek Seferlik & Zamanlanmış Görev)**:
+  - Hem tek seferlik çalıştırmada hem zamanlanmış görev kurulumunda öncelikle **doğrudan internet erişimi olup olmadığı** sorulur.
+  - `[1] Evet — Doğrudan İnternet` seçilirse CVE'ler doğrudan MSRC / OSV.dev / NVD'den çekilir.
+  - `[2] Hayır — İntranet / DMZ Modu` seçilirse DMZ sunucu IP/URL (`10.10.20.5` → otomatik `http://10.10.20.5:8787`) ve varsa API Token girilir, `/api/v1/health` ile canlı doğrulanır ve ayar `config/dmz.conf` (Linux) / `config/dmz.json` (Windows, `LocalMachine` DPAPI şifreli) dosyasına kaydedilir.
+- **Otomatik Periyodik DMZ Senkronizasyonu**: Başlangıç menüsündeki **`[3] DMZ Sunucu Modu`** üzerinden tek tıkla tam CVE indirme, arka plan HTTP sunucu başlatma/durdurma, Linux `systemd` servisi / Windows Güvenlik Duvarı & URLACL yapılandırması ve günlük/6 saatlik otomatik CVE senkronizasyon görevi (`crontab` / `Task Scheduler`) kurulabilir.
 
 ### 1. Akıllı E-Posta Raporlama (Klasik SMTP & Microsoft Graph API)
 - **Çift Sağlayıcı Desteği**:
@@ -148,6 +167,15 @@ sudo ./start.cmd
 # Doğrudan Crontab + E-Posta (SMTP / Microsoft Graph) kurulum sihirbazı
 sudo ./start.cmd --schedule
 
+# DMZ Sunucu Modu (merkezi CVE indirme ve HTTP ayna sunucusu yönetimi)
+sudo ./start.cmd --dmz-server-menu
+
+# Başsız DMZ CVE senkronizasyonu (cron / otomasyon için)
+./start.cmd --dmz-sync
+
+# İntranet istemcisini doğrudan belirtilen DMZ sunucusuyla çalıştırma
+sudo ./start.cmd -y --dmz-server 10.10.20.5:8787 --dmz-token "GizliToken"
+
 # Repo yenilemeden (çevrimdışı / mevcut önbellekle) çalıştırma
 ./start.cmd --no-refresh-repo
 
@@ -210,6 +238,15 @@ sudo ./start.cmd -y --skip-menu --json
 
 # Doğrudan Task Scheduler + E-Posta (SMTP / Microsoft Graph) kurulum sihirbazı
 .\start.cmd -Schedule
+
+# DMZ Sunucu Modu (merkezi CVE indirme ve Windows HTTP ayna sunucusu yönetimi)
+.\start.cmd -DmzServerMenu
+
+# Başsız DMZ CVE senkronizasyonu (Task Scheduler / otomasyon için)
+.\start.cmd -DmzSync
+
+# İntranet istemcisini doğrudan belirtilen DMZ sunucusuyla çalıştırma
+.\start.cmd -Yes -DmzServer '10.10.20.5:8787' -DmzToken 'GizliToken'
 
 # Uzak mod: IP adreslerini virgülle girme + kullanıcı adı/şifreyi elle girme
 .\start.cmd -Remote

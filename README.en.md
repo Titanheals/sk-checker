@@ -1,27 +1,27 @@
 **Language / Dil:** [Türkçe](README.md) | **English**
 
-# Sk Checker v2.2 (Linux & Windows)
+# Sk Checker v3.0 (Linux & Windows)
 
 **Sk Checker** is a **single-repository (monorepo), cross-platform** CLI tool for both **Linux** and **Windows** that audits CVEs, applies targeted OS and 3rd-party service security updates, scans and safely updates containers/Kubernetes workloads, manages automated scheduled tasks, and sends SMTP / Microsoft Graph API email reports.
 
 ---
 
-## Single Repository, Two Independent Editions (`v2.2`)
+## Single Repository, Two Independent Editions (`v3.0`)
 
 Both OS editions live in the same Git repository while running **completely independently** at runtime:
 
 | Platform | Entry Command | Modules | Runtime |
 | :--- | :--- | :--- | :--- |
 | **Unified Launcher (Recommended)** | `./start.cmd` (Linux) / `.\start.cmd` (Windows) | `start.cmd` → `modules/sk-checker.sh` or `modules/sk-checker.ps1` | Auto-detects OS (no platform menu) |
-| **Linux (`v2.2`)** | `./start.cmd` (or `./modules/sk-checker.sh`) | `modules/*.sh` | Pure Bash 4+ and standard Linux CLI tools |
-| **Windows (`v2.2`)** | `.\start.cmd` (or `.\modules\sk-checker.ps1`) | `modules/*.psm1` | Windows PowerShell 5.1+ / PowerShell 7+ |
+| **Linux (`v3.0`)** | `./start.cmd` (or `./modules/sk-checker.sh`) | `modules/*.sh` | Pure Bash 4+ and standard Linux CLI tools |
+| **Windows (`v3.0`)** | `.\start.cmd` (or `.\modules\sk-checker.ps1`) | `modules/*.psm1` | Windows PowerShell 5.1+ / PowerShell 7+ |
 
 - On Linux, only `modules/sk-checker.sh` and `modules/*.sh` are used; PowerShell is not required.
 - On Windows, only `modules/sk-checker.ps1` and `modules/*.psm1` are used; Bash/WSL is not required.
 - Every run saves a timestamped execution report into **`logs/`**:
   - Linux: `logs/sk-checker-linux-YYYY-MM-DD_HH-MM-SS.log`
   - Windows: `logs/sk-checker-windows-YYYY-MM-DD_HH-MM-SS.log`
-- `cache/`, `downloads/`, `config/`, and `*.log` files are excluded from Git via `.gitignore` (`logs/.gitkeep` preserves the directory).
+- `cache/`, `downloads/`, `config/`, `dmz-data/`, and `*.log` files are excluded from Git via `.gitignore` (`logs/.gitkeep` preserves the directory).
 
 ### Project Structure
 
@@ -30,30 +30,34 @@ skchecker/
 ├── start.cmd                       # Cross-platform auto-launcher (auto-detects Linux/Windows)
 ├── logs/                           # Timestamped execution reports (.log) and error logs
 │   └── .gitkeep
-├── config/                         # Local email (SMTP/Graph) and language settings (Git-ignored)
+├── config/                         # Local email (SMTP/Graph), language, and DMZ settings (Git-ignored)
+├── dmz-data/                       # Central MSRC/OSV/NVD/KB mirror repository in DMZ mode (Git-ignored)
 ├── modules/
-│   ├── sk-checker.sh               # Linux main entry script (Bash - v2.2)
-│   ├── sk-checker.ps1              # Windows main entry script (PowerShell - v2.2)
+│   ├── sk-checker.sh               # Linux main entry script (Bash - v3.0)
+│   ├── sk-checker.ps1              # Windows main entry script (PowerShell - v3.0)
 │   ├── start_launcher.sh           # Linux launcher helper (called by start.cmd)
 │   ├── StartLauncher.ps1           # Windows launcher helper
 │   ├── common.sh                   # Linux shared helpers, HTTP/version utilities & flock lock
 │   ├── system_info.sh              # Linux distro, kernel, arch, init & pending reboot detection
-│   ├── cve_checker.sh              # Linux distro repo & OSV.dev CVE scanner
-│   ├── service_checker.sh          # Linux service inventory, exposure & NVD API v2.0 analysis
+│   ├── cve_checker.sh              # Linux distro repo & OSV.dev / DMZ CVE scanner
+│   ├── service_checker.sh          # Linux service inventory, exposure & NVD / DMZ analysis
 │   ├── container_checker.sh        # Linux Docker/Podman/containerd/K8s CVE scan & auto-update
 │   ├── repo_updater.sh             # Linux targeted CVE updater, safe service restart & verify
+│   ├── dmz.sh                      # Linux DMZ client config & DMZ mirror server management menu
+│   ├── dmz_server.py               # Linux zero-dependency DMZ CVE sync & HTTP mirror server (Python 3 stdlib)
 │   ├── scheduler_smtp.sh           # Linux Crontab scheduler, SMTP & Microsoft Graph email module
 │   ├── console_ui.sh               # Linux green banner, bilingual menus, JSON & logs/ reporter
 │   ├── SystemInfo.psm1             # Windows version, Build & UBR detection
-│   ├── CveChecker.psm1             # Windows MSRC CVRF v3.0 CVE/KB analysis
-│   ├── ServiceCveChecker.psm1      # Windows Win32 service inventory & NVD API v2.0 analysis
+│   ├── CveChecker.psm1             # Windows MSRC CVRF v3.0 / DMZ CVE/KB analysis
+│   ├── ServiceCveChecker.psm1      # Windows Win32 service inventory & NVD / DMZ analysis
 │   ├── ContainerChecker.psm1       # Windows Docker/Podman/K8s CVE scan & auto-update
-│   ├── CatalogUpdater.psm1         # Windows WUA COM, Update Catalog/DISM & 3rd-party updater
+│   ├── CatalogUpdater.psm1         # Windows WUA COM, Update Catalog (DMZ relay supported) & 3rd-party updater
 │   ├── RemoteScanner.psm1          # Windows multi-IP parallel WinRM remote scanner
+│   ├── DmzServer.psm1              # Windows pure .NET DMZ CVE sync & HTTP mirror server
 │   ├── SchedulerSmtp.psm1          # Windows SYSTEM Task Scheduler, LMDPAPI SMTP & MS Graph
 │   └── ConsoleUI.psm1              # Windows green banner, bilingual menus & logs/ reporter
-├── .gitattributes                  # Enforces LF for .sh/start.cmd and CRLF for .ps1/.psm1
-├── .gitignore                      # Ignores cache/, downloads/, config/, and *.log
+├── .gitattributes                  # Enforces LF for .sh/.py/start.cmd and CRLF for .ps1/.psm1
+├── .gitignore                      # Ignores cache/, downloads/, config/, dmz-data/, and *.log
 ├── README.md                       # Turkish documentation
 └── README.en.md                    # English documentation
 ```
@@ -64,9 +68,23 @@ skchecker/
 
 ### 0. Multi-Language Support (Turkish & English)
 - On first launch, prompts for language (`[1] Türkçe`, `[2] English`) and persists the choice in **`config/lang.conf`**.
-- Subsequent launches display the active language and offer **`[3] Change Language / Dil Değiştir`** directly in the start menu.
+- Subsequent launches display the active language and offer **`[4] Change Language / Dil Değiştir`** directly in the start menu.
 - The selected language applies automatically to all interactive menus, `.log` reports, and scheduled email notifications (subject, manual restart warning, and report body).
 - Can be overridden per session via CLI: `--lang en` / `--lang tr` (Linux) or `-Language en` / `-Language tr` (Windows).
+
+### 0.5 Intranet / DMZ Mode (Central CVE Mirror for Air-Gapped Networks)
+For internal/intranet servers without direct Internet access, Sk Checker provides a built-in **DMZ Mirror Server Mode** and **Intranet Client Mode** on **both Linux and Windows**:
+
+- **Cross-Platform Interoperability**: The Linux DMZ server (`modules/dmz_server.py`, Python 3 standard library only — zero pip dependencies) and Windows DMZ server (`modules/DmzServer.psm1`, pure `.NET TcpListener` — no `http.sys` URLACL required) implement the **exact same REST API contract** (`/api/v1/*`, default port `8787`, optional `X-Sk-Token` auth). A Linux DMZ server can serve Windows clients and a Windows DMZ server can serve Linux clients seamlessly.
+- **Complete CVE Catalog Synced on DMZ (`dmz-data/`)**:
+  - **Windows MSRC CVRF v3.0**: `updates.json` + monthly CVRF bulletins (default last 12 months, configurable).
+  - **Linux & Container OSV.dev**: Complete `all.zip` archives for `Ubuntu`, `Debian`, `Alpine`, `AlmaLinux`, `Rocky Linux`, `Red Hat`, `SUSE`, `openSUSE` with ETag incremental sync and local package/version-range evaluation.
+  - **3rd-Party Service NVD API v2.0**: Full combined Linux + Windows known 3rd-party CPE catalog (plus optional NVD API Key).
+  - **Windows KB (`.msu`/`.cab`) Relay & Cache**: Proxies and caches Microsoft Update Catalog searches and `.msu`/`.cab` binaries (enforcing an SSRF-hardened Microsoft CDN host allowlist) for intranet Windows clients.
+- **Client Flow (One-Time Run & Scheduled Tasks)**:
+  - Before scanning (One-Time Run) and during Scheduled Task setup, Sk Checker asks whether the host has **Direct Internet Access** (`[1]`) or operates in **Intranet / DMZ Mode** (`[2]`).
+  - In DMZ mode, you enter the DMZ server IP/URL (`10.10.20.5` → `http://10.10.20.5:8787`) and optional API token; connectivity is verified live via `/api/v1/health` and persisted in `config/dmz.conf` (Linux) / `config/dmz.json` (Windows, `LocalMachine` DPAPI encrypted).
+- **Automated Server Operations**: Start menu option **`[3] DMZ Server Mode`** provides one-click full CVE sync, background HTTP server start/stop, Linux `systemd` service / Windows Firewall & URLACL configuration, and periodic auto-sync scheduling (`crontab` / `Task Scheduler`).
 
 ### 1. Email Reporting (Classic SMTP & Microsoft Graph API)
 - **Dual Provider Support**:
@@ -124,6 +142,15 @@ sudo ./start.cmd --lang en
 # Open Crontab + Email (SMTP / Microsoft Graph) setup wizard
 sudo ./start.cmd --schedule
 
+# Open DMZ Mirror Server management menu
+sudo ./start.cmd --dmz-server-menu
+
+# Headless DMZ CVE catalog sync (for cron / automation)
+./start.cmd --dmz-sync
+
+# Run intranet Linux client against a DMZ server
+sudo ./start.cmd -y --dmz-server 10.10.20.5:8787 --dmz-token "SecretToken"
+
 # Simulate targeted CVE updates without making changes
 sudo ./start.cmd -y --auto-install --what-if
 
@@ -157,6 +184,15 @@ sudo ./start.cmd -y --skip-menu --json
 
 # Open Task Scheduler + Email (SMTP / Microsoft Graph) setup wizard
 .\start.cmd -Schedule
+
+# Open DMZ Mirror Server management menu
+.\start.cmd -DmzServerMenu
+
+# Headless DMZ CVE catalog sync
+.\start.cmd -DmzSync
+
+# Run intranet Windows client against a DMZ server
+.\start.cmd -Yes -DmzServer '10.10.20.5:8787' -DmzToken 'SecretToken'
 
 # Remote multi-IP parallel scan (WinRM)
 .\start.cmd -Remote -Targets '192.168.1.10,192.168.1.11,192.168.1.12'

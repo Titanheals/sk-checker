@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Invoke-CtrProcessWithTimeout {
@@ -383,6 +383,15 @@ function Invoke-OsvContainerPackageScan {
         }
     }
 
+    $isDmz = ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
+    $osvEndpoint = if ($isDmz) {
+        "$($env:SK_DMZ_URL.TrimEnd('/'))/api/v1/osv/querybatch"
+    }
+    else {
+        'https://api.osv.dev/v1/querybatch'
+    }
+    $osvPrefix = if ($isDmz) { 'osv_dmz_' } else { 'osv_' }
+
     $chunkSize = 100
     for ($offset = 0; $offset -lt $Packages.Count; $offset += $chunkSize) {
         $endIdx = [Math]::Min($offset + $chunkSize - 1, $Packages.Count - 1)
@@ -390,6 +399,7 @@ function Invoke-OsvContainerPackageScan {
 
         $queries = @()
         $sigBuilder = New-Object System.Text.StringBuilder
+        [void]$sigBuilder.AppendLine($osvEndpoint)
         [void]$sigBuilder.AppendLine($Ecosystem)
         foreach ($p in $chunk) {
             [void]$sigBuilder.AppendLine("$($p.Name)`t$($p.Version)")
@@ -409,7 +419,7 @@ function Invoke-OsvContainerPackageScan {
             $sha.Dispose()
             $hashHex = ([BitConverter]::ToString($hashBytes) -replace '-', '').Substring(0, 16).ToLowerInvariant()
             $safeEco = ($Ecosystem -replace '[^a-zA-Z0-9_-]', '_')
-            $cacheFile = Join-Path -Path $ctrCache -ChildPath "osv_${safeEco}_${hashHex}.json"
+            $cacheFile = Join-Path -Path $ctrCache -ChildPath "${osvPrefix}${safeEco}_${hashHex}.json"
         }
 
         $respJson = $null
@@ -423,11 +433,15 @@ function Invoke-OsvContainerPackageScan {
         if ([string]::IsNullOrWhiteSpace($respJson)) {
             try {
                 $body = (@{ queries = $queries } | ConvertTo-Json -Depth 5 -Compress)
-                $resp = Invoke-WebRequest -Uri 'https://api.osv.dev/v1/querybatch' `
+                $reqHdrs = @{ 'User-Agent' = 'SkUpdater/3.0' }
+                if ($isDmz -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_TOKEN)) {
+                    $reqHdrs['X-Sk-Token'] = $env:SK_DMZ_TOKEN
+                }
+                $resp = Invoke-WebRequest -Uri $osvEndpoint `
                     -Method Post `
                     -ContentType 'application/json' `
                     -Body $body `
-                    -Headers @{ 'User-Agent' = 'SkUpdater/2.2' } `
+                    -Headers $reqHdrs `
                     -TimeoutSec 25 `
                     -UseBasicParsing `
                     -ErrorAction Stop
@@ -493,8 +507,9 @@ function Get-ContainerCveReport {
         [switch]$NoCache
     )
 
-    $useTrivy = ($null -eq $ContainerInventory) -and ($null -ne (Get-Command -Name 'trivy' -ErrorAction SilentlyContinue))
-    $scannerEngine = if ($useTrivy) { 'trivy' } else { 'OSV.dev (Saf PowerShell)' }
+    $isDmzCtr = ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
+    $useTrivy = (-not $isDmzCtr) -and ($null -eq $ContainerInventory) -and ($null -ne (Get-Command -Name 'trivy' -ErrorAction SilentlyContinue))
+    $scannerEngine = if ($isDmzCtr) { "DMZ OSV ($($env:SK_DMZ_URL))" } elseif ($useTrivy) { 'trivy' } else { 'OSV.dev (Saf PowerShell)' }
 
     $inv = if ($null -ne $ContainerInventory) {
         $ContainerInventory

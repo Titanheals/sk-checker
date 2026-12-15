@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Enable-CatalogTls12 {
@@ -43,10 +43,19 @@ function Find-CatalogUpdateEntry {
 
     Enable-CatalogTls12
     $normalizedKb = if ($KbNumber -match '^KB') { $KbNumber.ToUpperInvariant() } else { "KB$KbNumber" }
-    $searchUrl = "https://www.catalog.update.microsoft.com/Search.aspx?q=$normalizedKb"
+    $isDmz = ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
+    $searchUrl = if ($isDmz) {
+        "$($env:SK_DMZ_URL.TrimEnd('/'))/api/v1/catalog/search?q=$([System.Uri]::EscapeDataString($normalizedKb))"
+    }
+    else {
+        "https://www.catalog.update.microsoft.com/Search.aspx?q=$normalizedKb"
+    }
     $headers = @{
-        'User-Agent'      = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) SkUpdater/2.2'
+        'User-Agent'      = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) SkUpdater/3.0'
         'Accept-Language' = 'en-US,en;q=0.9'
+    }
+    if ($isDmz -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_TOKEN)) {
+        $headers['X-Sk-Token'] = $env:SK_DMZ_TOKEN
     }
 
     Write-Verbose "Microsoft Update Catalog aranıyor: $searchUrl"
@@ -149,13 +158,33 @@ function Get-CatalogDownloadUrls {
     )
 
     Enable-CatalogTls12
+    $isDmz = ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
+    if ($isDmz) {
+        $dmzUrl = "$($env:SK_DMZ_URL.TrimEnd('/'))/api/v1/catalog/download-urls"
+        $dmzHeaders = @{
+            'Accept'     = 'application/json'
+            'User-Agent' = 'SkUpdater/3.0'
+        }
+        if (-not [string]::IsNullOrWhiteSpace($env:SK_DMZ_TOKEN)) {
+            $dmzHeaders['X-Sk-Token'] = $env:SK_DMZ_TOKEN
+        }
+        $dmzBody = (@{ updateId = $UpdateId } | ConvertTo-Json -Compress)
+        Write-Verbose "DMZ Catalog indirme bağlantısı isteniyor (UpdateID: $UpdateId)..."
+        $dmzResp = Invoke-WebRequest -Uri $dmzUrl -Method Post -ContentType 'application/json' -Body $dmzBody -Headers $dmzHeaders -UseBasicParsing -TimeoutSec 45 -ErrorAction Stop
+        $dmzDoc = $dmzResp.Content | ConvertFrom-Json
+        $dmzUrls = if ($dmzDoc -and $dmzDoc.PSObject.Properties['urls'] -and $dmzDoc.urls) { @($dmzDoc.urls) } else { @() }
+        $msuDmz = @($dmzUrls | Where-Object { $_ -match '\.msu$' })
+        if ($msuDmz.Count -gt 0) { return $msuDmz }
+        return $dmzUrls
+    }
+
     $dialogUrl = 'https://www.catalog.update.microsoft.com/DownloadDialog.aspx'
     $payloadJson = '[{"size":0,"languages":"","uidInfo":"' + $UpdateId + '","updateID":"' + $UpdateId + '"}]'
     $body = @{
         updateIDs = $payloadJson
     }
     $headers = @{
-        'User-Agent'      = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) SkUpdater/2.2'
+        'User-Agent'      = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) SkUpdater/3.0'
         'Accept-Language' = 'en-US,en;q=0.9'
     }
 
@@ -458,12 +487,25 @@ function Install-CatalogKbUpdates {
                     else { Write-Host ("      Önbellek : Dosya zaten indirilmiş -> {0}" -f $destPath) -ForegroundColor DarkGray }
                 }
                 else {
-                    if ($isEn) { Write-Host ("      Downloading: {0}" -f $fileName) -ForegroundColor Gray }
-                    else { Write-Host ("      İndiriliyor: {0}" -f $fileName) -ForegroundColor Gray }
+                    $isDmzFile = ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
+                    $dlUri = $fileUrl
+                    $dlHeaders = @{ 'User-Agent' = 'SkUpdater/3.0' }
+                    if ($isDmzFile) {
+                        $dlUri = "$($env:SK_DMZ_URL.TrimEnd('/'))/api/v1/catalog/file?url=$([System.Uri]::EscapeDataString($fileUrl))&kb=$([System.Uri]::EscapeDataString($kb))"
+                        if (-not [string]::IsNullOrWhiteSpace($env:SK_DMZ_TOKEN)) {
+                            $dlHeaders['X-Sk-Token'] = $env:SK_DMZ_TOKEN
+                        }
+                        if ($isEn) { Write-Host ("      Downloading (DMZ): {0}" -f $fileName) -ForegroundColor Cyan }
+                        else { Write-Host ("      İndiriliyor (DMZ): {0}" -f $fileName) -ForegroundColor Cyan }
+                    }
+                    else {
+                        if ($isEn) { Write-Host ("      Downloading: {0}" -f $fileName) -ForegroundColor Gray }
+                        else { Write-Host ("      İndiriliyor: {0}" -f $fileName) -ForegroundColor Gray }
+                    }
                     $prevProgress = $ProgressPreference
                     $ProgressPreference = 'SilentlyContinue'
                     try {
-                        Invoke-WebRequest -Uri $fileUrl -OutFile $destPath -UseBasicParsing -TimeoutSec 600 -ErrorAction Stop
+                        Invoke-WebRequest -Uri $dlUri -Headers $dlHeaders -OutFile $destPath -UseBasicParsing -TimeoutSec 600 -ErrorAction Stop
                     }
                     finally {
                         $ProgressPreference = $prevProgress

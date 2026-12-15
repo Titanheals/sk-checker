@@ -186,24 +186,35 @@ is_cache_fresh() {
     (( age < max_age_sec ))
 }
 
-# HTTP GET (curl öncelikli, wget yedekli)
+# HTTP GET (curl öncelikli, wget yedekli; DMZ hedeflerine X-Sk-Token otomatik eklenir)
 http_get() {
     local url="$1"
     local out_file="$2"
     local extra_header="${3:-}"
     local timeout="${4:-25}"
 
+    local dmz_hdr=""
+    if [[ -n "${SK_DMZ_URL:-}" && -n "${SK_DMZ_TOKEN:-}" && "$url" == "${SK_DMZ_URL}"* ]]; then
+        dmz_hdr="X-Sk-Token: ${SK_DMZ_TOKEN}"
+    fi
+
     if has_cmd curl; then
-        local args=( -fsSL --connect-timeout 10 --max-time "$timeout" -A "SkChecker/2.2" -H "Accept: application/json" )
+        local args=( -fsSL --connect-timeout 10 --max-time "$timeout" -A "SkChecker/3.0" -H "Accept: application/json" )
         if [[ -n "$extra_header" ]]; then
             args+=( -H "$extra_header" )
+        fi
+        if [[ -n "$dmz_hdr" ]]; then
+            args+=( -H "$dmz_hdr" )
         fi
         curl "${args[@]}" -o "$out_file" "$url" 2>/dev/null
         return $?
     elif has_cmd wget; then
-        local wargs=( -q -T "$timeout" --user-agent="SkChecker/2.2" --header="Accept: application/json" )
+        local wargs=( -q -T "$timeout" --user-agent="SkChecker/3.0" --header="Accept: application/json" )
         if [[ -n "$extra_header" ]]; then
             wargs+=( --header="$extra_header" )
+        fi
+        if [[ -n "$dmz_hdr" ]]; then
+            wargs+=( --header="$dmz_hdr" )
         fi
         wget "${wargs[@]}" -O "$out_file" "$url" 2>/dev/null
         return $?
@@ -212,28 +223,30 @@ http_get() {
     return 127
 }
 
-# HTTP POST JSON (curl öncelikli, wget yedekli)
+# HTTP POST JSON (curl öncelikli, wget yedekli; DMZ hedeflerine X-Sk-Token otomatik eklenir)
 http_post_json() {
     local url="$1"
     local payload_file="$2"
     local out_file="$3"
     local timeout="${4:-25}"
+    local extra_header="${5:-}"
+
+    local dmz_hdr=""
+    if [[ -n "${SK_DMZ_URL:-}" && -n "${SK_DMZ_TOKEN:-}" && "$url" == "${SK_DMZ_URL}"* ]]; then
+        dmz_hdr="X-Sk-Token: ${SK_DMZ_TOKEN}"
+    fi
 
     if has_cmd curl; then
-        curl -fsSL --connect-timeout 10 --max-time "$timeout" \
-            -A "SkChecker/2.2" \
-            -H "Content-Type: application/json" \
-            -H "Accept: application/json" \
-            -X POST --data-binary "@${payload_file}" \
-            -o "$out_file" "$url" 2>/dev/null
+        local cargs=( -fsSL --connect-timeout 10 --max-time "$timeout" -A "SkChecker/3.0" -H "Content-Type: application/json" -H "Accept: application/json" )
+        [[ -n "$extra_header" ]] && cargs+=( -H "$extra_header" )
+        [[ -n "$dmz_hdr" ]] && cargs+=( -H "$dmz_hdr" )
+        curl "${cargs[@]}" -X POST --data-binary "@${payload_file}" -o "$out_file" "$url" 2>/dev/null
         return $?
     elif has_cmd wget; then
-        wget -q -T "$timeout" \
-            --user-agent="SkChecker/2.2" \
-            --header="Content-Type: application/json" \
-            --header="Accept: application/json" \
-            --post-file="$payload_file" \
-            -O "$out_file" "$url" 2>/dev/null
+        local wargs=( -q -T "$timeout" --user-agent="SkChecker/3.0" --header="Content-Type: application/json" --header="Accept: application/json" )
+        [[ -n "$extra_header" ]] && wargs+=( --header="$extra_header" )
+        [[ -n "$dmz_hdr" ]] && wargs+=( --header="$dmz_hdr" )
+        wget "${wargs[@]}" --post-file="$payload_file" -O "$out_file" "$url" 2>/dev/null
         return $?
     fi
 

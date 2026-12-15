@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Get-SkLangConfig {
@@ -94,7 +94,7 @@ function Show-SkUpdaterBanner {
     [CmdletBinding()]
     param(
         [Parameter()]
-        [string]$Version = '2.2'
+        [string]$Version = '3.0'
     )
 
     $isEn = ($env:SK_LANG -eq 'en')
@@ -339,7 +339,8 @@ function Select-SkUpdaterExecutionType {
         Write-Host '  SELECT RUN MODE:' -ForegroundColor Yellow
         Write-Host '  [1] One-Time Run' -ForegroundColor White
         Write-Host '  [2] Setup Scheduled Task (Task Scheduler + Optional Email/Graph)' -ForegroundColor Cyan
-        Write-Host '  [3] Change Language / Dil Değiştir (Türkçe <-> English)' -ForegroundColor Green
+        Write-Host '  [3] DMZ Server Mode (Central CVE Download & Intranet Mirror)' -ForegroundColor Cyan
+        Write-Host '  [4] Change Language / Dil Değiştir (Türkçe <-> English)' -ForegroundColor Green
         Write-Host '  [0] Exit' -ForegroundColor DarkGray
     }
     else {
@@ -349,13 +350,14 @@ function Select-SkUpdaterExecutionType {
         Write-Host '  ÇALIŞMA TÜRÜ SEÇİN:' -ForegroundColor Yellow
         Write-Host '  [1] Tek Seferlik Çalıştır' -ForegroundColor White
         Write-Host '  [2] Zamanlanmış Görev Olarak Kur (Task Scheduler + İsteğe Bağlı E-Posta)' -ForegroundColor Cyan
-        Write-Host '  [3] Dil Değiştir / Change Language (Türkçe <-> English)' -ForegroundColor Green
+        Write-Host '  [3] DMZ Sunucu Modu (Merkezi CVE İndirme & İntranet Sunucusu)' -ForegroundColor Cyan
+        Write-Host '  [4] Dil Değiştir / Change Language (Türkçe <-> English)' -ForegroundColor Green
         Write-Host '  [0] Çıkış' -ForegroundColor DarkGray
     }
     Write-Host ''
 
     while ($true) {
-        Write-Host $(if ($isEn) { '  Your choice (0-3): ' } else { '  Seçiminiz (0-3): ' }) -NoNewline -ForegroundColor Yellow
+        Write-Host $(if ($isEn) { '  Your choice (0-4): ' } else { '  Seçiminiz (0-4): ' }) -NoNewline -ForegroundColor Yellow
         $choice = Read-Host
         if ($null -eq $choice) {
             return 'Exit'
@@ -363,7 +365,8 @@ function Select-SkUpdaterExecutionType {
         switch ($choice.Trim()) {
             '1' { Write-Host ''; return 'Once' }
             '2' { Write-Host ''; return 'Schedule' }
-            '3' { Write-Host ''; return 'ChangeLang' }
+            '3' { Write-Host ''; return 'DmzServer' }
+            '4' { Write-Host ''; return 'ChangeLang' }
             '0' {
                 Write-Host ''
                 Write-Host $(if ($isEn) { '  [INFO] Operation cancelled by user.' } else { '  [BİLGİ] İşlem kullanıcı tarafından iptal edildi.' }) -ForegroundColor Yellow
@@ -371,7 +374,7 @@ function Select-SkUpdaterExecutionType {
                 return 'Exit'
             }
             default {
-                Write-Host $(if ($isEn) { '  Please enter 0, 1, 2, or 3.' } else { '  Lütfen 0, 1, 2 veya 3 girin.' }) -ForegroundColor Red
+                Write-Host $(if ($isEn) { '  Please enter 0, 1, 2, 3, or 4.' } else { '  Lütfen 0, 1, 2, 3 veya 4 girin.' }) -ForegroundColor Red
             }
         }
     }
@@ -467,6 +470,26 @@ function Show-SkUpdaterCompletionSummary {
     if ($VersionInfo) {
         $sysLbl = if ($isEn) { 'System' } else { 'Sistem' }
         Write-Host ("  {0,-18}: {1} {2} ({3})" -f $sysLbl, $VersionInfo.OSName, $VersionInfo.DisplayVersion, $VersionInfo.FullVersion) -ForegroundColor White
+    }
+    if ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL)) {
+        if ($isEn) {
+            Write-Host '  CVE Source        : ' -NoNewline -ForegroundColor White
+            Write-Host ("Intranet / DMZ -> {0}" -f $env:SK_DMZ_URL) -ForegroundColor Cyan
+        }
+        else {
+            Write-Host '  CVE Kaynağı       : ' -NoNewline -ForegroundColor White
+            Write-Host ("İntranet / DMZ -> {0}" -f $env:SK_DMZ_URL) -ForegroundColor Cyan
+        }
+    }
+    else {
+        if ($isEn) {
+            Write-Host '  CVE Source        : ' -NoNewline -ForegroundColor White
+            Write-Host 'Direct Internet' -ForegroundColor Green
+        }
+        else {
+            Write-Host '  CVE Kaynağı       : ' -NoNewline -ForegroundColor White
+            Write-Host 'Doğrudan İnternet' -ForegroundColor Green
+        }
     }
     if ($isEn) {
         Write-Host ("  Elapsed Time      : {0}" -f $elapsedText) -ForegroundColor DarkGray
@@ -1102,7 +1125,7 @@ function Write-SkCheckerLogReport {
         [string]$Mode = 'Local',
 
         [Parameter()]
-        [string]$Version = '2.2',
+        [string]$Version = '3.0',
 
         [Parameter()]
         [PSCustomObject]$VersionInfo,
@@ -1186,6 +1209,7 @@ function Write-SkCheckerLogReport {
         [void]$sb.AppendLine($line)
         [void]$sb.AppendLine(("Date / Time        : {0}" -f $tsHuman))
         [void]$sb.AppendLine(("Run Mode           : {0} ({1})" -f $(if ($Mode -eq 'Remote') { 'Remote Server (WinRM / Multi-IP)' } else { 'Local Server' }), $ModeFlags))
+        [void]$sb.AppendLine(("CVE Source         : {0}" -f $(if ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL)) { "Intranet / DMZ ($($env:SK_DMZ_URL))" } else { 'Direct Internet' })))
         [void]$sb.AppendLine(("Hostname           : {0}" -f $env:COMPUTERNAME))
         [void]$sb.AppendLine(("IP                 : {0}" -f $hostIp))
         if ($Mode -ne 'Remote' -and $VersionInfo) {
@@ -1199,6 +1223,7 @@ function Write-SkCheckerLogReport {
         [void]$sb.AppendLine($line)
         [void]$sb.AppendLine(("Tarih / Saat       : {0}" -f $tsHuman))
         [void]$sb.AppendLine(("Çalışma Modu       : {0} ({1})" -f $(if ($Mode -eq 'Remote') { 'Uzak Sunucu (WinRM / Çoklu IP)' } else { 'Lokal Sunucu' }), $ModeFlags))
+        [void]$sb.AppendLine(("CVE Kaynağı        : {0}" -f $(if ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL)) { "İntranet / DMZ ($($env:SK_DMZ_URL))" } else { 'Doğrudan İnternet' })))
         [void]$sb.AppendLine(("Ana Makine         : {0}" -f $env:COMPUTERNAME))
         [void]$sb.AppendLine(("IP                 : {0}" -f $hostIp))
         if ($Mode -ne 'Remote' -and $VersionInfo) {

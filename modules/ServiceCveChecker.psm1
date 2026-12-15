@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Get-SvcDictValue {
@@ -26,15 +26,16 @@ function Get-SvcDictValue {
 function ConvertFrom-SvcJson {
     param([Parameter(Mandatory = $true)][string]$JsonText)
 
+    $clean = $JsonText.TrimStart([char]0xFEFF)
     if ($PSVersionTable.PSVersion.Major -ge 6) {
-        return ($JsonText | ConvertFrom-Json -AsHashtable)
+        return ($clean | ConvertFrom-Json -AsHashtable)
     }
 
     Add-Type -AssemblyName System.Web.Extensions
     $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
     $serializer.MaxJsonLength = [int]::MaxValue
     $serializer.RecursionLimit = 256
-    return $serializer.DeserializeObject($JsonText)
+    return $serializer.DeserializeObject($clean)
 }
 
 function Enable-SvcTls12 {
@@ -592,6 +593,7 @@ function Invoke-NvdCveQuery {
         [int]$ResultsPerPage = 40
     )
 
+    $isDmz = ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
     $cacheFile = $null
     if ($CacheDir) {
         $nvdCacheDir = Join-Path -Path $CacheDir -ChildPath 'nvd'
@@ -599,7 +601,8 @@ function Invoke-NvdCveQuery {
             [void](New-Item -Path $nvdCacheDir -ItemType Directory -Force)
         }
         $safeKey = $QueryKey -replace '[^a-zA-Z0-9\-_]', '_'
-        $cacheFile = Join-Path -Path $nvdCacheDir -ChildPath "$safeKey.json"
+        $prefix = if ($isDmz) { 'dmz_' } else { '' }
+        $cacheFile = Join-Path -Path $nvdCacheDir -ChildPath "$prefix$safeKey.json"
 
         if (-not $NoCache -and (Test-Path -Path $cacheFile)) {
             $fi = Get-Item -Path $cacheFile
@@ -612,18 +615,29 @@ function Invoke-NvdCveQuery {
     }
 
     Enable-SvcTls12
+    $nvdBase = if ($isDmz) {
+        "$($env:SK_DMZ_URL.TrimEnd('/'))/api/v1/nvd/cves"
+    }
+    else {
+        'https://services.nvd.nist.gov/rest/json/cves/2.0'
+    }
     $encodedKw = [System.Uri]::EscapeDataString($Keyword)
-    $url = "https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=$encodedKw&resultsPerPage=$ResultsPerPage"
+    $url = "${nvdBase}?keywordSearch=$encodedKw&resultsPerPage=$ResultsPerPage"
     if ($Vendor -and $Product) {
         $virtualCpe = [System.Uri]::EscapeDataString("cpe:2.3:a:$Vendor`:$Product")
-        $url = "https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=$virtualCpe&resultsPerPage=$ResultsPerPage"
+        $url = "${nvdBase}?virtualMatchString=$virtualCpe&resultsPerPage=$ResultsPerPage"
     }
 
     $headers = @{
         'Accept'     = 'application/json'
-        'User-Agent' = 'SkUpdater/2.2'
+        'User-Agent' = 'SkUpdater/3.0'
     }
-    if (-not [string]::IsNullOrWhiteSpace($NvdApiKey)) {
+    if ($isDmz) {
+        if (-not [string]::IsNullOrWhiteSpace($env:SK_DMZ_TOKEN)) {
+            $headers['X-Sk-Token'] = $env:SK_DMZ_TOKEN
+        }
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($NvdApiKey)) {
         $headers['apiKey'] = $NvdApiKey
     }
 
@@ -918,8 +932,9 @@ function Get-ServiceCveReport {
             }
             else {
                 try {
-                    # API key yoksa NVD rate limit (5 istek / 30 sn) için canlı istekler arası kısa bekleme
-                    if ($liveApiCalls -gt 0 -and [string]::IsNullOrWhiteSpace($NvdApiKey)) {
+                    # API key yoksa ve doğrudan NVD sorgulanıyorsa rate limit için kısa bekleme (DMZ modunda beklenmez)
+                    $isDmzNvd = ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
+                    if (-not $isDmzNvd -and $liveApiCalls -gt 0 -and [string]::IsNullOrWhiteSpace($NvdApiKey)) {
                         Start-Sleep -Milliseconds 1200
                     }
 

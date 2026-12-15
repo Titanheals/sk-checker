@@ -738,15 +738,22 @@ scan_container_pkgs_with_osv() {
         start_line=$(( end_line + 1 ))
         [[ ! -s "$chunk_file" ]] && continue
 
+        local osv_endpoint="https://api.osv.dev/v1/querybatch"
+        local osv_prefix="osv_"
+        if [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]; then
+            osv_endpoint="${SK_DMZ_URL}/api/v1/osv/querybatch"
+            osv_prefix="osv_dmz_"
+        fi
+
         local sig_hash
         if has_cmd sha256sum; then
-            sig_hash="$(printf '%s\n' "$ecosystem" | cat - "$chunk_file" | sha256sum | cut -c1-16)"
+            sig_hash="$(printf '%s\n%s\n' "$osv_endpoint" "$ecosystem" | cat - "$chunk_file" | sha256sum | cut -c1-16)"
         elif has_cmd md5sum; then
-            sig_hash="$(printf '%s\n' "$ecosystem" | cat - "$chunk_file" | md5sum | cut -c1-16)"
+            sig_hash="$(printf '%s\n%s\n' "$osv_endpoint" "$ecosystem" | cat - "$chunk_file" | md5sum | cut -c1-16)"
         else
             sig_hash="$(cksum "$chunk_file" | awk '{print $1}')"
         fi
-        local cache_file="${ctr_cache}/osv_${safe_eco}_${sig_hash}.json"
+        local cache_file="${ctr_cache}/${osv_prefix}${safe_eco}_${sig_hash}.json"
 
         if ! is_cache_fresh "$cache_file"; then
             local payload="${SK_WORKDIR}/ctr_osv_payload.json"
@@ -760,7 +767,7 @@ scan_container_pkgs_with_osv() {
             END { printf "]}\n" }' "$chunk_file" > "$payload"
 
             local tmp_resp="${SK_WORKDIR}/ctr_osv_resp.json"
-            if http_post_json "https://api.osv.dev/v1/querybatch" "$payload" "$tmp_resp" 25 && [[ -s "$tmp_resp" ]]; then
+            if http_post_json "$osv_endpoint" "$payload" "$tmp_resp" 25 && [[ -s "$tmp_resp" ]]; then
                 cp "$tmp_resp" "$cache_file" 2>/dev/null || true
             else
                 break
@@ -864,7 +871,9 @@ run_container_cve_scan() {
     fi
 
     local use_trivy=0 use_grype=0
-    if has_cmd trivy && (has_cmd jq || has_cmd python3); then
+    if [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]; then
+        CTR_SCANNER_ENGINE="DMZ OSV (${SK_DMZ_URL})"
+    elif has_cmd trivy && (has_cmd jq || has_cmd python3); then
         use_trivy=1
         CTR_SCANNER_ENGINE="trivy"
     elif has_cmd grype && (has_cmd jq || has_cmd python3); then

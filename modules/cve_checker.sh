@@ -431,16 +431,23 @@ enrich_cves_with_osv() {
         start_line=$(( end_line + 1 ))
         [[ ! -s "$query_pkgs" ]] && continue
 
+        local osv_endpoint="https://api.osv.dev/v1/querybatch"
+        local osv_cache_prefix=""
+        if [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]; then
+            osv_endpoint="${SK_DMZ_URL}/api/v1/osv/querybatch"
+            osv_cache_prefix="dmz_"
+        fi
+
         # Parça bazlı 24 saatlik önbellek anahtarı
         local sig_hash
         if has_cmd sha256sum; then
-            sig_hash="$(printf '%s\n' "$ecosystem" | cat - "$query_pkgs" | sha256sum | cut -c1-16)"
+            sig_hash="$(printf '%s\n%s\n' "$osv_endpoint" "$ecosystem" | cat - "$query_pkgs" | sha256sum | cut -c1-16)"
         elif has_cmd md5sum; then
-            sig_hash="$(printf '%s\n' "$ecosystem" | cat - "$query_pkgs" | md5sum | cut -c1-16)"
+            sig_hash="$(printf '%s\n%s\n' "$osv_endpoint" "$ecosystem" | cat - "$query_pkgs" | md5sum | cut -c1-16)"
         else
             sig_hash="$(cksum "$query_pkgs" | awk '{print $1}')"
         fi
-        local cache_file="${osv_dir}/${safe_eco}_${sig_hash}.json"
+        local cache_file="${osv_dir}/${osv_cache_prefix}${safe_eco}_${sig_hash}.json"
 
         if ! is_cache_fresh "$cache_file"; then
             local payload_file="${SK_WORKDIR}/osv_payload.json"
@@ -453,16 +460,16 @@ enrich_cves_with_osv() {
             }
             END { printf "]}\n" }' "$query_pkgs" > "$payload_file"
 
-            log_verbose "OSV.dev API sorgulanıyor (${ecosystem}, paket ${start_line}/${total_q})..."
+            log_verbose "OSV API sorgulanıyor (${osv_endpoint} | ${ecosystem}, paket ${start_line}/${total_q})..."
             local tmp_resp="${SK_WORKDIR}/osv_resp.json"
-            if http_post_json "https://api.osv.dev/v1/querybatch" "$payload_file" "$tmp_resp" 25 && [[ -s "$tmp_resp" ]]; then
+            if http_post_json "$osv_endpoint" "$payload_file" "$tmp_resp" 25 && [[ -s "$tmp_resp" ]]; then
                 cp "$tmp_resp" "$cache_file" 2>/dev/null || true
             else
-                log_verbose "OSV.dev API erişilemedi; sonraki parça atlanıyor."
+                log_verbose "OSV API erişilemedi (${osv_endpoint}); sonraki parça atlanıyor."
                 break
             fi
         else
-            log_verbose "OSV.dev yanıtı önbellekten okunuyor: ${cache_file}"
+            log_verbose "OSV yanıtı önbellekten okunuyor: ${cache_file}"
         fi
 
         [[ ! -s "$cache_file" ]] && continue

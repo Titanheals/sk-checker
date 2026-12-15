@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     Sk Updater - Windows Sürüm, Build, OS CVE/KB ve Servis CVE Kontrol CLI Aracı
@@ -178,6 +178,18 @@ param(
 
     [switch]$SendMail,
 
+    [string]$DmzServer,
+
+    [string]$DmzToken,
+
+    [switch]$DirectInternet,
+
+    [switch]$DmzServerMenu,
+
+    [switch]$DmzSync,
+
+    [switch]$DmzServe,
+
     [switch]$Json,
 
     [switch]$Raw
@@ -234,6 +246,7 @@ $svcModulePath = Join-Path -Path $modulesDir -ChildPath 'ServiceCveChecker.psm1'
 $catModulePath = Join-Path -Path $modulesDir -ChildPath 'CatalogUpdater.psm1'
 $ctrModulePath = Join-Path -Path $modulesDir -ChildPath 'ContainerChecker.psm1'
 $remModulePath = Join-Path -Path $modulesDir -ChildPath 'RemoteScanner.psm1'
+$dmzModulePath = Join-Path -Path $modulesDir -ChildPath 'DmzServer.psm1'
 $schModulePath = Join-Path -Path $modulesDir -ChildPath 'SchedulerSmtp.psm1'
 
 Import-Utf8Module -Path $uiModulePath
@@ -243,6 +256,7 @@ Import-Utf8Module -Path $svcModulePath
 Import-Utf8Module -Path $catModulePath
 Import-Utf8Module -Path $ctrModulePath
 Import-Utf8Module -Path $remModulePath
+Import-Utf8Module -Path $dmzModulePath
 Import-Utf8Module -Path $schModulePath
 
 if ($ScheduledRun) {
@@ -278,24 +292,48 @@ else {
 
 $runRemoteMode = [bool]($Remote -or ($Targets -and $Targets.Count -gt 0))
 
+if ($DmzSync) {
+    $null = Sync-SkDmzCveRepository -RootDir $rootDir
+    exit 0
+}
+
+if ($DmzServe) {
+    $dmzPidFile = Join-Path -Path (Join-Path -Path $rootDir -ChildPath 'config') -ChildPath 'dmz-server.pid'
+    $dmzStopFile = Join-Path -Path (Join-Path -Path $rootDir -ChildPath 'config') -ChildPath 'dmz-server.stop'
+    $rc = Start-SkDmzHttpServer -RootDir $rootDir -PidFile $dmzPidFile -StopFile $dmzStopFile
+    exit $rc
+}
+
+if ($DmzServerMenu) {
+    if ($isInteractiveOutput) {
+        if (-not $langExplicit -and -not $savedLang) {
+            $env:SK_LANG = Select-SkUpdaterLanguage -RootDir $rootDir
+        }
+        Show-SkUpdaterBanner -Version '3.0'
+    }
+    Invoke-WindowsDmzServerMenu -RootDir $rootDir
+    exit 0
+}
+
 if ($Schedule) {
     if ($isInteractiveOutput) {
         if (-not $langExplicit -and -not $savedLang) {
             $env:SK_LANG = Select-SkUpdaterLanguage -RootDir $rootDir
         }
-        Show-SkUpdaterBanner -Version '2.2'
+        Show-SkUpdaterBanner -Version '3.0'
     }
     Invoke-WindowsScheduleWizard -RootDir $rootDir
     exit 0
 }
 
-# Giris dil secimi (ilk acilista), banner, calisma turu / dil degistirme ve sunucu modu secimi
+# Giris dil secimi (ilk acilista), banner, calisma turu / DMZ / dil degistirme ve sunucu modu secimi
+$dmzPromptedInteractive = $false
 if ($isInteractiveOutput) {
     if (-not $Yes -and -not $langExplicit -and -not $savedLang) {
         $env:SK_LANG = Select-SkUpdaterLanguage -RootDir $rootDir
     }
     while ($true) {
-        Show-SkUpdaterBanner -Version '2.2'
+        Show-SkUpdaterBanner -Version '3.0'
         if ($runRemoteMode -or $Yes) {
             break
         }
@@ -307,9 +345,21 @@ if ($isInteractiveOutput) {
             $env:SK_LANG = Select-SkUpdaterLanguage -RootDir $rootDir
             continue
         }
+        if ($execType -eq 'DmzServer') {
+            Invoke-WindowsDmzServerMenu -RootDir $rootDir
+            continue
+        }
         if ($execType -eq 'Schedule') {
             Invoke-WindowsScheduleWizard -RootDir $rootDir
             exit 0
+        }
+
+        if (-not $DirectInternet -and [string]::IsNullOrWhiteSpace($DmzServer)) {
+            $netModeObj = Select-SkNetworkMode -RootDir $rootDir -Context 'Once'
+            if ($null -eq $netModeObj) {
+                continue
+            }
+            $dmzPromptedInteractive = $true
         }
 
         $selectedMode = Select-SkUpdaterMode
@@ -321,6 +371,10 @@ if ($isInteractiveOutput) {
         }
         break
     }
+}
+
+if (-not $dmzPromptedInteractive) {
+    $null = Set-SkDmzEnvironment -RootDir $rootDir -DmzServer $DmzServer -DmzToken $DmzToken -DirectInternet:$DirectInternet
 }
 
 # ==============================================================================
@@ -482,7 +536,7 @@ if ($runRemoteMode) {
         $null = Write-SkCheckerLogReport `
             -OutputDir $logsDir `
             -Mode 'Remote' `
-            -Version '2.2' `
+            -Version '3.0' `
             -RemoteBundle $remoteBundle `
             -RemoteUsername $remoteCred.UserName `
             -ElapsedSeconds $remoteBundle.ElapsedSeconds `
@@ -497,7 +551,7 @@ if ($runRemoteMode) {
         $null = Write-SkCheckerLogReport `
             -OutputDir $logsDir `
             -Mode 'Remote' `
-            -Version '2.2' `
+            -Version '3.0' `
             -RemoteBundle $remoteBundle `
             -RemoteUsername $remoteCred.UserName `
             -ElapsedSeconds $remoteBundle.ElapsedSeconds `
@@ -517,7 +571,7 @@ if ($runRemoteMode) {
     $null = Write-SkCheckerLogReport `
         -OutputDir $logsDir `
         -Mode 'Remote' `
-        -Version '2.2' `
+        -Version '3.0' `
         -RemoteBundle $remoteBundle `
         -RemoteUsername $remoteCred.UserName `
         -ElapsedSeconds $remoteBundle.ElapsedSeconds `
@@ -678,7 +732,7 @@ function Save-LocalExecutionLog {
     $savedLogPath = Write-SkCheckerLogReport `
         -OutputDir $logsDir `
         -Mode 'Local' `
-        -Version '2.2' `
+        -Version '3.0' `
         -VersionInfo $versionInfo `
         -CveReport $cveReport `
         -CveError $cveError `
