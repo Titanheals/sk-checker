@@ -190,6 +190,14 @@ param(
 
     [switch]$DmzServe,
 
+    [switch]$ManualCveMenu,
+
+    [string]$ImportCve,
+
+    [string]$ExportCveBundle,
+
+    [switch]$LocalCveDb,
+
     [switch]$Json,
 
     [switch]$Raw
@@ -304,6 +312,27 @@ if ($DmzServe) {
     exit $rc
 }
 
+if (-not [string]::IsNullOrWhiteSpace($ImportCve)) {
+    $null = Import-SkManualCveSource -RootDir $rootDir -SourcePath $ImportCve
+    exit 0
+}
+
+if (-not [string]::IsNullOrWhiteSpace($ExportCveBundle)) {
+    $okExp = Export-SkOfflineCveBundle -RootDir $rootDir -OutputPath $ExportCveBundle
+    if ($okExp) { exit 0 } else { exit 1 }
+}
+
+if ($ManualCveMenu) {
+    if ($isInteractiveOutput) {
+        if (-not $langExplicit -and -not $savedLang) {
+            $env:SK_LANG = Select-SkUpdaterLanguage -RootDir $rootDir
+        }
+        Show-SkUpdaterBanner -Version '3.0'
+    }
+    Invoke-WindowsManualCveMenu -RootDir $rootDir
+    exit 0
+}
+
 if ($DmzServerMenu) {
     if ($isInteractiveOutput) {
         if (-not $langExplicit -and -not $savedLang) {
@@ -349,12 +378,16 @@ if ($isInteractiveOutput) {
             Invoke-WindowsDmzServerMenu -RootDir $rootDir
             continue
         }
+        if ($execType -eq 'ManualCve') {
+            Invoke-WindowsManualCveMenu -RootDir $rootDir
+            continue
+        }
         if ($execType -eq 'Schedule') {
             Invoke-WindowsScheduleWizard -RootDir $rootDir
             exit 0
         }
 
-        if (-not $DirectInternet -and [string]::IsNullOrWhiteSpace($DmzServer)) {
+        if (-not $DirectInternet -and -not $LocalCveDb -and [string]::IsNullOrWhiteSpace($DmzServer)) {
             $netModeObj = Select-SkNetworkMode -RootDir $rootDir -Context 'Once'
             if ($null -eq $netModeObj) {
                 continue
@@ -374,7 +407,16 @@ if ($isInteractiveOutput) {
 }
 
 if (-not $dmzPromptedInteractive) {
-    $null = Set-SkDmzEnvironment -RootDir $rootDir -DmzServer $DmzServer -DmzToken $DmzToken -DirectInternet:$DirectInternet
+    $null = Set-SkDmzEnvironment -RootDir $rootDir -DmzServer $DmzServer -DmzToken $DmzToken -DirectInternet:$DirectInternet -LocalCveDb:$LocalCveDb
+}
+
+if ($env:SK_NET_MODE -eq 'local_manual') {
+    if (-not (Start-SkLocalOfflineDmz -RootDir $rootDir)) {
+        exit 1
+    }
+    $null = Register-EngineEvent -SourceIdentifier ([System.Management.Automation.PsEngineEvent]::Exiting) -Action {
+        try { Stop-SkLocalOfflineDmz } catch { }
+    }
 }
 
 # ==============================================================================

@@ -740,7 +740,7 @@ scan_container_pkgs_with_osv() {
 
         local osv_endpoint="https://api.osv.dev/v1/querybatch"
         local osv_prefix="osv_"
-        if [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]; then
+        if [[ ( "${SK_NET_MODE:-direct}" == "dmz" || "${SK_NET_MODE:-direct}" == "local_manual" ) && -n "${SK_DMZ_URL:-}" ]]; then
             osv_endpoint="${SK_DMZ_URL}/api/v1/osv/querybatch"
             osv_prefix="osv_dmz_"
         fi
@@ -871,7 +871,9 @@ run_container_cve_scan() {
     fi
 
     local use_trivy=0 use_grype=0
-    if [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]; then
+    if [[ "${SK_NET_MODE:-direct}" == "local_manual" && -n "${SK_DMZ_URL:-}" ]]; then
+        CTR_SCANNER_ENGINE="Local Offline OSV (dmz-data)"
+    elif [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]; then
         CTR_SCANNER_ENGINE="DMZ OSV (${SK_DMZ_URL})"
     elif has_cmd trivy && (has_cmd jq || has_cmd python3); then
         use_trivy=1

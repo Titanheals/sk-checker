@@ -367,7 +367,7 @@ function Invoke-OsvContainerPackageScan {
     $hits = New-Object 'System.Collections.Generic.List[PSCustomObject]'
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     if ($Packages.Count -eq 0 -or [string]::IsNullOrWhiteSpace($Ecosystem)) {
-        return ,@($hits)
+        return @($hits)
     }
 
     try {
@@ -383,7 +383,7 @@ function Invoke-OsvContainerPackageScan {
         }
     }
 
-    $isDmz = ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
+    $isDmz = ($env:SK_NET_MODE -in @('dmz', 'local_manual') -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
     $osvEndpoint = if ($isDmz) {
         "$($env:SK_DMZ_URL.TrimEnd('/'))/api/v1/osv/querybatch"
     }
@@ -437,14 +437,21 @@ function Invoke-OsvContainerPackageScan {
                 if ($isDmz -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_TOKEN)) {
                     $reqHdrs['X-Sk-Token'] = $env:SK_DMZ_TOKEN
                 }
-                $resp = Invoke-WebRequest -Uri $osvEndpoint `
-                    -Method Post `
-                    -ContentType 'application/json' `
-                    -Body $body `
-                    -Headers $reqHdrs `
-                    -TimeoutSec 25 `
-                    -UseBasicParsing `
-                    -ErrorAction Stop
+                $prevProgOsv = $ProgressPreference
+                $ProgressPreference = 'SilentlyContinue'
+                try {
+                    $resp = Invoke-WebRequest -Uri $osvEndpoint `
+                        -Method Post `
+                        -ContentType 'application/json' `
+                        -Body $body `
+                        -Headers $reqHdrs `
+                        -TimeoutSec 25 `
+                        -UseBasicParsing `
+                        -ErrorAction Stop
+                }
+                finally {
+                    $ProgressPreference = $prevProgOsv
+                }
                 $respJson = $resp.Content
                 if ($cacheFile -and $respJson) {
                     try { [System.IO.File]::WriteAllText($cacheFile, $respJson, [System.Text.Encoding]::UTF8) } catch { }
@@ -484,7 +491,7 @@ function Invoke-OsvContainerPackageScan {
         catch { }
     }
 
-    return ,@($hits)
+    return @($hits)
 }
 
 function Get-ContainerCveReport {
@@ -507,9 +514,9 @@ function Get-ContainerCveReport {
         [switch]$NoCache
     )
 
-    $isDmzCtr = ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
+    $isDmzCtr = ($env:SK_NET_MODE -in @('dmz', 'local_manual') -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
     $useTrivy = (-not $isDmzCtr) -and ($null -eq $ContainerInventory) -and ($null -ne (Get-Command -Name 'trivy' -ErrorAction SilentlyContinue))
-    $scannerEngine = if ($isDmzCtr) { "DMZ OSV ($($env:SK_DMZ_URL))" } elseif ($useTrivy) { 'trivy' } else { 'OSV.dev (Saf PowerShell)' }
+    $scannerEngine = if ($env:SK_NET_MODE -eq 'local_manual' -and $isDmzCtr) { 'Local Offline OSV (dmz-data)' } elseif ($isDmzCtr) { "DMZ OSV ($($env:SK_DMZ_URL))" } elseif ($useTrivy) { 'trivy' } else { 'OSV.dev (Saf PowerShell)' }
 
     $inv = if ($null -ne $ContainerInventory) {
         $ContainerInventory
@@ -772,7 +779,7 @@ function Resolve-ContainerUpdateTargets {
 
     $targets = New-Object 'System.Collections.Generic.List[PSCustomObject]'
     if (-not $ContainerReport -or -not $ContainerReport.Findings -or @($ContainerReport.Findings).Count -eq 0) {
-        return ,@($targets)
+        return @($targets)
     }
 
     $cveCountByKey = @{}
@@ -878,7 +885,7 @@ function Resolve-ContainerUpdateTargets {
             })
     }
 
-    return ,@($targets)
+    return @($targets)
 }
 
 function Confirm-ContainerUpdates {

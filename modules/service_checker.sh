@@ -736,7 +736,7 @@ run_service_cve_scan() {
                     local safe_key
                     safe_key="$(printf '%s_%s' "$p_vendor" "$p_prod" | tr -c 'a-zA-Z0-9_-' '_')"
                     local is_dmz_nvd=0
-                    if [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]; then
+                    if [[ ( "${SK_NET_MODE:-direct}" == "dmz" || "${SK_NET_MODE:-direct}" == "local_manual" ) && -n "${SK_DMZ_URL:-}" ]]; then
                         is_dmz_nvd=1
                         nvd_file="${nvd_cache_dir}/dmz_${safe_key}.json"
                     else

@@ -444,7 +444,7 @@ function Get-SkDmzClientConfig {
     try {
         $raw = [System.IO.File]::ReadAllText($cfgPath, $script:Utf8NoBom)
         $obj = $raw | ConvertFrom-Json
-        $mode = if ($obj.PSObject.Properties['NetMode'] -and $obj.NetMode -eq 'dmz') { 'dmz' } else { 'direct' }
+        $mode = if ($obj.PSObject.Properties['NetMode'] -and $obj.NetMode -in @('dmz', 'local_manual')) { [string]$obj.NetMode } else { 'direct' }
         $url = if ($obj.PSObject.Properties['DmzUrl'] -and $obj.DmzUrl) { Resolve-SkDmzUrl -RawUrl ([string]$obj.DmzUrl) } else { '' }
         $tok = if ($obj.PSObject.Properties['TokenEnc'] -and $obj.TokenEnc) { Unprotect-DmzSecret -CipherText ([string]$obj.TokenEnc) } else { '' }
         return [PSCustomObject]@{
@@ -462,7 +462,7 @@ function Save-SkDmzClientConfig {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$RootDir,
-        [Parameter(Mandatory = $true)][ValidateSet('direct', 'dmz')][string]$NetMode,
+        [Parameter(Mandatory = $true)][ValidateSet('direct', 'dmz', 'local_manual')][string]$NetMode,
         [Parameter()][string]$DmzUrl = '',
         [Parameter()][string]$Token = ''
     )
@@ -489,7 +489,8 @@ function Set-SkDmzEnvironment {
         [Parameter(Mandatory = $true)][string]$RootDir,
         [Parameter()][string]$DmzServer = '',
         [Parameter()][string]$DmzToken = '',
-        [Parameter()][switch]$DirectInternet
+        [Parameter()][switch]$DirectInternet,
+        [Parameter()][switch]$LocalCveDb
     )
 
     if ($DirectInternet) {
@@ -497,6 +498,13 @@ function Set-SkDmzEnvironment {
         $env:SK_DMZ_URL = ''
         $env:SK_DMZ_TOKEN = ''
         return [PSCustomObject]@{ NetMode = 'direct'; DmzUrl = ''; Token = '' }
+    }
+
+    if ($LocalCveDb) {
+        $env:SK_NET_MODE = 'local_manual'
+        $env:SK_DMZ_URL = ''
+        $env:SK_DMZ_TOKEN = ''
+        return [PSCustomObject]@{ NetMode = 'local_manual'; DmzUrl = ''; Token = '' }
     }
 
     $cfg = Get-SkDmzClientConfig -RootDir $RootDir
@@ -507,6 +515,13 @@ function Set-SkDmzEnvironment {
         $env:SK_DMZ_URL = $norm
         $env:SK_DMZ_TOKEN = $tok
         return [PSCustomObject]@{ NetMode = 'dmz'; DmzUrl = $norm; Token = $tok }
+    }
+
+    if ($cfg.NetMode -eq 'local_manual') {
+        $env:SK_NET_MODE = 'local_manual'
+        $env:SK_DMZ_URL = ''
+        $env:SK_DMZ_TOKEN = ''
+        return $cfg
     }
 
     if ($cfg.NetMode -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($cfg.DmzUrl)) {
@@ -546,7 +561,14 @@ function Test-SkDmzServerHealth {
     }
 
     try {
-        $resp = Invoke-WebRequest -Uri $healthUrl -Headers $headers -UseBasicParsing -TimeoutSec 10 -ErrorAction Stop
+        $prevProgHealth = $ProgressPreference
+        $ProgressPreference = 'SilentlyContinue'
+        try {
+            $resp = Invoke-WebRequest -Uri $healthUrl -Headers $headers -UseBasicParsing -TimeoutSec 10 -ErrorAction Stop
+        }
+        finally {
+            $ProgressPreference = $prevProgHealth
+        }
         $data = ConvertFrom-DmzJson -JsonText $resp.Content
         $st = if ($data -is [System.Collections.IDictionary]) { $data } else { @{} }
         if ($st['status'] -ne 'ok' -or $st['service'] -ne 'sk-checker-dmz') {
@@ -603,29 +625,31 @@ function Select-SkNetworkMode {
     if ($isEn) {
         Write-Host '  Does this machine have direct Internet access?' -ForegroundColor Yellow
         Write-Host ''
-        Write-Host '  [1] Yes — Direct Internet Access (Fetch CVEs from MSRC / NVD / OSV.dev)' -ForegroundColor Green
-        Write-Host '  [2] No  — Intranet / DMZ Mode    (Fetch CVEs & KBs from Internal DMZ Server)' -ForegroundColor Cyan
-        if (-not [string]::IsNullOrWhiteSpace($cfg.DmzUrl)) {
+        Write-Host '  [1] Yes — Direct Internet Access  (Fetch CVEs from MSRC / NVD / OSV.dev)' -ForegroundColor Green
+        Write-Host '  [2] No  — Intranet / DMZ Server   (Fetch CVEs & KBs from Internal DMZ IP)' -ForegroundColor Cyan
+        if (-not [string]::IsNullOrWhiteSpace($cfg.DmzUrl) -and $cfg.NetMode -ne 'local_manual') {
             Write-Host ("      Saved DMZ Server : {0}" -f $cfg.DmzUrl) -ForegroundColor DarkGray
         }
+        Write-Host '  [3] No  — Local Manual CVE Repo   (Offline dmz-data\ without DMZ server)' -ForegroundColor White
         Write-Host '  [0] Cancel / Back' -ForegroundColor DarkGray
     }
     else {
         Write-Host '  Bu sunucunun doğrudan internet erişimi var mı?' -ForegroundColor Yellow
         Write-Host ''
         Write-Host '  [1] Evet  — Doğrudan İnternet Erişimi (CVE ve KB''leri MSRC / NVD / OSV''den Çek)' -ForegroundColor Green
-        Write-Host '  [2] Hayır — İntranet / DMZ Modu       (CVE ve KB''leri DMZ Sunucusundan Çek)' -ForegroundColor Cyan
-        if (-not [string]::IsNullOrWhiteSpace($cfg.DmzUrl)) {
+        Write-Host '  [2] Hayır — İntranet / DMZ Sunucusu   (CVE ve KB''leri Uzak DMZ IP''den Çek)' -ForegroundColor Cyan
+        if (-not [string]::IsNullOrWhiteSpace($cfg.DmzUrl) -and $cfg.NetMode -ne 'local_manual') {
             Write-Host ("      Kayıtlı DMZ Sunucusu : {0}" -f $cfg.DmzUrl) -ForegroundColor DarkGray
         }
+        Write-Host '  [3] Hayır — Yerel / Manuel CVE Deposu (Çevrimdışı dmz-data\ ile Tara)' -ForegroundColor White
         Write-Host '  [0] İptal / Geri' -ForegroundColor DarkGray
     }
     Write-Host ''
 
-    $defaultOpt = if ($cfg.NetMode -eq 'dmz') { '2' } else { '1' }
+    $defaultOpt = if ($cfg.NetMode -eq 'local_manual') { '3' } elseif ($cfg.NetMode -eq 'dmz') { '2' } else { '1' }
     $selected = ''
     while ($true) {
-        Write-Host $(if ($isEn) { "  Your choice (0-2) [Default: $defaultOpt]: " } else { "  Seçiminiz (0-2) [Varsayılan: $defaultOpt]: " }) -NoNewline -ForegroundColor Yellow
+        Write-Host $(if ($isEn) { "  Your choice (0-3) [Default: $defaultOpt]: " } else { "  Seçiminiz (0-3) [Varsayılan: $defaultOpt]: " }) -NoNewline -ForegroundColor Yellow
         $ch = Read-Host
         if ($null -eq $ch) { return $null }
         $ch = $ch.Trim()
@@ -642,8 +666,30 @@ function Select-SkNetworkMode {
                 return [PSCustomObject]@{ NetMode = 'direct'; DmzUrl = ''; Token = '' }
             }
             '2' { $selected = 'dmz'; break }
+            '3' {
+                $localDataDir = Join-Path -Path $RootDir -ChildPath 'dmz-data'
+                $stLoc = Get-SkDmzCatalogStatus -DataDir $localDataDir
+                if ($stLoc.MsrcReleases -eq 0 -and $stLoc.OsvVulns -eq 0 -and $stLoc.NvdProducts -eq 0) {
+                    Write-Host ''
+                    Write-Host $(if ($isEn) { "  [WARN] Local CVE repository ($localDataDir) is currently empty!" } else { "  [UYARI] Yerel CVE deposu ($localDataDir) şu anda boş!" }) -ForegroundColor Yellow
+                    Write-Host $(if ($isEn) { '  Open the Manual CVE Import & Download Guide now? (Y/N): ' } else { '  Manuel CVE Ekleme & İndirme Rehberini şimdi açmak ister misiniz? (E/H): ' }) -NoNewline -ForegroundColor Yellow
+                    $openM = Read-Host
+                    if ($openM -and $openM.Trim().ToUpperInvariant() -in @('E', 'EVET', 'Y', 'YES')) {
+                        Write-Host ''
+                        Invoke-WindowsManualCveMenu -RootDir $RootDir
+                    }
+                }
+                Save-SkDmzClientConfig -RootDir $RootDir -NetMode 'local_manual' -DmzUrl '' -Token '' | Out-Null
+                $env:SK_NET_MODE = 'local_manual'
+                $env:SK_DMZ_URL = ''
+                $env:SK_DMZ_TOKEN = ''
+                Write-Host ''
+                Write-Host $(if ($isEn) { "  [OK] Network Mode: Local / Manual Offline CVE Repository ($localDataDir)." } else { "  [OK] Ağ Modu: Yerel / Manuel Çevrimdışı CVE Deposu seçildi ($localDataDir)." }) -ForegroundColor Green
+                Write-Host ''
+                return [PSCustomObject]@{ NetMode = 'local_manual'; DmzUrl = ''; Token = '' }
+            }
             '0' { Write-Host ''; return $null }
-            default { Write-Host $(if ($isEn) { '  Please enter 0, 1, or 2.' } else { '  Lütfen 0, 1 veya 2 girin.' }) -ForegroundColor Red }
+            default { Write-Host $(if ($isEn) { '  Please enter 0, 1, 2, or 3.' } else { '  Lütfen 0, 1, 2 veya 3 girin.' }) -ForegroundColor Red }
         }
         if ($selected -eq 'dmz') { break }
     }
@@ -929,7 +975,7 @@ function Update-DmzOsvZipIndex {
                     summary = $summary
                     eco     = $peco
                 }
-                if ($severity.Count -gt 0) { $rec['severity'] = $severity }
+                if (@($severity).Count -gt 0) { $rec['severity'] = @($severity) }
                 if ($dbSev) { $rec['db_sev'] = $dbSev }
                 if ($aff.ContainsKey('ranges') -and $aff['ranges']) { $rec['ranges'] = $aff['ranges'] }
                 if ($aff.ContainsKey('versions') -and $aff['versions']) { $rec['versions'] = $aff['versions'] }
@@ -1455,17 +1501,18 @@ function Start-SkDmzHttpServer {
     param(
         [Parameter(Mandatory = $true)][string]$RootDir,
         [Parameter()][string]$ListenHost = '',
-        [Parameter()][int]$Port = 0,
+        [Parameter()][int]$Port = -1,
         [Parameter()][string]$ApiToken = '',
         [Parameter()][switch]$Offline,
         [Parameter()][string]$PidFile = '',
+        [Parameter()][string]$PortFile = '',
         [Parameter()][string]$StopFile = '',
         [Parameter()][int]$MaxRequests = 0
     )
 
     $cfg = Get-SkDmzServerConfig -RootDir $RootDir
     if ([string]::IsNullOrWhiteSpace($ListenHost)) { $ListenHost = $cfg.ListenHost }
-    if ($Port -le 0) { $Port = $cfg.Port }
+    if ($Port -lt 0) { $Port = $cfg.Port }
     if ([string]::IsNullOrWhiteSpace($ApiToken) -and -not $PSBoundParameters.ContainsKey('ApiToken')) { $ApiToken = $cfg.Token }
     $nvdKey = $cfg.NvdApiKey
 
@@ -1491,6 +1538,7 @@ function Start-SkDmzHttpServer {
         return 1
     }
 
+    $actualPort = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
     if (-not [string]::IsNullOrWhiteSpace($PidFile)) {
         try {
             $pDir = Split-Path -Path $PidFile -Parent
@@ -1499,11 +1547,19 @@ function Start-SkDmzHttpServer {
         }
         catch { }
     }
+    if (-not [string]::IsNullOrWhiteSpace($PortFile)) {
+        try {
+            $pDir2 = Split-Path -Path $PortFile -Parent
+            if ($pDir2 -and -not (Test-Path -Path $pDir2)) { [void](New-Item -Path $pDir2 -ItemType Directory -Force) }
+            [System.IO.File]::WriteAllText($PortFile, [string]$actualPort, [Text.Encoding]::ASCII)
+        }
+        catch { }
+    }
     if (-not [string]::IsNullOrWhiteSpace($StopFile) -and (Test-Path -Path $StopFile)) {
         Remove-Item -Path $StopFile -Force -ErrorAction SilentlyContinue
     }
 
-    Write-Host ("[{0}] Sk-Checker DMZ Mirror Server v{1} listening on http://{2}:{3}/ (data={4}, auth={5})" -f ([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')), $script:SkDmzVersion, $bindIp, $Port, $dataDir, $(if ($ApiToken) { 'on' } else { 'off' })) -ForegroundColor Green
+    Write-Host ("[{0}] Sk-Checker DMZ Mirror Server v{1} listening on http://{2}:{3}/ (data={4}, auth={5})" -f ([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')), $script:SkDmzVersion, $bindIp, $actualPort, $dataDir, $(if ($ApiToken) { 'on' } else { 'off' })) -ForegroundColor Green
     Enable-DmzTls12
 
     $handled = 0
@@ -2081,9 +2137,10 @@ function Invoke-WindowsDmzServerMenu {
             Write-Host '  [5] Configure Windows Firewall Inbound Rule (Required for Remote Clients)' -ForegroundColor Cyan
             Write-Host '  [6] Setup / Remove Periodic Auto-Sync Task (Task Scheduler)' -ForegroundColor White
             Write-Host '  [7] Show Detailed CVE Catalog Status' -ForegroundColor White
+            Write-Host '  [8] Manual CVE Import / Custom Entry & Download Guide' -ForegroundColor Green
             Write-Host '  [0] Back / Exit' -ForegroundColor DarkGray
             Write-Host ''
-            Write-Host '  Your choice (0-7): ' -NoNewline -ForegroundColor Yellow
+            Write-Host '  Your choice (0-8): ' -NoNewline -ForegroundColor Yellow
         }
         else {
             Write-Host '  [1] DMZ Sunucu Ayarlarını Yapılandır (Port, Token, MSRC/OSV/NVD)' -ForegroundColor White
@@ -2093,9 +2150,10 @@ function Invoke-WindowsDmzServerMenu {
             Write-Host '  [5] Windows Güvenlik Duvarı Kuralı Ekle (Uzak İstemciler İçin)' -ForegroundColor Cyan
             Write-Host '  [6] Periyodik Otomatik CVE İndirme Görevi Kur / Kaldır (Task Scheduler)' -ForegroundColor White
             Write-Host '  [7] İndirilen CVE Katalog Durumunu Göster' -ForegroundColor White
+            Write-Host '  [8] Manuel CVE Ekle / Dosyadan İçe Aktar & İndirme Rehberi' -ForegroundColor Green
             Write-Host '  [0] Geri / Çıkış' -ForegroundColor DarkGray
             Write-Host ''
-            Write-Host '  Seçiminiz (0-7): ' -NoNewline -ForegroundColor Yellow
+            Write-Host '  Seçiminiz (0-8): ' -NoNewline -ForegroundColor Yellow
         }
 
         $ch = Read-Host
@@ -2197,9 +2255,987 @@ function Invoke-WindowsDmzServerMenu {
                 Write-Host ("  Catalog KBs     : {0}" -f $st.CatalogFiles) -ForegroundColor White
                 Write-Host ''
             }
+            '8' {
+                Invoke-WindowsManualCveMenu -RootDir $RootDir
+            }
             '0' { return }
             default {
-                Write-Host $(if ($isEn) { '  Please enter a value between 0 and 7.' } else { '  Lütfen 0 ile 7 arasında bir değer girin.' }) -ForegroundColor Red
+                Write-Host $(if ($isEn) { '  Please enter a value between 0 and 8.' } else { '  Lütfen 0 ile 8 arasında bir değer girin.' }) -ForegroundColor Red
+                Write-Host ''
+            }
+        }
+    }
+}
+
+# ==============================================================================
+# Ephemeral Local Offline Responder (No External DMZ Server Needed!)
+# ==============================================================================
+$script:SkLocalOfflineProc = $null
+$script:SkLocalOfflineStopFile = ''
+$script:SkLocalOfflinePortFile = ''
+
+function Start-SkLocalOfflineDmz {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$RootDir)
+
+    $isEn = ($env:SK_LANG -eq 'en')
+    $guid = [Guid]::NewGuid().ToString('N').Substring(0, 10)
+    $portFile = Join-Path -Path $env:TEMP -ChildPath "sk_local_dmz_port_$guid.txt"
+    $stopFile = Join-Path -Path $env:TEMP -ChildPath "sk_local_dmz_stop_$guid.flag"
+    $randTok = "skloc_$guid"
+    $modPath = Join-Path -Path (Join-Path -Path $RootDir -ChildPath 'modules') -ChildPath 'DmzServer.psm1'
+    $psExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe'
+
+    $srvCmd = "Import-Module '$($modPath.Replace("'","''"))' -Force; Start-SkDmzHttpServer -RootDir '$($RootDir.Replace("'","''"))' -ListenHost '127.0.0.1' -Port 0 -ApiToken '$randTok' -Offline -PortFile '$($portFile.Replace("'","''"))' -StopFile '$($stopFile.Replace("'","''"))'"
+    $proc = Start-Process -FilePath $psExe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command `"$srvCmd`"" -WindowStyle Hidden -PassThru
+
+    $script:SkLocalOfflineProc = $proc
+    $script:SkLocalOfflineStopFile = $stopFile
+    $script:SkLocalOfflinePortFile = $portFile
+
+    $boundPort = 0
+    for ($i = 0; $i -lt 40; $i++) {
+        Start-Sleep -Milliseconds 150
+        if (Test-Path -Path $portFile -PathType Leaf) {
+            $rawP = ([System.IO.File]::ReadAllText($portFile)).Trim()
+            if ($rawP -match '^\d+$') { $boundPort = [int]$rawP; break }
+        }
+        if ($proc.HasExited) { break }
+    }
+
+    if ($boundPort -gt 0 -and -not $proc.HasExited) {
+        $env:SK_NET_MODE = 'local_manual'
+        $env:SK_DMZ_URL = "http://127.0.0.1:$boundPort"
+        $env:SK_DMZ_TOKEN = $randTok
+        return $true
+    }
+
+    Stop-SkLocalOfflineDmz
+    Write-Host $(if ($isEn) { '  [ERROR] Failed to start local offline CVE engine.' } else { '  [HATA] Yerel çevrimdışı CVE motoru başlatılamadı.' }) -ForegroundColor Red
+    return $false
+}
+
+function Stop-SkLocalOfflineDmz {
+    [CmdletBinding()]
+    param()
+    if (-not [string]::IsNullOrWhiteSpace($script:SkLocalOfflineStopFile)) {
+        try { [System.IO.File]::WriteAllText($script:SkLocalOfflineStopFile, 'stop', [Text.Encoding]::ASCII) } catch { }
+        Start-Sleep -Milliseconds 200
+        Remove-Item -Path $script:SkLocalOfflineStopFile -Force -ErrorAction SilentlyContinue
+        $script:SkLocalOfflineStopFile = ''
+    }
+    if ($null -ne $script:SkLocalOfflineProc) {
+        try {
+            if (-not $script:SkLocalOfflineProc.HasExited) { Stop-Process -Id $script:SkLocalOfflineProc.Id -Force -ErrorAction SilentlyContinue }
+        }
+        catch { }
+        $script:SkLocalOfflineProc = $null
+    }
+    if (-not [string]::IsNullOrWhiteSpace($script:SkLocalOfflinePortFile)) {
+        Remove-Item -Path $script:SkLocalOfflinePortFile -Force -ErrorAction SilentlyContinue
+        $script:SkLocalOfflinePortFile = ''
+    }
+}
+
+# ==============================================================================
+# Manual CVE Import, Custom CVE Entry, Offline Bundle Export & Download Guide
+# ==============================================================================
+function Update-DmzMsrcUpdatesEntry {
+    param(
+        [Parameter(Mandatory = $true)][string]$DataDir,
+        [Parameter(Mandatory = $true)][string]$ReleaseId,
+        [Parameter()][string]$Title = 'Sk-Checker Manual Security Advisories'
+    )
+    $msrcDir = Join-Path -Path $DataDir -ChildPath 'msrc'
+    if (-not (Test-Path -Path $msrcDir)) { [void](New-Item -Path $msrcDir -ItemType Directory -Force) }
+    $updPath = Join-Path -Path $msrcDir -ChildPath 'updates.json'
+    $nowIso = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+
+    $list = New-Object 'System.Collections.Generic.List[object]'
+    if (Test-Path -Path $updPath -PathType Leaf) {
+        try {
+            $loaded = ConvertFrom-DmzJson -JsonText ([System.IO.File]::ReadAllText($updPath, $script:Utf8NoBom))
+            if ($loaded -is [System.Collections.IDictionary] -and $loaded.ContainsKey('value') -and $loaded['value']) {
+                foreach ($it in @($loaded['value'])) { $list.Add($it) }
+            }
+        }
+        catch { }
+    }
+
+    $found = $false
+    foreach ($it in $list) {
+        if ($it -is [System.Collections.IDictionary] -and ([string]$it['ID']) -eq $ReleaseId) {
+            $it['CurrentReleaseDate'] = $nowIso
+            if ($Title) { $it['DocumentTitle'] = $Title }
+            $found = $true
+            break
+        }
+    }
+    if (-not $found) {
+        $list.Insert(0, [ordered]@{
+            ID                 = $ReleaseId
+            Alias              = $ReleaseId
+            DocumentTitle      = $Title
+            Severity           = $null
+            InitialReleaseDate = $nowIso
+            CurrentReleaseDate = $nowIso
+            CvrfUrl            = "https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/$ReleaseId"
+        })
+    }
+    [System.IO.File]::WriteAllText($updPath, (ConvertTo-DmzJson -InputObject @{ value = $list.ToArray() }), $script:Utf8NoBom)
+}
+
+function Add-DmzSingleOsvDocToIndex {
+    param(
+        [Parameter(Mandatory = $true)][string]$DataDir,
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Doc,
+        [Parameter()][string]$EcosystemHint = ''
+    )
+    if ($Doc.ContainsKey('withdrawn') -and $Doc['withdrawn']) { return 0 }
+    $vid = if ($Doc.ContainsKey('id')) { ([string]$Doc['id']).Trim() } else { '' }
+    if (-not $vid -or -not $Doc.ContainsKey('affected') -or -not $Doc['affected']) { return 0 }
+
+    $summary = if ($Doc.ContainsKey('summary') -and $Doc['summary']) { ([string]$Doc['summary']) } else { '' }
+    if ($summary.Length -gt 240) { $summary = $summary.Substring(0, 240) }
+    $aliases = if ($Doc.ContainsKey('aliases') -and $Doc['aliases']) { @($Doc['aliases']) } else { @() }
+    $severity = if ($Doc.ContainsKey('severity') -and $Doc['severity']) { @($Doc['severity']) } else { @() }
+    $dbSev = ''
+    if ($Doc.ContainsKey('database_specific') -and $Doc['database_specific'] -is [System.Collections.IDictionary] -and $Doc['database_specific'].ContainsKey('severity')) {
+        $dbSev = [string]$Doc['database_specific']['severity']
+    }
+
+    $osvDir = Join-Path -Path $DataDir -ChildPath 'osv'
+    $metaPath = Join-Path -Path $osvDir -ChildPath 'ecosystems.json'
+    $ecoMeta = @{}
+    if (Test-Path -Path $metaPath -PathType Leaf) {
+        try {
+            $m = ConvertFrom-DmzJson -JsonText ([System.IO.File]::ReadAllText($metaPath, $script:Utf8NoBom))
+            if ($m -is [System.Collections.IDictionary]) { $ecoMeta = $m }
+        }
+        catch { $ecoMeta = @{} }
+    }
+
+    $added = 0
+    foreach ($aff in @($Doc['affected'])) {
+        if (-not ($aff -is [System.Collections.IDictionary]) -or -not $aff.ContainsKey('package')) { continue }
+        $pkg = $aff['package']
+        if (-not ($pkg -is [System.Collections.IDictionary])) { continue }
+        $pname = if ($pkg.ContainsKey('name') -and $pkg['name']) { ([string]$pkg['name']).Trim().ToLowerInvariant() } else { '' }
+        $peco = if ($pkg.ContainsKey('ecosystem') -and $pkg['ecosystem']) { ([string]$pkg['ecosystem']).Trim() } else { $EcosystemHint }
+        if (-not $pname -or -not $peco) { continue }
+
+        $baseEco = Get-DmzBaseEcosystem -Ecosystem $peco
+        $dispEco = if ($peco.Contains(':')) { $peco.Split(':')[0].Trim() } else { $peco }
+        $ecoSafe = Get-DmzSafeFileName -Text $baseEco
+        $ecoIdxDir = Join-Path -Path (Join-Path -Path $osvDir -ChildPath 'index') -ChildPath $ecoSafe
+        if (-not (Test-Path -Path $ecoIdxDir)) { [void](New-Item -Path $ecoIdxDir -ItemType Directory -Force) }
+
+        $bKey = Get-DmzPackageBucket -PackageName $pname
+        $bPath = Join-Path -Path $ecoIdxDir -ChildPath "$bKey.json"
+        $bObj = @{}
+        if (Test-Path -Path $bPath -PathType Leaf) {
+            try {
+                $ld = ConvertFrom-DmzJson -JsonText ([System.IO.File]::ReadAllText($bPath, $script:Utf8NoBom))
+                if ($ld -is [System.Collections.IDictionary]) { $bObj = $ld }
+            }
+            catch { $bObj = @{} }
+        }
+
+        $pkgList = New-Object 'System.Collections.Generic.List[object]'
+        if ($bObj.ContainsKey($pname) -and $bObj[$pname]) {
+            foreach ($ex in @($bObj[$pname])) {
+                if ($ex -is [System.Collections.IDictionary] -and ([string]$ex['id']) -eq $vid -and ([string]$ex['eco']) -eq $peco) { continue }
+                $pkgList.Add($ex)
+            }
+        }
+        $rec = [ordered]@{ id = $vid; aliases = $aliases; summary = $summary; eco = $peco }
+        if (@($severity).Count -gt 0) { $rec['severity'] = @($severity) }
+        if ($dbSev) { $rec['db_sev'] = $dbSev }
+        if ($aff.ContainsKey('ranges') -and $aff['ranges']) { $rec['ranges'] = $aff['ranges'] }
+        if ($aff.ContainsKey('versions') -and $aff['versions']) { $rec['versions'] = $aff['versions'] }
+        $pkgList.Add($rec)
+        $bObj[$pname] = $pkgList.ToArray()
+
+        [System.IO.File]::WriteAllText($bPath, (ConvertTo-DmzJson -InputObject $bObj -Compact), $script:Utf8NoBom)
+
+        $prevCnt = if ($ecoMeta.ContainsKey($baseEco) -and $ecoMeta[$baseEco] -is [System.Collections.IDictionary]) { [int]$ecoMeta[$baseEco]['vulnCount'] } else { 0 }
+        $ecoMeta[$baseEco] = [ordered]@{
+            displayName = $dispEco
+            vulnCount   = ($prevCnt + 1)
+            etag        = 'manual'
+            syncedUtc   = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+        }
+        $added = 1
+    }
+
+    if ($added -gt 0) {
+        [System.IO.File]::WriteAllText($metaPath, (ConvertTo-DmzJson -InputObject $ecoMeta), $script:Utf8NoBom)
+    }
+    return $added
+}
+
+function Update-DmzManifestFile {
+    param([Parameter(Mandatory = $true)][string]$DataDir)
+    $st = Get-SkDmzCatalogStatus -DataDir $DataDir
+    $manifest = [ordered]@{
+        version     = $script:SkDmzVersion
+        platform    = 'windows'
+        lastSyncUtc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+        stats       = [ordered]@{
+            msrcReleases  = $st.MsrcReleases
+            osvEcosystems = @($st.OsvEcosystems)
+            osvVulns      = $st.OsvVulns
+            nvdProducts   = $st.NvdProducts
+            catalogFiles  = $st.CatalogFiles
+        }
+    }
+    [System.IO.File]::WriteAllText((Join-Path -Path $DataDir -ChildPath 'manifest.json'), (ConvertTo-DmzJson -InputObject $manifest), $script:Utf8NoBom)
+}
+
+function Get-DmzGuessedOsvEcoFromZip {
+    param([string]$ZipPath, [string]$EcoHint = '')
+    if (-not [string]::IsNullOrWhiteSpace($EcoHint)) { return $EcoHint.Trim() }
+    $base = [System.IO.Path]::GetFileNameWithoutExtension($ZipPath)
+    $normMap = @{
+        'ubuntu'      = 'Ubuntu'
+        'debian'      = 'Debian'
+        'alpine'      = 'Alpine'
+        'almalinux'   = 'AlmaLinux'
+        'rocky_linux' = 'Rocky Linux'
+        'rocky linux' = 'Rocky Linux'
+        'rocky'       = 'Rocky Linux'
+        'red_hat'     = 'Red Hat'
+        'red hat'     = 'Red Hat'
+        'rhel'        = 'Red Hat'
+        'suse'        = 'SUSE'
+        'opensuse'    = 'openSUSE'
+    }
+    $low = $base.ToLowerInvariant().Replace('-', '_')
+    if ($normMap.ContainsKey($low)) { return $normMap[$low] }
+
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $z = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+        try {
+            foreach ($e in $z.Entries) {
+                if (-not $e.FullName.EndsWith('.json', [StringComparison]::OrdinalIgnoreCase)) { continue }
+                $sr = New-Object System.IO.StreamReader($e.Open(), [Text.Encoding]::UTF8)
+                try { $raw = $sr.ReadToEnd() } finally { $sr.Dispose() }
+                $d = ConvertFrom-DmzJson -JsonText $raw
+                if ($d -is [System.Collections.IDictionary] -and $d.ContainsKey('affected')) {
+                    foreach ($a in @($d['affected'])) {
+                        if ($a -is [System.Collections.IDictionary] -and $a.ContainsKey('package') -and $a['package'] -is [System.Collections.IDictionary]) {
+                            $ec = [string]$a['package']['ecosystem']
+                            if ($ec) { return $(if ($ec.Contains(':')) { $ec.Split(':')[0].Trim() } else { $ec.Trim() }) }
+                        }
+                    }
+                }
+                break
+            }
+        }
+        finally { $z.Dispose() }
+    }
+    catch { }
+    if ($base) { return $base }
+    return 'Custom'
+}
+
+function Import-SkManualCveSource {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$RootDir,
+        [Parameter(Mandatory = $true)][string]$SourcePath,
+        [Parameter()][string]$EcosystemHint = '',
+        [Parameter()][string]$VendorHint = '',
+        [Parameter()][string]$ProductHint = ''
+    )
+
+    $isEn = ($env:SK_LANG -eq 'en')
+    $cleanSrc = $SourcePath.Trim().Trim('"').Trim("'")
+    if (-not (Test-Path -Path $cleanSrc)) {
+        Write-Host $(if ($isEn) { "  [ERROR] Path not found: $cleanSrc" } else { "  [HATA] Dosya veya klasör bulunamadı: $cleanSrc" }) -ForegroundColor Red
+        return $null
+    }
+
+    $dataDir = Join-Path -Path $RootDir -ChildPath 'dmz-data'
+    if (-not (Test-Path -Path $dataDir)) { [void](New-Item -Path $dataDir -ItemType Directory -Force) }
+
+    $counts = @{ Msrc = 0; OsvZips = 0; OsvVulns = 0; Nvd = 0; Kb = 0; Skipped = 0 }
+    Write-Host $(if ($isEn) { "  [*] Importing manual CVE source: $cleanSrc" } else { "  [*] Manuel CVE kaynağı içe aktarılıyor: $cleanSrc" }) -ForegroundColor Cyan
+
+    $queue = New-Object 'System.Collections.Generic.Queue[string]'
+    $tempDirs = New-Object 'System.Collections.Generic.List[string]'
+
+    if (Test-Path -Path $cleanSrc -PathType Container) {
+        foreach ($f in @(Get-ChildItem -Path $cleanSrc -Recurse -File -ErrorAction SilentlyContinue)) { $queue.Enqueue($f.FullName) }
+    }
+    else {
+        $queue.Enqueue((Resolve-Path -Path $cleanSrc).Path)
+    }
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+    try {
+        while ($queue.Count -gt 0) {
+            $fp = $queue.Dequeue()
+            $fname = [System.IO.Path]::GetFileName($fp)
+            $low = $fname.ToLowerInvariant()
+
+            if ($low -in @('manifest.json', 'ecosystems.json') -or $low.EndsWith('.sqlite') -or $low.EndsWith('.tmp')) { continue }
+
+            # 1. Windows KB (.msu / .cab)
+            if ($low.EndsWith('.msu') -or $low.EndsWith('.cab')) {
+                $kb = if ($fname -match '(KB[0-9]{4,10})') { $Matches[1].ToUpperInvariant() } else { 'misc' }
+                $destDir = Join-Path -Path (Join-Path -Path (Join-Path -Path $dataDir -ChildPath 'catalog') -ChildPath 'files') -ChildPath $kb
+                if (-not (Test-Path -Path $destDir)) { [void](New-Item -Path $destDir -ItemType Directory -Force) }
+                $dest = Join-Path -Path $destDir -ChildPath (Get-DmzSafeFileName -Text $fname -MaxLength 110)
+                Copy-Item -Path $fp -Destination $dest -Force
+                $counts.Kb++
+                Write-Host ("      [KB]   {0} -> catalog\files\{1}\" -f $fname, $kb) -ForegroundColor Gray
+                continue
+            }
+
+            # 2. .zip (portable bundle OR OSV all.zip)
+            if ($low.EndsWith('.zip')) {
+                $isBundle = $false
+                try {
+                    $z = [System.IO.Compression.ZipFile]::OpenRead($fp)
+                    try {
+                        foreach ($e in $z.Entries) {
+                            $en = $e.FullName.Replace('\', '/')
+                            if ($en -match '^(msrc|nvd|osv|catalog|dmz-data)/') { $isBundle = $true; break }
+                        }
+                    }
+                    finally { $z.Dispose() }
+                }
+                catch {
+                    $counts.Skipped++
+                    continue
+                }
+
+                if ($isBundle) {
+                    $tmpEx = Join-Path -Path $env:TEMP -ChildPath ("sk_imp_" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+                    [void](New-Item -Path $tmpEx -ItemType Directory -Force)
+                    $tempDirs.Add($tmpEx)
+                    [System.IO.Compression.ZipFile]::ExtractToDirectory($fp, $tmpEx)
+                    foreach ($ef in @(Get-ChildItem -Path $tmpEx -Recurse -File -ErrorAction SilentlyContinue)) { $queue.Enqueue($ef.FullName) }
+                    continue
+                }
+
+                # OSV all.zip
+                $ecoName = Get-DmzGuessedOsvEcoFromZip -ZipPath $fp -EcoHint $EcosystemHint
+                $zipsDir = Join-Path -Path (Join-Path -Path $dataDir -ChildPath 'osv') -ChildPath 'zips'
+                if (-not (Test-Path -Path $zipsDir)) { [void](New-Item -Path $zipsDir -ItemType Directory -Force) }
+                $destZip = Join-Path -Path $zipsDir -ChildPath ((Get-DmzSafeFileName -Text $ecoName) + '.zip')
+                if ([System.IO.Path]::GetFullPath($fp) -ne [System.IO.Path]::GetFullPath($destZip)) {
+                    Copy-Item -Path $fp -Destination $destZip -Force
+                }
+                $cnt = Update-DmzOsvZipIndex -DataDir $dataDir -EcosystemName $ecoName -ZipPath $destZip
+                $metaPath = Join-Path -Path (Join-Path -Path $dataDir -ChildPath 'osv') -ChildPath 'ecosystems.json'
+                $ecoMeta = @{}
+                if (Test-Path -Path $metaPath -PathType Leaf) {
+                    try { $m = ConvertFrom-DmzJson -JsonText ([System.IO.File]::ReadAllText($metaPath, $script:Utf8NoBom)); if ($m -is [System.Collections.IDictionary]) { $ecoMeta = $m } } catch { }
+                }
+                $ecoMeta[$ecoName.ToLowerInvariant()] = [ordered]@{
+                    displayName = $ecoName
+                    vulnCount   = $cnt
+                    etag        = 'manual-import'
+                    syncedUtc   = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+                }
+                [System.IO.File]::WriteAllText($metaPath, (ConvertTo-DmzJson -InputObject $ecoMeta), $script:Utf8NoBom)
+                $counts.OsvZips++
+                $counts.OsvVulns += $cnt
+                Write-Host ("      [OSV]  {0} -> [{1}] ({2} CVE)" -f $fname, $ecoName, $cnt) -ForegroundColor Green
+                continue
+            }
+
+            # 3. .json (auto-detect MSRC updates / MSRC CVRF / NVD v2.0 / OSV single vuln)
+            if ($low.EndsWith('.json')) {
+                $doc = $null
+                try { $doc = ConvertFrom-DmzJson -JsonText ([System.IO.File]::ReadAllText($fp, [Text.Encoding]::UTF8)) } catch { $counts.Skipped++; continue }
+                if (-not ($doc -is [System.Collections.IDictionary])) { $counts.Skipped++; continue }
+
+                # 3a. MSRC updates.json
+                if ($doc.ContainsKey('value') -and $doc['value'] -and ($low -eq 'updates.json' -or (@($doc['value']).Count -gt 0 -and $doc['value'][0] -is [System.Collections.IDictionary] -and $doc['value'][0].ContainsKey('CvrfUrl')))) {
+                    $msrcDir = Join-Path -Path $dataDir -ChildPath 'msrc'
+                    if (-not (Test-Path -Path $msrcDir)) { [void](New-Item -Path $msrcDir -ItemType Directory -Force) }
+                    $updPath = Join-Path -Path $msrcDir -ChildPath 'updates.json'
+                    $byId = @{}
+                    if (Test-Path -Path $updPath -PathType Leaf) {
+                        try {
+                            $ex = ConvertFrom-DmzJson -JsonText ([System.IO.File]::ReadAllText($updPath, $script:Utf8NoBom))
+                            foreach ($it in @($ex['value'])) { if ($it -is [System.Collections.IDictionary] -and $it.ContainsKey('ID')) { $byId[[string]$it['ID']] = $it } }
+                        }
+                        catch { }
+                    }
+                    foreach ($it in @($doc['value'])) { if ($it -is [System.Collections.IDictionary] -and $it.ContainsKey('ID')) { $byId[[string]$it['ID']] = $it } }
+                    $merged = @($byId.Values | Sort-Object -Property @{ Expression = { if ($_.ContainsKey('CurrentReleaseDate')) { [string]$_['CurrentReleaseDate'] } else { '' } }; Descending = $true })
+                    [System.IO.File]::WriteAllText($updPath, (ConvertTo-DmzJson -InputObject @{ value = $merged }), $script:Utf8NoBom)
+                    $counts.Msrc++
+                    Write-Host ("      [MSRC] {0} -> msrc\updates.json ({1})" -f $fname, $merged.Count) -ForegroundColor Green
+                    continue
+                }
+
+                # 3b. MSRC CVRF document
+                if ($doc.ContainsKey('ProductTree') -or $doc.ContainsKey('Vulnerability') -or $doc.ContainsKey('DocumentTracking')) {
+                    $stem = [System.IO.Path]::GetFileNameWithoutExtension($fname)
+                    $rid = ''
+                    if ($stem -match '^[0-9]{4}-[A-Za-z]{3}$') { $rid = $stem }
+                    elseif ($doc.ContainsKey('DocumentTracking') -and $doc['DocumentTracking'] -is [System.Collections.IDictionary]) {
+                        try {
+                            $cand = [string]$doc['DocumentTracking']['Identification']['ID']['Value']
+                            if ($cand -match '^[0-9]{4}-[A-Za-z]{3}$') { $rid = $cand }
+                        }
+                        catch { }
+                    }
+                    if (-not $rid) { $rid = "$([DateTime]::UtcNow.Year)-Man" }
+                    $cvrfDir = Join-Path -Path (Join-Path -Path $dataDir -ChildPath 'msrc') -ChildPath 'cvrf'
+                    if (-not (Test-Path -Path $cvrfDir)) { [void](New-Item -Path $cvrfDir -ItemType Directory -Force) }
+                    $dest = Join-Path -Path $cvrfDir -ChildPath "$rid.json"
+                    [System.IO.File]::WriteAllText($dest, (ConvertTo-DmzJson -InputObject $doc -Compact), $script:Utf8NoBom)
+                    $dTitle = if ($doc.ContainsKey('DocumentTitle') -and $doc['DocumentTitle'] -is [System.Collections.IDictionary]) { [string]$doc['DocumentTitle']['Value'] } else { "Manual MSRC $rid" }
+                    Update-DmzMsrcUpdatesEntry -DataDir $dataDir -ReleaseId $rid -Title $dTitle
+                    $counts.Msrc++
+                    Write-Host ("      [MSRC] {0} -> msrc\cvrf\{1}.json" -f $fname, $rid) -ForegroundColor Green
+                    continue
+                }
+
+                # 3c. NVD API v2.0 JSON
+                if ($doc.ContainsKey('vulnerabilities')) {
+                    $v = $VendorHint; $p = $ProductHint
+                    $stem = [System.IO.Path]::GetFileNameWithoutExtension($fname)
+                    if ((-not $v -or -not $p) -and $stem -match '^cpe_([a-zA-Z0-9._-]+)_([a-zA-Z0-9._-]+)$') {
+                        $v = $Matches[1].ToLowerInvariant(); $p = $Matches[2].ToLowerInvariant()
+                    }
+                    if (-not $v -or -not $p) {
+                        foreach ($vw in @($doc['vulnerabilities'] | Select-Object -First 5)) {
+                            if (-not ($vw -is [System.Collections.IDictionary]) -or -not $vw.ContainsKey('cve')) { continue }
+                            $cfgs = if ($vw['cve'].ContainsKey('configurations')) { @($vw['cve']['configurations']) } else { @() }
+                            foreach ($c in $cfgs) {
+                                foreach ($n in @($c['nodes'])) {
+                                    foreach ($cm in @($n['cpeMatch'])) {
+                                        $crit = [string]$cm['criteria']
+                                        $pts = $crit.Split(':')
+                                        if ($pts.Count -ge 5 -and $pts[0] -eq 'cpe' -and $pts[3] -notin @('', '*') -and $pts[4] -notin @('', '*')) {
+                                            $v = $pts[3].ToLowerInvariant(); $p = $pts[4].ToLowerInvariant(); break
+                                        }
+                                    }
+                                    if ($v -and $p) { break }
+                                }
+                                if ($v -and $p) { break }
+                            }
+                            if ($v -and $p) { break }
+                        }
+                    }
+                    $nvdDir = Join-Path -Path $dataDir -ChildPath 'nvd'
+                    if (-not (Test-Path -Path $nvdDir)) { [void](New-Item -Path $nvdDir -ItemType Directory -Force) }
+                    $outName = if ($v -and $p) { "cpe_$(Get-DmzSafeFileName -Text $v)_$(Get-DmzSafeFileName -Text $p).json" } else { "kw_$(Get-DmzSafeFileName -Text $stem.ToLowerInvariant()).json" }
+                    $dest = Join-Path -Path $nvdDir -ChildPath $outName
+                    $mergedV = New-Object 'System.Collections.Generic.List[object]'
+                    $seenCve = @{}
+                    if (Test-Path -Path $dest -PathType Leaf) {
+                        try {
+                            $oldD = ConvertFrom-DmzJson -JsonText ([System.IO.File]::ReadAllText($dest, $script:Utf8NoBom))
+                            foreach ($ov in @($oldD['vulnerabilities'])) {
+                                $cid = [string]$ov['cve']['id']
+                                if ($cid -and -not $seenCve.ContainsKey($cid)) { $seenCve[$cid] = $true; $mergedV.Add($ov) }
+                            }
+                        }
+                        catch { }
+                    }
+                    foreach ($nv in @($doc['vulnerabilities'])) {
+                        $cid = [string]$nv['cve']['id']
+                        if ($cid -and -not $seenCve.ContainsKey($cid)) { $seenCve[$cid] = $true; $mergedV.Add($nv) }
+                    }
+                    $finalNvd = [ordered]@{ resultsPerPage = $mergedV.Count; startIndex = 0; totalResults = $mergedV.Count; vulnerabilities = $mergedV.ToArray() }
+                    [System.IO.File]::WriteAllText($dest, (ConvertTo-DmzJson -InputObject $finalNvd -Compact), $script:Utf8NoBom)
+                    $counts.Nvd++
+                    Write-Host ("      [NVD]  {0} -> nvd\{1} ({2} CVE)" -f $fname, $outName, $mergedV.Count) -ForegroundColor Green
+                    continue
+                }
+
+                # 3d. Single OSV vulnerability JSON
+                if ($doc.ContainsKey('id') -and $doc.ContainsKey('affected')) {
+                    $manDir = Join-Path -Path (Join-Path -Path $dataDir -ChildPath 'osv') -ChildPath 'manual'
+                    if (-not (Test-Path -Path $manDir)) { [void](New-Item -Path $manDir -ItemType Directory -Force) }
+                    $dest = Join-Path -Path $manDir -ChildPath ((Get-DmzSafeFileName -Text ([string]$doc['id'])) + '.json')
+                    [System.IO.File]::WriteAllText($dest, (ConvertTo-DmzJson -InputObject $doc), $script:Utf8NoBom)
+                    $cAdd = Add-DmzSingleOsvDocToIndex -DataDir $dataDir -Doc $doc -EcosystemHint $EcosystemHint
+                    $counts.OsvVulns += $cAdd
+                    Write-Host ("      [OSV]  {0} -> {1}" -f $fname, $doc['id']) -ForegroundColor Green
+                    continue
+                }
+
+                $counts.Skipped++
+                continue
+            }
+
+            $counts.Skipped++
+        }
+    }
+    finally {
+        foreach ($td in $tempDirs) {
+            Remove-Item -Path $td -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Update-DmzManifestFile -DataDir $dataDir
+    if ($isEn) {
+        Write-Host ("  [OK] Import completed -> MSRC: {0} | OSV: {1} CVE ({2} zip) | NVD: {3} | KB: {4} | Skipped: {5}" -f $counts.Msrc, $counts.OsvVulns, $counts.OsvZips, $counts.Nvd, $counts.Kb, $counts.Skipped) -ForegroundColor Green
+    }
+    else {
+        Write-Host ("  [OK] İçe aktarma tamamlandı -> MSRC: {0} | OSV: {1} CVE ({2} zip) | NVD: {3} | KB: {4} | Atlanan: {5}" -f $counts.Msrc, $counts.OsvVulns, $counts.OsvZips, $counts.Nvd, $counts.Kb, $counts.Skipped) -ForegroundColor Green
+    }
+    return [PSCustomObject]$counts
+}
+
+function Add-SkCustomCveEntry {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$RootDir,
+        [Parameter(Mandatory = $true)][ValidateSet('osv', 'msrc', 'nvd')][string]$Kind,
+        [Parameter(Mandatory = $true)][string]$CveId,
+        [Parameter()][string]$Ecosystem = '',
+        [Parameter()][string]$PackageName = '',
+        [Parameter()][string]$Introduced = '0',
+        [Parameter()][string]$FixedVersion = '',
+        [Parameter()][string]$KbNumber = '',
+        [Parameter()][string]$FixedBuild = '',
+        [Parameter()][string]$ProductName = 'Windows Server 2025',
+        [Parameter()][string]$ReleaseId = '',
+        [Parameter()][string]$Vendor = '',
+        [Parameter()][string]$Product = '',
+        [Parameter()][string]$Severity = 'Critical',
+        [Parameter()][double]$Cvss = 8.0,
+        [Parameter()][string]$Summary = ''
+    )
+
+    $isEn = ($env:SK_LANG -eq 'en')
+    $dataDir = Join-Path -Path $RootDir -ChildPath 'dmz-data'
+    if (-not (Test-Path -Path $dataDir)) { [void](New-Item -Path $dataDir -ItemType Directory -Force) }
+    $cveClean = $CveId.Trim().ToUpperInvariant()
+
+    if ($Kind -eq 'osv') {
+        $evList = New-Object 'System.Collections.Generic.List[object]'
+        $evList.Add(@{ introduced = $(if ($Introduced) { $Introduced } else { '0' }) })
+        if (-not [string]::IsNullOrWhiteSpace($FixedVersion)) { $evList.Add(@{ fixed = $FixedVersion.Trim() }) }
+        $doc = @{
+            id                = $cveClean
+            aliases           = @()
+            summary           = $(if ($Summary) { $Summary } else { "Manual advisory for $PackageName ($cveClean)" })
+            database_specific = @{ severity = $Severity.ToUpperInvariant() }
+            affected          = @(
+                @{
+                    package = @{ ecosystem = $Ecosystem.Trim(); name = $PackageName.Trim() }
+                    ranges  = @(@{ type = 'ECOSYSTEM'; events = $evList.ToArray() })
+                }
+            )
+        }
+        $manDir = Join-Path -Path (Join-Path -Path $dataDir -ChildPath 'osv') -ChildPath 'manual'
+        if (-not (Test-Path -Path $manDir)) { [void](New-Item -Path $manDir -ItemType Directory -Force) }
+        $dest = Join-Path -Path $manDir -ChildPath ("{0}_{1}.json" -f (Get-DmzSafeFileName -Text $cveClean), (Get-DmzSafeFileName -Text $PackageName))
+        [System.IO.File]::WriteAllText($dest, (ConvertTo-DmzJson -InputObject $doc), $script:Utf8NoBom)
+        [void](Add-DmzSingleOsvDocToIndex -DataDir $dataDir -Doc $doc)
+        Update-DmzManifestFile -DataDir $dataDir
+        Write-Host $(if ($isEn) { "  [OK] Added custom OSV CVE: $cveClean ($Ecosystem / $PackageName < $FixedVersion)" } else { "  [OK] Özel Linux/Konteyner OSV CVE eklendi: $cveClean ($Ecosystem / $PackageName < $FixedVersion)" }) -ForegroundColor Green
+        return $true
+    }
+
+    if ($Kind -eq 'msrc') {
+        $kbDigits = ($KbNumber.Trim() -replace '^KB', '')
+        $kbLabel = if ($kbDigits) { "KB$kbDigits" } else { '' }
+        $rid = if ($ReleaseId -match '^[0-9]{4}-[A-Za-z]{3}$') { $ReleaseId } else { "$([DateTime]::UtcNow.Year)-Man" }
+        $cvrfDir = Join-Path -Path (Join-Path -Path $dataDir -ChildPath 'msrc') -ChildPath 'cvrf'
+        if (-not (Test-Path -Path $cvrfDir)) { [void](New-Item -Path $cvrfDir -ItemType Directory -Force) }
+        $dest = Join-Path -Path $cvrfDir -ChildPath "$rid.json"
+
+        $doc = @{
+            DocumentTitle    = @{ Value = 'Sk-Checker Manual Security Advisories' }
+            DocumentTracking = @{ Identification = @{ ID = @{ Value = $rid } } }
+            ProductTree      = @{ FullProductName = @() }
+            Vulnerability    = @()
+        }
+        if (Test-Path -Path $dest -PathType Leaf) {
+            try { $ld = ConvertFrom-DmzJson -JsonText ([System.IO.File]::ReadAllText($dest, $script:Utf8NoBom)); if ($ld -is [System.Collections.IDictionary]) { $doc = $ld } } catch { }
+        }
+
+        $fpnList = New-Object 'System.Collections.Generic.List[object]'
+        $pidVal = $null
+        if ($doc.ContainsKey('ProductTree') -and $doc['ProductTree'] -is [System.Collections.IDictionary] -and $doc['ProductTree'].ContainsKey('FullProductName')) {
+            foreach ($e in @($doc['ProductTree']['FullProductName'])) {
+                $fpnList.Add($e)
+                if ($e -is [System.Collections.IDictionary] -and ([string]$e['Value']) -ieq $ProductName.Trim()) { $pidVal = [string]$e['ProductID'] }
+            }
+        }
+        if (-not $pidVal) {
+            $pidVal = "MAN-$($fpnList.Count + 1)"
+            $fpnList.Add(@{ ProductID = $pidVal; Value = $ProductName.Trim() })
+        }
+        $doc['ProductTree'] = @{ FullProductName = $fpnList.ToArray() }
+
+        $vList = New-Object 'System.Collections.Generic.List[object]'
+        foreach ($v in @($doc['Vulnerability'])) {
+            if ($v -is [System.Collections.IDictionary] -and ([string]$v['CVE']) -ieq $cveClean) { continue }
+            $vList.Add($v)
+        }
+        $rem = [ordered]@{
+            Type            = 2
+            ProductID       = @($pidVal)
+            Description     = @{ Value = $(if ($kbDigits) { $kbDigits } else { '0000000' }) }
+            URL             = $(if ($kbLabel) { "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=$kbLabel" } else { '' })
+            RestartRequired = @{ Value = 'Yes' }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($FixedBuild)) { $rem['FixedBuild'] = $FixedBuild.Trim() }
+        $vList.Add([ordered]@{
+            CVE             = $cveClean
+            Title           = @{ Value = $(if ($Summary) { $Summary } else { "Manual Windows Advisory ($cveClean)" }) }
+            ProductStatuses = @(@{ ProductID = @($pidVal); Type = 3 })
+            Threats         = @(@{ Type = 3; ProductID = @($pidVal); Description = @{ Value = $Severity } })
+            CVSSScoreSets   = @(@{ BaseScore = $Cvss; ProductID = @($pidVal) })
+            Remediations    = @($rem)
+        })
+        $doc['Vulnerability'] = $vList.ToArray()
+        [System.IO.File]::WriteAllText($dest, (ConvertTo-DmzJson -InputObject $doc), $script:Utf8NoBom)
+        Update-DmzMsrcUpdatesEntry -DataDir $dataDir -ReleaseId $rid -Title 'Sk-Checker Manual Security Advisories'
+        Update-DmzManifestFile -DataDir $dataDir
+        Write-Host $(if ($isEn) { "  [OK] Added custom Windows MSRC CVE: $cveClean -> $kbLabel ($ProductName, Build: $FixedBuild) [$rid]" } else { "  [OK] Özel Windows MSRC CVE eklendi: $cveClean -> $kbLabel ($ProductName, Build: $FixedBuild) [$rid]" }) -ForegroundColor Green
+        return $true
+    }
+
+    if ($Kind -eq 'nvd') {
+        $vClean = $Vendor.Trim().ToLowerInvariant()
+        $pClean = $Product.Trim().ToLowerInvariant()
+        $nvdDir = Join-Path -Path $dataDir -ChildPath 'nvd'
+        if (-not (Test-Path -Path $nvdDir)) { [void](New-Item -Path $nvdDir -ItemType Directory -Force) }
+        $dest = Join-Path -Path $nvdDir -ChildPath ("cpe_{0}_{1}.json" -f (Get-DmzSafeFileName -Text $vClean), (Get-DmzSafeFileName -Text $pClean))
+
+        $vList = New-Object 'System.Collections.Generic.List[object]'
+        if (Test-Path -Path $dest -PathType Leaf) {
+            try {
+                $old = ConvertFrom-DmzJson -JsonText ([System.IO.File]::ReadAllText($dest, $script:Utf8NoBom))
+                foreach ($ov in @($old['vulnerabilities'])) {
+                    if (([string]$ov['cve']['id']) -ieq $cveClean) { continue }
+                    $vList.Add($ov)
+                }
+            }
+            catch { }
+        }
+        $nvdSev = switch ($Severity.ToUpperInvariant()) {
+            'CRITICAL'  { 'CRITICAL' }
+            'IMPORTANT' { 'HIGH' }
+            'HIGH'      { 'HIGH' }
+            'MODERATE'  { 'MEDIUM' }
+            'MEDIUM'    { 'MEDIUM' }
+            'LOW'       { 'LOW' }
+            default     { 'HIGH' }
+        }
+        $cpeMatch = [ordered]@{
+            vulnerable = $true
+            criteria   = "cpe:2.3:a:${vClean}:${pClean}:*:*:*:*:*:*:*:*"
+        }
+        if (-not [string]::IsNullOrWhiteSpace($FixedVersion)) { $cpeMatch['versionEndExcluding'] = $FixedVersion.Trim() }
+        $vList.Insert(0, [ordered]@{
+            cve = [ordered]@{
+                id             = $cveClean
+                published      = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+                descriptions   = @(@{ lang = 'en'; value = $(if ($Summary) { $Summary } else { "Manual 3rd-party advisory for ${vClean}:${pClean}" }) })
+                metrics        = @{ cvssMetricV31 = @(@{ cvssData = @{ baseScore = $Cvss; baseSeverity = $nvdSev } }) }
+                configurations = @(@{ nodes = @(@{ operator = 'OR'; cpeMatch = @($cpeMatch) }) })
+            }
+        })
+        $outDoc = [ordered]@{ resultsPerPage = $vList.Count; startIndex = 0; totalResults = $vList.Count; vulnerabilities = $vList.ToArray() }
+        [System.IO.File]::WriteAllText($dest, (ConvertTo-DmzJson -InputObject $outDoc), $script:Utf8NoBom)
+        Update-DmzManifestFile -DataDir $dataDir
+        Write-Host $(if ($isEn) { "  [OK] Added custom 3rd-party NVD CVE: $cveClean (${vClean}:${pClean} < $FixedVersion)" } else { "  [OK] Özel 3. parti NVD CVE eklendi: $cveClean (${vClean}:${pClean} < $FixedVersion)" }) -ForegroundColor Green
+        return $true
+    }
+    return $false
+}
+
+function Export-SkOfflineCveBundle {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$RootDir,
+        [Parameter(Mandatory = $true)][string]$OutputPath
+    )
+
+    $isEn = ($env:SK_LANG -eq 'en')
+    $dataDir = Join-Path -Path $RootDir -ChildPath 'dmz-data'
+    if (-not (Test-Path -Path $dataDir -PathType Container)) {
+        Write-Host $(if ($isEn) { '  [ERROR] No dmz-data directory found to export.' } else { '  [HATA] Dışa aktarılacak dmz-data klasörü bulunamadı.' }) -ForegroundColor Red
+        return $false
+    }
+
+    $outFull = $OutputPath.Trim().Trim('"')
+    if (-not $outFull.EndsWith('.zip', [StringComparison]::OrdinalIgnoreCase)) { $outFull += '.zip' }
+    $parent = Split-Path -Path $outFull -Parent
+    if ($parent -and -not (Test-Path -Path $parent)) { [void](New-Item -Path $parent -ItemType Directory -Force) }
+    if (Test-Path -Path $outFull) { Remove-Item -Path $outFull -Force -ErrorAction SilentlyContinue }
+
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $added = 0
+    $dataDirFull = (Get-Item -Path $dataDir).FullName.TrimEnd('\')
+    $zip = [System.IO.Compression.ZipFile]::Open($outFull, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $baseLen = $dataDirFull.Length + 1
+        foreach ($f in @(Get-ChildItem -Path $dataDirFull -Recurse -File -ErrorAction SilentlyContinue)) {
+            $low = $f.Name.ToLowerInvariant()
+            if ($low.EndsWith('.sqlite') -or $low.EndsWith('.tmp')) { continue }
+            # Exclude generated osv\index\ bucket cache if raw zips exist (importer rebuilds fast)
+            $rel = $f.FullName.Substring($baseLen).Replace('\', '/')
+            if ($rel.StartsWith('osv/index/')) { continue }
+            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $f.FullName, $rel, [System.IO.Compression.CompressionLevel]::Optimal)
+            $added++
+        }
+    }
+    finally { $zip.Dispose() }
+
+    $sizeMb = [Math]::Round(((Get-Item -Path $outFull).Length / 1MB), 2)
+    Write-Host $(if ($isEn) { "  [OK] Exported portable offline CVE bundle ($added files, $sizeMb MB): $outFull" } else { "  [OK] Taşınabilir çevrimdışı CVE paketi oluşturuldu ($added dosya, $sizeMb MB): $outFull" }) -ForegroundColor Green
+    return $true
+}
+
+function Show-SkCveDownloadGuide {
+    [CmdletBinding()]
+    param()
+
+    $isEn = ($env:SK_LANG -eq 'en')
+    $line = '=' * 72
+    $dash = '  ' + ('-' * 68)
+    Write-Host $line -ForegroundColor Cyan
+    if ($isEn) {
+        Write-Host '         HOW TO DOWNLOAD CVE DATABASES MANUALLY (OFFLINE GUIDE)         ' -ForegroundColor White
+        Write-Host $line -ForegroundColor Cyan
+        Write-Host ''
+        Write-Host '  METHOD A — EASIEST (One-Command Offline Bundle on Any Online PC):' -ForegroundColor Green
+        Write-Host $dash -ForegroundColor DarkGray
+        Write-Host '  1) On any Internet-connected Windows or Linux PC with Sk-Checker:' -ForegroundColor White
+        Write-Host '     Windows : .\start.cmd -DmzSync' -ForegroundColor Cyan
+        Write-Host '               .\start.cmd -ExportCveBundle sk-offline-cve.zip' -ForegroundColor Cyan
+        Write-Host '     Linux   : ./start.cmd --dmz-sync' -ForegroundColor Cyan
+        Write-Host '               ./start.cmd --export-cve-bundle sk-offline-cve.tar.gz' -ForegroundColor Cyan
+        Write-Host '  2) Copy that single archive to this offline/DMZ server via USB/RDP/SFTP.' -ForegroundColor White
+        Write-Host '  3) Select [2] Import Downloaded CVE File / Folder / Archive below.' -ForegroundColor Yellow
+        Write-Host ''
+        Write-Host '  METHOD B — MANUAL DIRECT DOWNLOADS FROM OFFICIAL SOURCES:' -ForegroundColor Green
+        Write-Host $dash -ForegroundColor DarkGray
+        Write-Host '  1) Windows OS CVEs & KBs (Microsoft MSRC CVRF v3.0 JSON):' -ForegroundColor Yellow
+        Write-Host '     Catalog List : Invoke-WebRequest -Headers @{Accept="application/json"} -OutFile updates.json "https://api.msrc.microsoft.com/cvrf/v3.0/updates"' -ForegroundColor Cyan
+        Write-Host '     Monthly CVRF : Invoke-WebRequest -Headers @{Accept="application/json"} -OutFile 2026-Dec.json "https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec"' -ForegroundColor Cyan
+        Write-Host '     (Replace 2026-Dec with any YYYY-Mon release ID listed in updates.json)' -ForegroundColor DarkGray
+        Write-Host ''
+        Write-Host '  2) Linux & Container OS CVEs (OSV.dev Bulk Archives - all.zip):' -ForegroundColor Yellow
+        Write-Host '     Ubuntu      : https://osv-vulnerabilities.storage.googleapis.com/Ubuntu/all.zip       -> save as Ubuntu.zip' -ForegroundColor Cyan
+        Write-Host '     Debian      : https://osv-vulnerabilities.storage.googleapis.com/Debian/all.zip       -> save as Debian.zip' -ForegroundColor Cyan
+        Write-Host '     Alpine      : https://osv-vulnerabilities.storage.googleapis.com/Alpine/all.zip       -> save as Alpine.zip' -ForegroundColor Cyan
+        Write-Host '     AlmaLinux   : https://osv-vulnerabilities.storage.googleapis.com/AlmaLinux/all.zip    -> save as AlmaLinux.zip' -ForegroundColor Cyan
+        Write-Host '     Rocky Linux : https://osv-vulnerabilities.storage.googleapis.com/Rocky%20Linux/all.zip -> save as Rocky_Linux.zip' -ForegroundColor Cyan
+        Write-Host '     Red Hat     : https://osv-vulnerabilities.storage.googleapis.com/Red%20Hat/all.zip    -> save as Red_Hat.zip' -ForegroundColor Cyan
+        Write-Host '     SUSE        : https://osv-vulnerabilities.storage.googleapis.com/SUSE/all.zip         -> save as SUSE.zip' -ForegroundColor Cyan
+        Write-Host '     openSUSE    : https://osv-vulnerabilities.storage.googleapis.com/openSUSE/all.zip     -> save as openSUSE.zip' -ForegroundColor Cyan
+        Write-Host ''
+        Write-Host '  3) 3rd-Party Services (NIST NVD API v2.0 JSON):' -ForegroundColor Yellow
+        Write-Host '     NGINX   : https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=cpe:2.3:a:f5:nginx&resultsPerPage=40' -ForegroundColor Cyan
+        Write-Host '     Apache  : https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=cpe:2.3:a:apache:http_server&resultsPerPage=40' -ForegroundColor Cyan
+        Write-Host '     Chrome  : https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=cpe:2.3:a:google:chrome&resultsPerPage=40' -ForegroundColor Cyan
+        Write-Host ''
+        Write-Host '  4) Windows Update KB Packages (.msu / .cab):' -ForegroundColor Yellow
+        Write-Host '     Browser : https://www.catalog.update.microsoft.com/Search.aspx?q=KBxxxxxxx' -ForegroundColor Cyan
+        Write-Host '     Download matching .msu/.cab file and import it via [2].' -ForegroundColor DarkGray
+        Write-Host ''
+        Write-Host '  HOW TO IMPORT: Put all downloaded files into one folder (e.g. C:\Temp\CVEs)' -ForegroundColor Green
+        Write-Host '  and pass that folder path to option [2] — Sk-Checker auto-detects every type!' -ForegroundColor White
+        Write-Host '  Then pick [3] Local Manual CVE Repo when scanning (or serve via DMZ Server).' -ForegroundColor Cyan
+    }
+    else {
+        Write-Host '       CVE VERİTABANLARI MANUEL NASIL İNDİRİLİR? (ÇEVRİMDIŞI REHBER)    ' -ForegroundColor White
+        Write-Host $line -ForegroundColor Cyan
+        Write-Host ''
+        Write-Host '  YÖNTEM A — EN KOLAY YOL (İnternetli Bir PC''de Tek Komutla Paket Oluşturma):' -ForegroundColor Green
+        Write-Host $dash -ForegroundColor DarkGray
+        Write-Host '  1) İnterneti olan herhangi bir Windows veya Linux PC''de Sk-Checker ile:' -ForegroundColor White
+        Write-Host '     Windows : .\start.cmd -DmzSync' -ForegroundColor Cyan
+        Write-Host '               .\start.cmd -ExportCveBundle sk-offline-cve.zip' -ForegroundColor Cyan
+        Write-Host '     Linux   : ./start.cmd --dmz-sync' -ForegroundColor Cyan
+        Write-Host '               ./start.cmd --export-cve-bundle sk-offline-cve.tar.gz' -ForegroundColor Cyan
+        Write-Host '  2) Oluşan tek arşiv dosyasını USB/RDP/SFTP ile bu internetsiz/DMZ sunucuya taşıyın.' -ForegroundColor White
+        Write-Host '  3) Aşağıdan [2] İndirilen CVE Dosyasını / Klasörünü / Paketini İçe Aktar seçin.' -ForegroundColor Yellow
+        Write-Host ''
+        Write-Host '  YÖNTEM B — RESMİ KAYNAKLARDAN TEK TEK MANUEL İNDİRME:' -ForegroundColor Green
+        Write-Host $dash -ForegroundColor DarkGray
+        Write-Host '  1) Windows OS CVE & KB Bültenleri (Microsoft MSRC CVRF v3.0 JSON):' -ForegroundColor Yellow
+        Write-Host '     Bülten Listesi : Invoke-WebRequest -Headers @{Accept="application/json"} -OutFile updates.json "https://api.msrc.microsoft.com/cvrf/v3.0/updates"' -ForegroundColor Cyan
+        Write-Host '     Aylık Bülten   : Invoke-WebRequest -Headers @{Accept="application/json"} -OutFile 2026-Dec.json "https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec"' -ForegroundColor Cyan
+        Write-Host '     (2026-Dec yerine updates.json içindeki istediğiniz YYYY-Ay kodunu yazabilirsiniz)' -ForegroundColor DarkGray
+        Write-Host ''
+        Write-Host '  2) Linux & Konteyner OS CVE''leri (OSV.dev Toplu Arşivleri - all.zip):' -ForegroundColor Yellow
+        Write-Host '     Ubuntu      : https://osv-vulnerabilities.storage.googleapis.com/Ubuntu/all.zip       -> Ubuntu.zip olarak kaydedin' -ForegroundColor Cyan
+        Write-Host '     Debian      : https://osv-vulnerabilities.storage.googleapis.com/Debian/all.zip       -> Debian.zip olarak kaydedin' -ForegroundColor Cyan
+        Write-Host '     Alpine      : https://osv-vulnerabilities.storage.googleapis.com/Alpine/all.zip       -> Alpine.zip olarak kaydedin' -ForegroundColor Cyan
+        Write-Host '     AlmaLinux   : https://osv-vulnerabilities.storage.googleapis.com/AlmaLinux/all.zip    -> AlmaLinux.zip olarak kaydedin' -ForegroundColor Cyan
+        Write-Host '     Rocky Linux : https://osv-vulnerabilities.storage.googleapis.com/Rocky%20Linux/all.zip -> Rocky_Linux.zip olarak kaydedin' -ForegroundColor Cyan
+        Write-Host '     Red Hat     : https://osv-vulnerabilities.storage.googleapis.com/Red%20Hat/all.zip    -> Red_Hat.zip olarak kaydedin' -ForegroundColor Cyan
+        Write-Host '     SUSE        : https://osv-vulnerabilities.storage.googleapis.com/SUSE/all.zip         -> SUSE.zip olarak kaydedin' -ForegroundColor Cyan
+        Write-Host '     openSUSE    : https://osv-vulnerabilities.storage.googleapis.com/openSUSE/all.zip     -> openSUSE.zip olarak kaydedin' -ForegroundColor Cyan
+        Write-Host ''
+        Write-Host '  3) 3. Parti Servisler (NIST NVD API v2.0 JSON):' -ForegroundColor Yellow
+        Write-Host '     NGINX   : https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=cpe:2.3:a:f5:nginx&resultsPerPage=40' -ForegroundColor Cyan
+        Write-Host '     Apache  : https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=cpe:2.3:a:apache:http_server&resultsPerPage=40' -ForegroundColor Cyan
+        Write-Host '     Chrome  : https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=cpe:2.3:a:google:chrome&resultsPerPage=40' -ForegroundColor Cyan
+        Write-Host ''
+        Write-Host '  4) Windows Güncelleme KB Paketleri (.msu / .cab):' -ForegroundColor Yellow
+        Write-Host '     Tarayıcı : https://www.catalog.update.microsoft.com/Search.aspx?q=KBxxxxxxx' -ForegroundColor Cyan
+        Write-Host '     Sisteminize uygun .msu/.cab dosyasını indirip [2] ile içe aktarın.' -ForegroundColor DarkGray
+        Write-Host ''
+        Write-Host '  NASIL İÇE AKTARILIR? İndirdiğiniz tüm dosyaları tek bir klasöre (ör. C:\Temp\CVEs)' -ForegroundColor Green
+        Write-Host '  koyup [2] seçeneğine verin — Sk-Checker dosya türünü otomatik tanıyıp indeksler!' -ForegroundColor White
+        Write-Host '  Sonra tararken [3] Yerel / Manuel CVE Deposu seçin (veya DMZ sunucusuyla dağıtın).' -ForegroundColor Cyan
+    }
+    Write-Host ''
+    Write-Host $line -ForegroundColor Cyan
+    Write-Host ''
+}
+
+function Invoke-WindowsManualCveMenu {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$RootDir)
+
+    $isEn = ($env:SK_LANG -eq 'en')
+    $line = '=' * 72
+    $dataDir = Join-Path -Path $RootDir -ChildPath 'dmz-data'
+
+    while ($true) {
+        $st = Get-SkDmzCatalogStatus -DataDir $dataDir
+        Write-Host $line -ForegroundColor Cyan
+        Write-Host $(if ($isEn) { '       MANUAL CVE IMPORT, CUSTOM CVE & OFFLINE DOWNLOAD GUIDE           ' } else { '       MANUEL CVE EKLEME, İÇE AKTARMA VE ÇEVRİMDIŞI İNDİRME REHBERİ     ' }) -ForegroundColor White
+        Write-Host $line -ForegroundColor Cyan
+        Write-Host ("  {0,-16}: MSRC={1} | OSV={2} CVE | NVD={3} | KB={4}" -f $(if ($isEn) { 'Local Catalog' } else { 'Yerel Katalog' }), $st.MsrcReleases, $st.OsvVulns, $st.NvdProducts, $st.CatalogFiles) -ForegroundColor Gray
+        Write-Host ("  {0,-16}: {1}" -f $(if ($isEn) { 'Last Update' } else { 'Son Güncelleme' }), $(if ($st.LastSyncUtc) { $st.LastSyncUtc } else { '-' })) -ForegroundColor DarkGray
+        Write-Host ('  ' + ('-' * 68)) -ForegroundColor DarkGray
+
+        if ($isEn) {
+            Write-Host '  [1] How to Download CVE Databases Manually? (Step-by-Step Guide & URLs)' -ForegroundColor Cyan
+            Write-Host '  [2] Import Downloaded CVE File / Folder / Zip Bundle (Auto-Detect)' -ForegroundColor Green
+            Write-Host '  [3] Add Single Custom CVE Manually (Windows/MSRC, Linux/OSV, 3rd-Party/NVD)' -ForegroundColor White
+            Write-Host '  [4] Show Detailed Local CVE Repository Status' -ForegroundColor White
+            Write-Host '  [5] Export Portable Offline CVE Bundle (.zip)' -ForegroundColor Yellow
+            Write-Host '  [0] Back' -ForegroundColor DarkGray
+            Write-Host ''
+            Write-Host '  Your choice (0-5): ' -NoNewline -ForegroundColor Yellow
+        }
+        else {
+            Write-Host '  [1] CVE Dosyaları Nasıl İndirilir? (Adım Adım Rehber & Resmi Linkler)' -ForegroundColor Cyan
+            Write-Host '  [2] İndirilen CVE Dosyasını / Klasörünü / Zip Paketini İçe Aktar (Oto-Tanıma)' -ForegroundColor Green
+            Write-Host '  [3] Tekil Özel CVE Kaydını Elle Ekle (Windows/MSRC, Linux/OSV, 3. Parti/NVD)' -ForegroundColor White
+            Write-Host '  [4] Yerel CVE Deposu Katalog Durumunu Göster' -ForegroundColor White
+            Write-Host '  [5] Çevrimdışı Taşınabilir CVE Paketi Dışa Aktar (.zip)' -ForegroundColor Yellow
+            Write-Host '  [0] Geri' -ForegroundColor DarkGray
+            Write-Host ''
+            Write-Host '  Seçiminiz (0-5): ' -NoNewline -ForegroundColor Yellow
+        }
+
+        $ch = Read-Host
+        if ($null -eq $ch) { return }
+        Write-Host ''
+        switch ($ch.Trim()) {
+            '1' { Show-SkCveDownloadGuide }
+            '2' {
+                Write-Host $(if ($isEn) { '  Enter file, folder, or .zip bundle path (0 to cancel): ' } else { '  Dosya, klasör veya .zip paket yolunu girin (iptal için 0): ' }) -NoNewline -ForegroundColor Yellow
+                $p = Read-Host
+                if ($p -and $p.Trim() -ne '0') {
+                    Write-Host ''
+                    Import-SkManualCveSource -RootDir $RootDir -SourcePath $p | Out-Null
+                }
+                Write-Host ''
+            }
+            '3' {
+                if ($isEn) {
+                    Write-Host '  SELECT CUSTOM CVE TARGET TYPE:' -ForegroundColor Yellow
+                    Write-Host '  [1] Windows OS CVE + KB Advisory  (MSRC)' -ForegroundColor Cyan
+                    Write-Host '  [2] Linux / Container Package CVE (OSV)' -ForegroundColor Green
+                    Write-Host '  [3] 3rd-Party Service CVE         (NVD CPE)' -ForegroundColor White
+                    Write-Host '  [0] Cancel' -ForegroundColor DarkGray
+                    Write-Host '  Your choice (0-3): ' -NoNewline -ForegroundColor Yellow
+                }
+                else {
+                    Write-Host '  ÖZEL CVE HEDEF TÜRÜNÜ SEÇİN:' -ForegroundColor Yellow
+                    Write-Host '  [1] Windows OS CVE + KB Kaydı       (MSRC)' -ForegroundColor Cyan
+                    Write-Host '  [2] Linux / Konteyner Paket CVE''si (OSV)' -ForegroundColor Green
+                    Write-Host '  [3] 3. Parti Servis CVE''si          (NVD CPE)' -ForegroundColor White
+                    Write-Host '  [0] İptal' -ForegroundColor DarkGray
+                    Write-Host '  Seçiminiz (0-3): ' -NoNewline -ForegroundColor Yellow
+                }
+                $tc = Read-Host
+                if (-not $tc -or $tc.Trim() -notin @('1', '2', '3')) { Write-Host ''; continue }
+
+                Write-Host $(if ($isEn) { '  CVE ID (e.g. CVE-2026-55555): ' } else { '  CVE Kodu (örn. CVE-2026-55555): ' }) -NoNewline -ForegroundColor Yellow
+                $cid = Read-Host
+                if ([string]::IsNullOrWhiteSpace($cid)) { Write-Host ''; continue }
+
+                Write-Host $(if ($isEn) { '  Severity (Critical/Important/Moderate/Low) [Critical]: ' } else { '  Önem Derecesi (Critical/Important/Moderate/Low) [Critical]: ' }) -NoNewline -ForegroundColor Yellow
+                $sev = Read-Host; if ([string]::IsNullOrWhiteSpace($sev)) { $sev = 'Critical' }
+
+                Write-Host $(if ($isEn) { '  Short Description / Summary: ' } else { '  Kısa Açıklama / Özet: ' }) -NoNewline -ForegroundColor Yellow
+                $sum = Read-Host
+
+                if ($tc.Trim() -eq '1') {
+                    Write-Host $(if ($isEn) { '  Remediation KB Number (e.g. KB5048667): ' } else { '  Çözüm KB Numarası (örn. KB5048667): ' }) -NoNewline -ForegroundColor Yellow
+                    $kb = Read-Host
+                    Write-Host $(if ($isEn) { '  Fixed Build (e.g. 10.0.26100.34034, optional): ' } else { '  Hedef Fixed Build (örn. 10.0.26100.34034, isteğe bağlı): ' }) -NoNewline -ForegroundColor Yellow
+                    $fb = Read-Host
+                    Write-Host $(if ($isEn) { '  Windows Product Name (e.g. Windows Server 2025, Windows 11 Version 24H2 for x64-based Systems): ' } else { '  Windows Ürün Adı (örn. Windows Server 2025, Windows 11 Version 24H2 for x64-based Systems): ' }) -NoNewline -ForegroundColor Yellow
+                    $pn = Read-Host; if ([string]::IsNullOrWhiteSpace($pn)) { $pn = 'Windows Server 2025' }
+                    Write-Host $(if ($isEn) { '  CVSS Score [8.8]: ' } else { '  CVSS Skoru [8.8]: ' }) -NoNewline -ForegroundColor Yellow
+                    $cv = Read-Host; $cvD = 8.8; [void][double]::TryParse($cv, [ref]$cvD)
+                    Write-Host ''
+                    Add-SkCustomCveEntry -RootDir $RootDir -Kind 'msrc' -CveId $cid -KbNumber $kb -FixedBuild $fb -ProductName $pn -Severity $sev -Cvss $cvD -Summary $sum | Out-Null
+                }
+                elseif ($tc.Trim() -eq '2') {
+                    Write-Host $(if ($isEn) { '  Ecosystem (e.g. Ubuntu:22.04, Debian:12, Alpine:v3.20): ' } else { '  Ekosistem (örn. Ubuntu:22.04, Debian:12, Alpine:v3.20): ' }) -NoNewline -ForegroundColor Yellow
+                    $ec = Read-Host
+                    Write-Host $(if ($isEn) { '  Package Name (e.g. openssl, nginx): ' } else { '  Paket Adı (örn. openssl, nginx): ' }) -NoNewline -ForegroundColor Yellow
+                    $pk = Read-Host
+                    Write-Host $(if ($isEn) { '  Fixed Version (e.g. 3.0.2-0ubuntu1.19): ' } else { '  Düzeltilmiş Sürüm (örn. 3.0.2-0ubuntu1.19): ' }) -NoNewline -ForegroundColor Yellow
+                    $fx = Read-Host
+                    Write-Host ''
+                    Add-SkCustomCveEntry -RootDir $RootDir -Kind 'osv' -CveId $cid -Ecosystem $ec -PackageName $pk -FixedVersion $fx -Severity $sev -Summary $sum | Out-Null
+                }
+                else {
+                    Write-Host $(if ($isEn) { '  CPE Vendor (e.g. f5, apache, google, postgresql): ' } else { '  CPE Üretici / Vendor (örn. f5, apache, google, postgresql): ' }) -NoNewline -ForegroundColor Yellow
+                    $vn = Read-Host
+                    Write-Host $(if ($isEn) { '  CPE Product (e.g. nginx, http_server, chrome, postgresql): ' } else { '  CPE Ürün / Product (örn. nginx, http_server, chrome, postgresql): ' }) -NoNewline -ForegroundColor Yellow
+                    $pr = Read-Host
+                    Write-Host $(if ($isEn) { '  Fixed Version (versionEndExcluding, e.g. 1.27.4): ' } else { '  Düzeltilmiş Sürüm (bu sürümün altı savunmasız, örn. 1.27.4): ' }) -NoNewline -ForegroundColor Yellow
+                    $fx = Read-Host
+                    Write-Host $(if ($isEn) { '  CVSS Score [8.0]: ' } else { '  CVSS Skoru [8.0]: ' }) -NoNewline -ForegroundColor Yellow
+                    $cv = Read-Host; $cvD = 8.0; [void][double]::TryParse($cv, [ref]$cvD)
+                    Write-Host ''
+                    Add-SkCustomCveEntry -RootDir $RootDir -Kind 'nvd' -CveId $cid -Vendor $vn -Product $pr -FixedVersion $fx -Severity $sev -Cvss $cvD -Summary $sum | Out-Null
+                }
+                Write-Host ''
+            }
+            '4' {
+                Write-Host ("  Last Sync (UTC) : {0}" -f $(if ($st.LastSyncUtc) { $st.LastSyncUtc } else { '-' })) -ForegroundColor White
+                Write-Host ("  MSRC Releases   : {0}" -f $st.MsrcReleases) -ForegroundColor White
+                Write-Host ("  OSV Ecosystems  : {0}" -f $(if (@($st.OsvEcosystems).Count -gt 0) { @($st.OsvEcosystems) -join ', ' } else { '-' })) -ForegroundColor White
+                Write-Host ("  OSV CVE Records : {0}" -f $st.OsvVulns) -ForegroundColor White
+                Write-Host ("  NVD Products    : {0}" -f $st.NvdProducts) -ForegroundColor White
+                Write-Host ("  Catalog KBs     : {0}" -f $st.CatalogFiles) -ForegroundColor White
+                Write-Host ''
+            }
+            '5' {
+                $defOut = Join-Path -Path (Join-Path -Path $RootDir -ChildPath 'downloads') -ChildPath ("sk-checker-offline-cve-{0}.zip" -f (Get-Date -Format 'yyyyMMdd'))
+                Write-Host $(if ($isEn) { "  Output .zip path [$defOut]: " } else { "  Çıktı .zip dosya yolu [$defOut]: " }) -NoNewline -ForegroundColor Yellow
+                $op = Read-Host
+                if ([string]::IsNullOrWhiteSpace($op)) { $op = $defOut }
+                Write-Host ''
+                Export-SkOfflineCveBundle -RootDir $RootDir -OutputPath $op | Out-Null
+                Write-Host ''
+            }
+            '0' { return }
+            default {
+                Write-Host $(if ($isEn) { '  Please enter a value between 0 and 5.' } else { '  Lütfen 0 ile 5 arasında bir değer girin.' }) -ForegroundColor Red
                 Write-Host ''
             }
         }
@@ -2225,5 +3261,12 @@ Export-ModuleMember -Function @(
     'Register-SkDmzNetworkRules',
     'Register-SkDmzSyncTask',
     'Unregister-SkDmzSyncTask',
-    'Invoke-WindowsDmzServerMenu'
+    'Invoke-WindowsDmzServerMenu',
+    'Start-SkLocalOfflineDmz',
+    'Stop-SkLocalOfflineDmz',
+    'Import-SkManualCveSource',
+    'Add-SkCustomCveEntry',
+    'Export-SkOfflineCveBundle',
+    'Show-SkCveDownloadGuide',
+    'Invoke-WindowsManualCveMenu'
 )

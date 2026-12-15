@@ -68,12 +68,12 @@ skchecker/
 
 ### 0. Multi-Language Support (Turkish & English)
 - On first launch, prompts for language (`[1] Türkçe`, `[2] English`) and persists the choice in **`config/lang.conf`**.
-- Subsequent launches display the active language and offer **`[4] Change Language / Dil Değiştir`** directly in the start menu.
+- Subsequent launches display the active language and offer **`[5] Change Language / Dil Değiştir`** directly in the start menu.
 - The selected language applies automatically to all interactive menus, `.log` reports, and scheduled email notifications (subject, manual restart warning, and report body).
 - Can be overridden per session via CLI: `--lang en` / `--lang tr` (Linux) or `-Language en` / `-Language tr` (Windows).
 
-### 0.5 Intranet / DMZ Mode (Central CVE Mirror for Air-Gapped Networks)
-For internal/intranet servers without direct Internet access, Sk Checker provides a built-in **DMZ Mirror Server Mode** and **Intranet Client Mode** on **both Linux and Windows**:
+### 0.5 Intranet / DMZ Mode & Manual CVE Import / Offline Download Guide
+For internal/intranet servers without direct Internet access, Sk Checker provides a built-in **DMZ Mirror Server Mode**, **Manual CVE Import & Custom CVE Mode**, and **Local Offline Repository Mode** on **both Linux and Windows**:
 
 - **Cross-Platform Interoperability**: The Linux DMZ server (`modules/dmz_server.py`, Python 3 standard library only — zero pip dependencies) and Windows DMZ server (`modules/DmzServer.psm1`, pure `.NET TcpListener` — no `http.sys` URLACL required) implement the **exact same REST API contract** (`/api/v1/*`, default port `8787`, optional `X-Sk-Token` auth). A Linux DMZ server can serve Windows clients and a Windows DMZ server can serve Linux clients seamlessly.
 - **Complete CVE Catalog Synced on DMZ (`dmz-data/`)**:
@@ -81,10 +81,17 @@ For internal/intranet servers without direct Internet access, Sk Checker provide
   - **Linux & Container OSV.dev**: Complete `all.zip` archives for `Ubuntu`, `Debian`, `Alpine`, `AlmaLinux`, `Rocky Linux`, `Red Hat`, `SUSE`, `openSUSE` with ETag incremental sync and local package/version-range evaluation.
   - **3rd-Party Service NVD API v2.0**: Full combined Linux + Windows known 3rd-party CPE catalog (plus optional NVD API Key).
   - **Windows KB (`.msu`/`.cab`) Relay & Cache**: Proxies and caches Microsoft Update Catalog searches and `.msu`/`.cab` binaries (enforcing an SSRF-hardened Microsoft CDN host allowlist) for intranet Windows clients.
+- **Manual CVE Import & Download Guide (Start Menu `[4]`)**:
+  - **Step-by-Step Download Guide**: Displays official URLs and copy-paste `curl` / `Invoke-WebRequest` commands for MSRC, OSV (`all.zip`), NVD API v2.0, and Microsoft Update Catalog KBs.
+  - **Auto-Detect Importer (`--import-cve` / `-ImportCve`)**: Automatically classifies and indexes `.json`, `.zip`, `.tar.gz`, `.msu`/`.cab` files, folders, or exported offline bundles into `dmz-data/`.
+  - **Custom Single CVE Entry**: Interactive form to manually add custom/internal CVEs for Windows (MSRC+KB), Linux/Containers (OSV), or 3rd-party services (NVD).
+  - **Portable Offline Bundle Export (`--export-cve-bundle` / `-ExportCveBundle`)**: Packs `dmz-data/` into a single `.tar.gz` or `.zip` file on an online machine for sneakernet/USB transfer to air-gapped hosts.
 - **Client Flow (One-Time Run & Scheduled Tasks)**:
-  - Before scanning (One-Time Run) and during Scheduled Task setup, Sk Checker asks whether the host has **Direct Internet Access** (`[1]`) or operates in **Intranet / DMZ Mode** (`[2]`).
-  - In DMZ mode, you enter the DMZ server IP/URL (`10.10.20.5` → `http://10.10.20.5:8787`) and optional API token; connectivity is verified live via `/api/v1/health` and persisted in `config/dmz.conf` (Linux) / `config/dmz.json` (Windows, `LocalMachine` DPAPI encrypted).
-- **Automated Server Operations**: Start menu option **`[3] DMZ Server Mode`** provides one-click full CVE sync, background HTTP server start/stop, Linux `systemd` service / Windows Firewall & URLACL configuration, and periodic auto-sync scheduling (`crontab` / `Task Scheduler`).
+  - Before scanning and during Scheduled Task setup, Sk Checker asks for the network/CVE source:
+    - `[1] Yes — Direct Internet Access`
+    - `[2] No — Intranet / DMZ Server`: Enter DMZ IP/URL (`10.10.20.5` → `http://10.10.20.5:8787`) and optional API token; verified live via `/api/v1/health` (`config/dmz.conf` / `config/dmz.json`).
+    - `[3] No — Local Manual CVE Repo` (`--local-cve-db` / `-LocalCveDb`): Scans completely offline from local `dmz-data/` via an ephemeral loopback responder without needing a separate DMZ server!
+- **Automated Server Operations**: Start menu option **`[3] DMZ Server Mode`** provides one-click full CVE sync, background HTTP server start/stop, Linux `systemd` service / Windows Firewall configuration, and periodic auto-sync scheduling (`crontab` / `Task Scheduler`).
 
 ### 1. Email Reporting (Classic SMTP & Microsoft Graph API)
 - **Dual Provider Support**:
@@ -151,6 +158,13 @@ sudo ./start.cmd --dmz-server-menu
 # Run intranet Linux client against a DMZ server
 sudo ./start.cmd -y --dmz-server 10.10.20.5:8787 --dmz-token "SecretToken"
 
+# Open Manual CVE Import & Offline Download Guide menu
+./start.cmd --manual-cve
+
+# Import manually downloaded CVEs/bundle and scan completely offline from local dmz-data/
+./start.cmd --import-cve /tmp/downloaded-cves
+sudo ./start.cmd -y --local-cve-db
+
 # Simulate targeted CVE updates without making changes
 sudo ./start.cmd -y --auto-install --what-if
 
@@ -193,6 +207,13 @@ sudo ./start.cmd -y --skip-menu --json
 
 # Run intranet Windows client against a DMZ server
 .\start.cmd -Yes -DmzServer '10.10.20.5:8787' -DmzToken 'SecretToken'
+
+# Open Manual CVE Import & Offline Download Guide menu
+.\start.cmd -ManualCveMenu
+
+# Import manually downloaded CVEs/.zip bundle and scan completely offline from local dmz-data\
+.\start.cmd -ImportCve 'C:\Temp\CVEs'
+.\start.cmd -Yes -LocalCveDb
 
 # Remote multi-IP parallel scan (WinRM)
 .\start.cmd -Remote -Targets '192.168.1.10,192.168.1.11,192.168.1.12'

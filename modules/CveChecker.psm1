@@ -124,7 +124,7 @@ function Get-MsrcUpdatesList {
     param()
 
     Enable-Tls12
-    $isDmz = ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
+    $isDmz = ($env:SK_NET_MODE -in @('dmz', 'local_manual') -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
     $url = if ($isDmz) {
         "$($env:SK_DMZ_URL.TrimEnd('/'))/api/v1/msrc/updates"
     }
@@ -140,7 +140,14 @@ function Get-MsrcUpdatesList {
     }
 
     Write-Verbose "MSRC güncelleme listesi indiriliyor: $url"
-    $response = Invoke-WebRequest -Uri $url -Headers $headers -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+    $prevProg = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        $response = Invoke-WebRequest -Uri $url -Headers $headers -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+    }
+    finally {
+        $ProgressPreference = $prevProg
+    }
     $parsed = ConvertFrom-LargeJson -JsonText $response.Content
     $items = Get-DictValue -InputObject $parsed -Key 'value'
 
@@ -190,7 +197,7 @@ function Get-MsrcCvrfDocument {
         [switch]$NoCache
     )
 
-    $isDmz = ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
+    $isDmz = ($env:SK_NET_MODE -in @('dmz', 'local_manual') -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
     $cacheFile = $null
     if ($CacheDir) {
         if (-not (Test-Path -Path $CacheDir)) {
@@ -226,7 +233,14 @@ function Get-MsrcCvrfDocument {
     }
 
     Write-Verbose "MSRC CVRF belgesi indiriliyor: $url"
-    $response = Invoke-WebRequest -Uri $url -Headers $headers -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+    $prevProg = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        $response = Invoke-WebRequest -Uri $url -Headers $headers -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+    }
+    finally {
+        $ProgressPreference = $prevProg
+    }
     $jsonContent = $response.Content
 
     if ($cacheFile) {
@@ -525,11 +539,15 @@ function Get-WindowsCveReport {
             $targetReleases = @($ReleaseId)
         }
         else {
-            $updates = Get-MsrcUpdatesList
-            if (-not $updates -or $updates.Count -eq 0) {
+            $updates = @(Get-MsrcUpdatesList)
+            if ($updates.Count -eq 0) {
                 throw 'MSRC API üzerinden bülten listesi alınamadı.'
             }
             $targetReleases = @($updates | Select-Object -First $Months | ForEach-Object { $_.ID })
+            $manualRels = @($updates | Where-Object { $_.ID -match '^\d{4}-Man$' } | ForEach-Object { $_.ID })
+            foreach ($mr in $manualRels) {
+                if ($targetReleases -notcontains $mr) { $targetReleases += $mr }
+            }
         }
 
         foreach ($rel in $targetReleases) {

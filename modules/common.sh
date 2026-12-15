@@ -498,6 +498,9 @@ release_sk_instance_lock() {
 }
 
 cleanup_workdir() {
+    if declare -F stop_linux_local_offline_dmz >/dev/null 2>&1; then
+        stop_linux_local_offline_dmz || true
+    fi
     release_sk_instance_lock
     if [[ -n "${SK_WORKDIR:-}" && -d "${SK_WORKDIR}" ]]; then
         rm -rf -- "${SK_WORKDIR}"

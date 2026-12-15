@@ -73,6 +73,10 @@ OPT_DIRECT_INTERNET=0
 OPT_DMZ_SERVER_MENU=0
 OPT_DMZ_SYNC=0
 OPT_DMZ_SERVE=0
+OPT_MANUAL_CVE_MENU=0
+OPT_IMPORT_CVE=""
+OPT_EXPORT_CVE_BUNDLE=""
+OPT_LOCAL_CVE_DB=0
 OPT_JSON=0
 OPT_VERBOSE=0
 SK_LANG="${SK_LANG:-tr}"
@@ -121,6 +125,10 @@ SEÇENEKLER:
   --dmz-server-menu           Merkezi DMZ CVE indirme ve HTTP ayna sunucu yönetim menüsünü açar.
   --dmz-sync                  DMZ sunucusu için tüm CVE veritabanlarını (MSRC+OSV+NVD) indirir/günceller.
   --dmz-serve                 DMZ HTTP ayna sunucusunu ön planda başlatır (systemd / servis kullanımı).
+  --manual-cve                Manuel CVE ekleme, dosyadan içe aktarma ve indirme rehberi menüsünü açar.
+  --import-cve <YOL>          İndirilen CVE dosyasını, klasörünü veya paketini dmz-data/ deposuna aktarır.
+  --export-cve-bundle <YOL>   dmz-data/ deposunu taşınabilir çevrimdışı pakete (.tar.gz / .zip) dışa aktarır.
+  --local-cve-db              Uzak DMZ sunucusu olmadan yerel dmz-data/ deposuyla çevrimdışı tarar.
   --json                      Çıktıyı yapılandırılmış JSON formatında döndürür.
   -v, --verbose               Ayrıntılı tanılama mesajlarını gösterir.
   -h, --help                  Bu yardım metnini gösterir.
@@ -188,6 +196,12 @@ parse_args() {
             --dmz-server-menu)      OPT_DMZ_SERVER_MENU=1 ;;
             --dmz-sync)             OPT_DMZ_SYNC=1 ;;
             --dmz-serve)            OPT_DMZ_SERVE=1 ;;
+            --manual-cve)           OPT_MANUAL_CVE_MENU=1 ;;
+            --import-cve)
+                shift; OPT_IMPORT_CVE="${1:-}" ;;
+            --export-cve-bundle)
+                shift; OPT_EXPORT_CVE_BUNDLE="${1:-}" ;;
+            --local-cve-db)         OPT_LOCAL_CVE_DB=1 ;;
             --json)                 OPT_JSON=1 ;;
             -v|--verbose)           OPT_VERBOSE=1 ;;
             -h|--help)
@@ -351,6 +365,22 @@ main() {
         run_linux_dmz_serve_cli
         exit $?
     fi
+    if [[ -n "$OPT_IMPORT_CVE" ]]; then
+        python3 "${SK_ROOT_DIR}/modules/dmz_server.py" import --data-dir "$SK_DMZ_DATA_DIR" --source "$OPT_IMPORT_CVE" --lang "${SK_LANG:-tr}"
+        exit $?
+    fi
+    if [[ -n "$OPT_EXPORT_CVE_BUNDLE" ]]; then
+        python3 "${SK_ROOT_DIR}/modules/dmz_server.py" export --data-dir "$SK_DMZ_DATA_DIR" --output "$OPT_EXPORT_CVE_BUNDLE" --lang "${SK_LANG:-tr}"
+        exit $?
+    fi
+    if [[ "$OPT_MANUAL_CVE_MENU" -eq 1 ]]; then
+        if [[ "$is_interactive" -eq 1 && "$OPT_LANG_SET" -eq 0 && "$has_saved_lang" -eq 0 ]]; then
+            select_linux_language
+        fi
+        show_banner "$SK_VERSION"
+        run_linux_manual_cve_menu
+        exit 0
+    fi
     if [[ "$OPT_DMZ_SERVER_MENU" -eq 1 ]]; then
         if [[ "$is_interactive" -eq 1 && "$OPT_LANG_SET" -eq 0 && "$has_saved_lang" -eq 0 ]]; then
             select_linux_language
@@ -391,6 +421,10 @@ main() {
                     run_linux_dmz_server_menu
                     continue
                     ;;
+                manual_cve)
+                    run_linux_manual_cve_menu
+                    continue
+                    ;;
                 lang)
                     select_linux_language
                     continue
@@ -399,7 +433,7 @@ main() {
                     exit 0
                     ;;
                 once)
-                    if [[ "$OPT_DIRECT_INTERNET" -eq 0 && -z "$OPT_DMZ_SERVER" ]]; then
+                    if [[ "$OPT_DIRECT_INTERNET" -eq 0 && "$OPT_LOCAL_CVE_DB" -eq 0 && -z "$OPT_DMZ_SERVER" ]]; then
                         if ! prompt_linux_network_mode "once"; then
                             continue
                         fi
@@ -419,9 +453,13 @@ main() {
         done
     fi
 
-    # CLI / kayıtlı DMZ istemci yapılandırmasını aktif et
+    # CLI / kayıtlı DMZ veya Yerel Çevrimdışı CVE deposu yapılandırmasını aktif et
     if [[ "$OPT_DIRECT_INTERNET" -eq 1 ]]; then
         SK_NET_MODE="direct"
+        SK_DMZ_URL=""
+        SK_DMZ_TOKEN=""
+    elif [[ "$OPT_LOCAL_CVE_DB" -eq 1 ]]; then
+        SK_NET_MODE="local_manual"
         SK_DMZ_URL=""
         SK_DMZ_TOKEN=""
     elif [[ -n "$OPT_DMZ_SERVER" ]]; then
@@ -431,6 +469,13 @@ main() {
         [[ -n "$OPT_DMZ_TOKEN" ]] && SK_DMZ_TOKEN="$OPT_DMZ_TOKEN"
     elif [[ "$is_interactive" -eq 0 || "$OPT_YES" -eq 1 ]]; then
         load_dmz_client_config || true
+    fi
+
+    # Yerel / Manuel Çevrimdışı CVE Deposu seçildiyse tarama boyunca geçici loopback motorunu başlat
+    if [[ "${SK_NET_MODE:-direct}" == "local_manual" ]]; then
+        if ! start_linux_local_offline_dmz; then
+            exit 1
+        fi
     fi
 
     # Eşzamanlı çalışma / cron çakışmasını önle (çalışan örnek varsa temiz şekilde atla)

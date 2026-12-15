@@ -1360,7 +1360,9 @@ install_linux_cron_job() {
     fi
 
     local net_flag=" --direct-internet"
-    if [[ -n "$dmz_url" ]]; then
+    if [[ "$dmz_url" == "__LOCAL_MANUAL__" ]]; then
+        net_flag=" --local-cve-db"
+    elif [[ -n "$dmz_url" ]]; then
         net_flag=" --dmz-server \"${dmz_url}\""
     fi
 
@@ -1488,7 +1490,9 @@ get_linux_active_cron_job() {
         SK_ACTIVE_CRON_SUMMARY="${f1} ${f2} ${f3} ${f4} ${f5}"
     fi
     local mode_tag="" net_tag=""
-    if [[ "$matched" =~ --dmz-server[[:space:]]+\"?([^[:space:]\"]+)\"? ]]; then
+    if [[ "$matched" == *"--local-cve-db"* ]]; then
+        net_tag=" | Local CVE DB"
+    elif [[ "$matched" =~ --dmz-server[[:space:]]+\"?([^[:space:]\"]+)\"? ]]; then
         net_tag=" | DMZ: ${BASH_REMATCH[1]}"
     fi
     if (( is_en_c == 1 )); then
@@ -1542,7 +1546,13 @@ run_linux_schedule_wizard() {
                 printf '  %bMevcut Görev: %bKurulu zamanlanmış görev yok%b\n' "$C_GRAY" "$C_DARKGRAY" "$C_RESET"
             fi
         fi
-        if [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]; then
+        if [[ "${SK_NET_MODE:-direct}" == "local_manual" ]]; then
+            if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                printf '  %bCVE Source  : %bLocal / Manual Offline Repo (dmz-data/)%b\n' "$C_GRAY" "$C_YELLOW" "$C_RESET"
+            else
+                printf '  %bCVE Kaynağı : %bYerel / Manuel Çevrimdışı Depo (dmz-data/)%b\n' "$C_GRAY" "$C_YELLOW" "$C_RESET"
+            fi
+        elif [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]; then
             if [[ "${SK_LANG:-tr}" == "en" ]]; then
                 printf '  %bCVE Source  : %bIntranet / DMZ -> %s%b\n' "$C_GRAY" "$C_CYAN" "$SK_DMZ_URL" "$C_RESET"
             else
@@ -1846,7 +1856,9 @@ run_linux_schedule_wizard() {
     is_mail_config_active && mail_flag_on=1
 
     local dmz_cron_arg=""
-    if [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]; then
+    if [[ "${SK_NET_MODE:-direct}" == "local_manual" ]]; then
+        dmz_cron_arg="__LOCAL_MANUAL__"
+    elif [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]; then
         dmz_cron_arg="$SK_DMZ_URL"
     fi
 
@@ -1869,7 +1881,9 @@ run_linux_schedule_wizard() {
             else
                 printf '  %bTask Mode       : %s (Scan + Package/Container Update + Verify + Rescan)%b\n' "$C_GREEN" "$task_mode_label" "$C_RESET"
             fi
-            if [[ -n "$dmz_cron_arg" ]]; then
+            if [[ "$dmz_cron_arg" == "__LOCAL_MANUAL__" ]]; then
+                printf '  %bCVE Source      : Local / Manual Offline Repo (dmz-data/)%b\n' "$C_YELLOW" "$C_RESET"
+            elif [[ -n "$dmz_cron_arg" ]]; then
                 printf '  %bCVE Source      : Intranet / DMZ -> %s%b\n' "$C_CYAN" "$dmz_cron_arg" "$C_RESET"
             else
                 printf '  %bCVE Source      : Direct Internet%b\n' "$C_GREEN" "$C_RESET"
@@ -1902,7 +1916,9 @@ run_linux_schedule_wizard() {
             else
                 printf '  %bGörev Modu      : %s (Tarama + Paket/Konteyner Güncelleme + Doğrulama + Yeniden Tarama)%b\n' "$C_GREEN" "$task_mode_label" "$C_RESET"
             fi
-            if [[ -n "$dmz_cron_arg" ]]; then
+            if [[ "$dmz_cron_arg" == "__LOCAL_MANUAL__" ]]; then
+                printf '  %bCVE Kaynağı     : Yerel / Manuel Çevrimdışı Depo (dmz-data/)%b\n' "$C_YELLOW" "$C_RESET"
+            elif [[ -n "$dmz_cron_arg" ]]; then
                 printf '  %bCVE Kaynağı     : İntranet / DMZ -> %s%b\n' "$C_CYAN" "$dmz_cron_arg" "$C_RESET"
             else
                 printf '  %bCVE Kaynağı     : Doğrudan İnternet%b\n' "$C_GREEN" "$C_RESET"

@@ -21,11 +21,13 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import socketserver
 import sqlite3
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -794,6 +796,8 @@ def sync_osv(data_dir, ecosystems, lang="tr"):
             except Exception as exc:
                 print(f"{'ERR' if is_en else 'HATA'}: {exc}", flush=True)
                 failed_ecos.append(f"{eco_clean} ({exc})")
+        # Preserve any manually imported / custom OSV CVEs
+        reindex_osv_manual_dir(conn, data_dir)
     finally:
         conn.close()
 
@@ -1253,9 +1257,657 @@ class DmzRequestHandler(http.server.BaseHTTPRequestHandler):
         self._send_file(dest, "application/octet-stream")
 
 
+# ==============================================================================
+# Manual CVE Import, Custom CVE Creation & Offline Bundle Export
+# ==============================================================================
+def ensure_msrc_updates_entry(data_dir, release_id, title="Sk-Checker Manual Advisory", release_date_iso=None):
+    msrc_dir = os.path.join(data_dir, "msrc")
+    os.makedirs(msrc_dir, exist_ok=True)
+    upd_path = os.path.join(msrc_dir, "updates.json")
+    now_iso = release_date_iso or utc_now_iso()
+
+    doc = {"value": []}
+    if os.path.isfile(upd_path):
+        try:
+            with open(upd_path, "r", encoding="utf-8-sig") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict) and isinstance(loaded.get("value"), list):
+                doc = loaded
+        except Exception:
+            doc = {"value": []}
+
+    found = False
+    for item in doc["value"]:
+        if isinstance(item, dict) and str(item.get("ID") or "").strip() == release_id:
+            item["CurrentReleaseDate"] = now_iso
+            if title:
+                item["DocumentTitle"] = title
+            found = True
+            break
+    if not found:
+        doc["value"].insert(0, {
+            "ID": release_id,
+            "Alias": release_id,
+            "DocumentTitle": title,
+            "Severity": None,
+            "InitialReleaseDate": now_iso,
+            "CurrentReleaseDate": now_iso,
+            "CvrfUrl": f"https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/{release_id}",
+        })
+    atomic_write_json(upd_path, doc)
+
+
+def index_osv_single_doc(conn, doc, ecosystem_hint=""):
+    if not isinstance(doc, dict) or doc.get("withdrawn"):
+        return 0
+    vid = str(doc.get("id") or "").strip()
+    if not vid:
+        return 0
+    affected_list = doc.get("affected") or []
+    if not isinstance(affected_list, list) or not affected_list:
+        return 0
+
+    cur = conn.cursor()
+    cur.execute("DELETE FROM pkg_index WHERE vuln_id = ?", (vid,))
+    ecos_touched = {}
+    matched_any = False
+
+    for aff in affected_list:
+        if not isinstance(aff, dict):
+            continue
+        pkg = aff.get("package")
+        if not isinstance(pkg, dict):
+            continue
+        pname = str(pkg.get("name") or "").strip().lower()
+        peco = str(pkg.get("ecosystem") or ecosystem_hint or "").strip()
+        if not pname or not peco:
+            continue
+        b_eco = base_ecosystem_name(peco)
+        disp = peco.split(":", 1)[0].strip() if ":" in peco else peco
+        ecos_touched[b_eco] = disp
+        compact_aff = {}
+        if aff.get("ranges"):
+            compact_aff["ranges"] = aff["ranges"]
+        if aff.get("versions"):
+            compact_aff["versions"] = aff["versions"]
+        cur.execute(
+            "INSERT INTO pkg_index (base_eco, pkg_name, eco_full, vuln_id, affected_json) VALUES (?, ?, ?, ?, ?)",
+            (b_eco, pname, peco, vid, json.dumps(compact_aff, separators=(",", ":"))),
+        )
+        matched_any = True
+
+    if not matched_any:
+        return 0
+
+    first_eco = next(iter(ecos_touched.keys()))
+    slim = _slim_vuln_payload(doc)
+    cur.execute(
+        "INSERT OR REPLACE INTO vulns (vuln_id, base_eco, payload_json) VALUES (?, ?, ?)",
+        (vid, first_eco, json.dumps(slim, ensure_ascii=False, separators=(",", ":"))),
+    )
+    for b_eco, disp in ecos_touched.items():
+        cnt_row = cur.execute("SELECT COUNT(DISTINCT vuln_id) FROM pkg_index WHERE base_eco = ?", (b_eco,)).fetchone()
+        new_cnt = int(cnt_row[0]) if cnt_row else 1
+        cur.execute(
+            """
+            INSERT INTO ecosystems (base_eco, display_name, vuln_count, etag, synced_utc)
+            VALUES (?, ?, ?, '', ?)
+            ON CONFLICT(base_eco) DO UPDATE SET vuln_count = excluded.vuln_count, synced_utc = excluded.synced_utc
+            """,
+            (b_eco, disp, new_cnt, utc_now_iso()),
+        )
+    conn.commit()
+    return 1
+
+
+def reindex_osv_manual_dir(conn, data_dir):
+    man_dir = os.path.join(data_dir, "osv", "manual")
+    if not os.path.isdir(man_dir):
+        return 0
+    total = 0
+    for fn in sorted(os.listdir(man_dir)):
+        if not fn.endswith(".json"):
+            continue
+        fp = os.path.join(man_dir, fn)
+        try:
+            with open(fp, "r", encoding="utf-8-sig") as fh:
+                doc = json.load(fh)
+            total += index_osv_single_doc(conn, doc)
+        except Exception:
+            continue
+    return total
+
+
+def _guess_osv_eco_from_zip(zip_path, eco_hint=""):
+    if eco_hint:
+        return eco_hint.strip()
+    base = os.path.splitext(os.path.basename(zip_path))[0]
+    norm_map = {
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "alpine": "Alpine",
+        "almalinux": "AlmaLinux",
+        "rocky_linux": "Rocky Linux",
+        "rocky linux": "Rocky Linux",
+        "rocky": "Rocky Linux",
+        "red_hat": "Red Hat",
+        "red hat": "Red Hat",
+        "rhel": "Red Hat",
+        "suse": "SUSE",
+        "opensuse": "openSUSE",
+    }
+    low = base.lower().replace("-", "_")
+    if low in norm_map:
+        return norm_map[low]
+    # Inspect first JSON inside zip
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir() or not info.filename.endswith(".json"):
+                    continue
+                doc = json.loads(zf.read(info).decode("utf-8-sig", errors="ignore"))
+                for aff in doc.get("affected") or []:
+                    eco = str((aff.get("package") or {}).get("ecosystem") or "").strip()
+                    if eco:
+                        return eco.split(":", 1)[0].strip()
+                break
+    except Exception:
+        pass
+    return base or "Custom"
+
+
+def _guess_nvd_cpe_from_doc(doc, file_path, vendor_hint="", product_hint=""):
+    if vendor_hint and product_hint:
+        return vendor_hint.strip().lower(), product_hint.strip().lower()
+    fname = os.path.splitext(os.path.basename(file_path))[0]
+    m = re.match(r"^cpe_([a-zA-Z0-9._-]+)_([a-zA-Z0-9._-]+)$", fname)
+    if m:
+        return m.group(1).lower(), m.group(2).lower()
+    for vwrap in (doc.get("vulnerabilities") or [])[:5]:
+        cve = (vwrap or {}).get("cve") or {}
+        for cfg in cve.get("configurations") or []:
+            for node in (cfg or {}).get("nodes") or []:
+                for cm in (node or {}).get("cpeMatch") or []:
+                    crit = str((cm or {}).get("criteria") or "")
+                    parts = crit.split(":")
+                    if len(parts) >= 5 and parts[0] == "cpe" and parts[3] not in ("", "*") and parts[4] not in ("", "*"):
+                        return parts[3].lower(), parts[4].lower()
+    return None, None
+
+
+def _import_single_file(data_dir, file_path, counts, eco_hint="", vendor_hint="", product_hint="", lang="tr"):
+    is_en = (lang == "en")
+    fname = os.path.basename(file_path)
+    low = fname.lower()
+
+    # Skip internal metadata / sqlite / temp files
+    if low in ("manifest.json", "ecosystems.json") or low.endswith((".sqlite", ".sqlite-wal", ".sqlite-shm", ".tmp")):
+        return
+
+    # 1. Windows KB binaries (.msu / .cab)
+    if low.endswith((".msu", ".cab")):
+        m = re.search(r"(KB[0-9]{4,10})", fname, re.IGNORECASE)
+        kb = m.group(1).upper() if m else "misc"
+        dest_dir = os.path.join(data_dir, "catalog", "files", kb)
+        os.makedirs(dest_dir, exist_ok=True)
+        dest = os.path.join(dest_dir, safe_filename(fname, max_len=110))
+        shutil.copy2(file_path, dest)
+        counts["kb"] += 1
+        print(f"      [KB]   {fname} -> catalog/files/{kb}/", flush=True)
+        return
+
+    # 2. Portable .tar.gz / .tgz offline bundle
+    if low.endswith((".tar.gz", ".tgz")):
+        with tempfile.TemporaryDirectory(prefix="sk_imp_tar_") as tmpd:
+            with tarfile.open(file_path, "r:gz") as tf:
+                for member in tf.getmembers():
+                    if not member.isfile():
+                        continue
+                    norm_m = os.path.normpath(member.name)
+                    if norm_m.startswith("..") or os.path.isabs(norm_m):
+                        continue
+                    out_p = os.path.join(tmpd, norm_m)
+                    os.makedirs(os.path.dirname(out_p), exist_ok=True)
+                    src_f = tf.extractfile(member)
+                    if src_f is not None:
+                        with src_f, open(out_p, "wb") as dst_f:
+                            shutil.copyfileobj(src_f, dst_f)
+            _import_directory(data_dir, tmpd, counts, eco_hint, vendor_hint, product_hint, lang)
+        return
+
+    # 3. .zip archive (either portable dmz-data bundle OR OSV all.zip)
+    if low.endswith(".zip"):
+        try:
+            with zipfile.ZipFile(file_path, "r") as zf:
+                names = zf.namelist()
+                is_bundle = any(
+                    n.startswith(("msrc/", "nvd/", "osv/", "catalog/", "dmz-data/"))
+                    for n in names
+                )
+        except Exception as exc:
+            print(f"      [{'WARN' if is_en else 'UYARI'}] {fname}: {exc}", flush=True)
+            counts["skipped"] += 1
+            return
+
+        if is_bundle:
+            with tempfile.TemporaryDirectory(prefix="sk_imp_zip_") as tmpd:
+                with zipfile.ZipFile(file_path, "r") as zf:
+                    for info in zf.infolist():
+                        if info.is_dir():
+                            continue
+                        norm_m = os.path.normpath(info.filename)
+                        if norm_m.startswith("..") or os.path.isabs(norm_m):
+                            continue
+                        out_p = os.path.join(tmpd, norm_m)
+                        os.makedirs(os.path.dirname(out_p), exist_ok=True)
+                        with zf.open(info) as src_f, open(out_p, "wb") as dst_f:
+                            shutil.copyfileobj(src_f, dst_f)
+                _import_directory(data_dir, tmpd, counts, eco_hint, vendor_hint, product_hint, lang)
+            return
+
+        # OSV all.zip archive
+        eco_name = _guess_osv_eco_from_zip(file_path, eco_hint)
+        zips_dir = os.path.join(data_dir, "osv", "zips")
+        os.makedirs(zips_dir, exist_ok=True)
+        dest_zip = os.path.join(zips_dir, f"{safe_filename(eco_name)}.zip")
+        if os.path.abspath(file_path) != os.path.abspath(dest_zip):
+            shutil.copy2(file_path, dest_zip)
+        conn = init_osv_db(os.path.join(data_dir, "osv", "osv_index.sqlite"))
+        try:
+            cnt = index_osv_zip(conn, eco_name, dest_zip, etag="manual-import")
+            reindex_osv_manual_dir(conn, data_dir)
+        finally:
+            conn.close()
+        counts["osv_zips"] += 1
+        counts["osv_vulns"] += cnt
+        print(f"      [OSV]  {fname} -> [{eco_name}] ({cnt} {'CVE records indexed' if is_en else 'CVE kaydı indekslendi'})", flush=True)
+        return
+
+    # 4. JSON files (auto-detect MSRC updates / MSRC CVRF / NVD v2.0 / OSV single vuln)
+    if low.endswith(".json"):
+        try:
+            with open(file_path, "r", encoding="utf-8-sig") as fh:
+                doc = json.load(fh)
+        except Exception as exc:
+            print(f"      [{'WARN' if is_en else 'UYARI'}] {fname}: JSON {'parse error' if is_en else 'okuma hatası'} ({exc})", flush=True)
+            counts["skipped"] += 1
+            return
+
+        if not isinstance(doc, dict):
+            counts["skipped"] += 1
+            return
+
+        # 4a. MSRC updates.json
+        if isinstance(doc.get("value"), list) and (
+            low == "updates.json"
+            or (doc["value"] and isinstance(doc["value"][0], dict) and "CvrfUrl" in doc["value"][0])
+        ):
+            msrc_dir = os.path.join(data_dir, "msrc")
+            os.makedirs(msrc_dir, exist_ok=True)
+            upd_path = os.path.join(msrc_dir, "updates.json")
+            existing = []
+            if os.path.isfile(upd_path):
+                try:
+                    with open(upd_path, "r", encoding="utf-8-sig") as fh:
+                        existing = (json.load(fh) or {}).get("value") or []
+                except Exception:
+                    existing = []
+            by_id = {str(x.get("ID")): x for x in existing if isinstance(x, dict) and x.get("ID")}
+            for item in doc["value"]:
+                if isinstance(item, dict) and item.get("ID"):
+                    by_id[str(item["ID"])] = item
+            merged = list(by_id.values())
+            merged.sort(key=lambda x: str(x.get("CurrentReleaseDate") or x.get("InitialReleaseDate") or ""), reverse=True)
+            atomic_write_json(upd_path, {"value": merged})
+            counts["msrc"] += 1
+            print(f"      [MSRC] {fname} -> msrc/updates.json ({len(merged)} {'entries' if is_en else 'kayıt'})", flush=True)
+            return
+
+        # 4b. MSRC CVRF document
+        if "ProductTree" in doc or "Vulnerability" in doc or "DocumentTracking" in doc:
+            stem = os.path.splitext(fname)[0]
+            rid = ""
+            if RELEASE_ID_RE.match(stem):
+                rid = stem
+            else:
+                tr_id = str((((doc.get("DocumentTracking") or {}).get("Identification") or {}).get("ID") or {}).get("Value") or "").strip()
+                if RELEASE_ID_RE.match(tr_id):
+                    rid = tr_id
+            if not rid:
+                rid = f"{datetime.datetime.now(datetime.timezone.utc).year}-Man"
+            cvrf_dir = os.path.join(data_dir, "msrc", "cvrf")
+            os.makedirs(cvrf_dir, exist_ok=True)
+            dest = os.path.join(cvrf_dir, f"{rid}.json")
+            atomic_write_json(dest, doc)
+            doc_title = str((doc.get("DocumentTitle") or {}).get("Value") or f"Manual MSRC {rid}")
+            ensure_msrc_updates_entry(data_dir, rid, title=doc_title)
+            counts["msrc"] += 1
+            print(f"      [MSRC] {fname} -> msrc/cvrf/{rid}.json", flush=True)
+            return
+
+        # 4c. NVD API v2.0 JSON
+        if isinstance(doc.get("vulnerabilities"), list):
+            v, p = _guess_nvd_cpe_from_doc(doc, file_path, vendor_hint, product_hint)
+            nvd_dir = os.path.join(data_dir, "nvd")
+            os.makedirs(nvd_dir, exist_ok=True)
+            if v and p:
+                out_name = f"cpe_{safe_filename(v)}_{safe_filename(p)}.json"
+            else:
+                out_name = f"kw_{safe_filename(os.path.splitext(fname)[0].lower())}.json"
+            dest = os.path.join(nvd_dir, out_name)
+            # Merge with existing NVD file if present
+            if os.path.isfile(dest):
+                try:
+                    with open(dest, "r", encoding="utf-8-sig") as fh:
+                        old_doc = json.load(fh)
+                    old_v = old_doc.get("vulnerabilities") or []
+                    seen_ids = {str(((x or {}).get("cve") or {}).get("id") or "") for x in old_v}
+                    for nw in doc["vulnerabilities"]:
+                        cid = str(((nw or {}).get("cve") or {}).get("id") or "")
+                        if cid and cid not in seen_ids:
+                            old_v.append(nw)
+                            seen_ids.add(cid)
+                    doc = {
+                        "resultsPerPage": len(old_v),
+                        "startIndex": 0,
+                        "totalResults": len(old_v),
+                        "vulnerabilities": old_v,
+                    }
+                except Exception:
+                    pass
+            atomic_write_json(dest, doc)
+            counts["nvd"] += 1
+            print(f"      [NVD]  {fname} -> nvd/{out_name} ({len(doc.get('vulnerabilities') or [])} CVE)", flush=True)
+            return
+
+        # 4d. Single OSV vulnerability JSON
+        if doc.get("id") and isinstance(doc.get("affected"), list):
+            man_dir = os.path.join(data_dir, "osv", "manual")
+            os.makedirs(man_dir, exist_ok=True)
+            dest = os.path.join(man_dir, f"{safe_filename(str(doc['id']))}.json")
+            atomic_write_json(dest, doc)
+            conn = init_osv_db(os.path.join(data_dir, "osv", "osv_index.sqlite"))
+            try:
+                cnt = index_osv_single_doc(conn, doc, ecosystem_hint=eco_hint)
+            finally:
+                conn.close()
+            counts["osv_vulns"] += cnt
+            print(f"      [OSV]  {fname} -> {doc['id']} ({'indexed' if is_en else 'indekslendi'})", flush=True)
+            return
+
+        counts["skipped"] += 1
+        return
+
+    counts["skipped"] += 1
+
+
+def _import_directory(data_dir, dir_path, counts, eco_hint="", vendor_hint="", product_hint="", lang="tr"):
+    for root, _, files in os.walk(dir_path):
+        for fn in sorted(files):
+            fp = os.path.join(root, fn)
+            _import_single_file(data_dir, fp, counts, eco_hint, vendor_hint, product_hint, lang)
+
+
+def _refresh_manifest(data_dir):
+    stats = compute_catalog_stats(data_dir)
+    manifest = {
+        "version": VERSION,
+        "platform": "linux",
+        "lastSyncUtc": utc_now_iso(),
+        "stats": stats,
+    }
+    atomic_write_json(os.path.join(data_dir, "manifest.json"), manifest)
+    return stats
+
+
+def run_import(args):
+    is_en = (args.lang == "en")
+    src = os.path.abspath(args.source)
+    if not os.path.exists(src):
+        print(f"  [{'ERROR' if is_en else 'HATA'}] {'Path not found' if is_en else 'Dosya veya klasör bulunamadı'}: {src}", file=sys.stderr)
+        return 1
+
+    os.makedirs(args.data_dir, exist_ok=True)
+    counts = {"msrc": 0, "osv_zips": 0, "osv_vulns": 0, "nvd": 0, "kb": 0, "skipped": 0}
+    print(f"  [*] {'Importing manual CVE source' if is_en else 'Manuel CVE kaynağı içe aktarılıyor'}: {src}", flush=True)
+
+    if os.path.isdir(src):
+        _import_directory(args.data_dir, src, counts, args.ecosystem, args.vendor, args.product, args.lang)
+    else:
+        _import_single_file(args.data_dir, src, counts, args.ecosystem, args.vendor, args.product, args.lang)
+
+    _refresh_manifest(args.data_dir)
+    if is_en:
+        print(
+            f"  [OK] Import completed -> MSRC: {counts['msrc']} | OSV: {counts['osv_vulns']} CVE ({counts['osv_zips']} zip) "
+            f"| NVD: {counts['nvd']} | KB: {counts['kb']} | Skipped: {counts['skipped']}",
+            flush=True,
+        )
+    else:
+        print(
+            f"  [OK] İçe aktarma tamamlandı -> MSRC: {counts['msrc']} | OSV: {counts['osv_vulns']} CVE ({counts['osv_zips']} zip) "
+            f"| NVD: {counts['nvd']} | KB: {counts['kb']} | Atlanan: {counts['skipped']}",
+            flush=True,
+        )
+    return 0
+
+
+def run_add_custom(args):
+    is_en = (args.lang == "en")
+    os.makedirs(args.data_dir, exist_ok=True)
+    cve_id = args.cve.strip().upper()
+    if not cve_id:
+        print("CVE ID required", file=sys.stderr)
+        return 1
+
+    if args.kind == "osv":
+        eco = (args.ecosystem or "").strip()
+        pkg = (args.package or "").strip()
+        fixed = (args.fixed or "").strip()
+        intro = (args.introduced or "0").strip() or "0"
+        if not eco or not pkg:
+            print("ecosystem and package required for osv", file=sys.stderr)
+            return 1
+        events = [{"introduced": intro}]
+        if fixed:
+            events.append({"fixed": fixed})
+        doc = {
+            "id": cve_id,
+            "aliases": [],
+            "summary": args.summary or f"Manual advisory for {pkg} ({cve_id})",
+            "database_specific": {"severity": (args.severity or "Important").upper()},
+            "affected": [{
+                "package": {"ecosystem": eco, "name": pkg},
+                "ranges": [{"type": "ECOSYSTEM", "events": events}],
+            }],
+        }
+        man_dir = os.path.join(args.data_dir, "osv", "manual")
+        os.makedirs(man_dir, exist_ok=True)
+        dest = os.path.join(man_dir, f"{safe_filename(cve_id)}_{safe_filename(pkg)}.json")
+        atomic_write_json(dest, doc)
+        conn = init_osv_db(os.path.join(args.data_dir, "osv", "osv_index.sqlite"))
+        try:
+            index_osv_single_doc(conn, doc)
+        finally:
+            conn.close()
+        _refresh_manifest(args.data_dir)
+        print(
+            f"  [OK] {'Added custom Linux/Container OSV CVE' if is_en else 'Özel Linux/Konteyner OSV CVE eklendi'}: "
+            f"{cve_id} ({eco} / {pkg} < {fixed or 'unfixed'})",
+            flush=True,
+        )
+        return 0
+
+    if args.kind == "msrc":
+        kb_raw = (args.kb or "").strip().upper()
+        kb_digits = re.sub(r"^KB", "", kb_raw, flags=re.IGNORECASE)
+        kb_label = f"KB{kb_digits}" if kb_digits else ""
+        fixed_build = (args.fixed_build or "").strip()
+        prod_name = (args.product_name or "Windows Server 2025").strip()
+        rid = (args.release_id or f"{datetime.datetime.now(datetime.timezone.utc).year}-Man").strip()
+        if not RELEASE_ID_RE.match(rid):
+            rid = f"{datetime.datetime.now(datetime.timezone.utc).year}-Man"
+
+        cvrf_dir = os.path.join(args.data_dir, "msrc", "cvrf")
+        os.makedirs(cvrf_dir, exist_ok=True)
+        dest = os.path.join(cvrf_dir, f"{rid}.json")
+
+        doc = {
+            "DocumentTitle": {"Value": "Sk-Checker Manual Security Advisories"},
+            "DocumentTracking": {"Identification": {"ID": {"Value": rid}}},
+            "ProductTree": {"FullProductName": []},
+            "Vulnerability": [],
+        }
+        if os.path.isfile(dest):
+            try:
+                with open(dest, "r", encoding="utf-8-sig") as fh:
+                    loaded = json.load(fh)
+                if isinstance(loaded, dict):
+                    doc = loaded
+            except Exception:
+                pass
+
+        fpn = doc.setdefault("ProductTree", {}).setdefault("FullProductName", [])
+        pid = None
+        for entry in fpn:
+            if isinstance(entry, dict) and str(entry.get("Value") or "").lower() == prod_name.lower():
+                pid = str(entry.get("ProductID"))
+                break
+        if not pid:
+            pid = f"MAN-{len(fpn) + 1}"
+            fpn.append({"ProductID": pid, "Value": prod_name})
+
+        vulns = doc.setdefault("Vulnerability", [])
+        vulns = [v for v in vulns if not (isinstance(v, dict) and str(v.get("CVE") or "").upper() == cve_id)]
+        rem = {
+            "Type": 2,
+            "ProductID": [pid],
+            "Description": {"Value": kb_digits or "0000000"},
+            "URL": f"https://catalog.update.microsoft.com/v7/site/Search.aspx?q={kb_label}" if kb_label else "",
+            "RestartRequired": {"Value": "Yes"},
+        }
+        if fixed_build:
+            rem["FixedBuild"] = fixed_build
+        vulns.append({
+            "CVE": cve_id,
+            "Title": {"Value": args.summary or f"Manual Windows Advisory ({cve_id})"},
+            "ProductStatuses": [{"ProductID": [pid], "Type": 3}],
+            "Threats": [{"Type": 3, "ProductID": [pid], "Description": {"Value": args.severity or "Critical"}}],
+            "CVSSScoreSets": [{"BaseScore": float(args.cvss or 8.0), "ProductID": [pid]}],
+            "Remediations": [rem],
+        })
+        doc["Vulnerability"] = vulns
+        atomic_write_json(dest, doc)
+        ensure_msrc_updates_entry(data_dir=args.data_dir, release_id=rid, title="Sk-Checker Manual Security Advisories")
+        _refresh_manifest(args.data_dir)
+        print(
+            f"  [OK] {'Added custom Windows MSRC CVE' if is_en else 'Özel Windows MSRC CVE eklendi'}: "
+            f"{cve_id} -> {kb_label or '-'} ({prod_name}, Build: {fixed_build or '-'}) [{rid}]",
+            flush=True,
+        )
+        return 0
+
+    if args.kind == "nvd":
+        vendor = (args.vendor or "").strip().lower()
+        product = (args.product or "").strip().lower()
+        if not vendor or not product:
+            print("vendor and product required for nvd", file=sys.stderr)
+            return 1
+        nvd_dir = os.path.join(args.data_dir, "nvd")
+        os.makedirs(nvd_dir, exist_ok=True)
+        dest = os.path.join(nvd_dir, f"cpe_{safe_filename(vendor)}_{safe_filename(product)}.json")
+
+        existing_v = []
+        if os.path.isfile(dest):
+            try:
+                with open(dest, "r", encoding="utf-8-sig") as fh:
+                    existing_v = (json.load(fh) or {}).get("vulnerabilities") or []
+            except Exception:
+                existing_v = []
+        existing_v = [x for x in existing_v if str(((x or {}).get("cve") or {}).get("id") or "").upper() != cve_id]
+
+        sev_map = {"CRITICAL": "CRITICAL", "IMPORTANT": "HIGH", "HIGH": "HIGH", "MODERATE": "MEDIUM", "MEDIUM": "MEDIUM", "LOW": "LOW"}
+        nvd_sev = sev_map.get((args.severity or "HIGH").upper(), "HIGH")
+        cpe_match = {
+            "vulnerable": True,
+            "criteria": f"cpe:2.3:a:{vendor}:{product}:*:*:*:*:*:*:*:*",
+        }
+        if args.fixed:
+            cpe_match["versionEndExcluding"] = args.fixed.strip()
+        existing_v.insert(0, {
+            "cve": {
+                "id": cve_id,
+                "published": utc_now_iso(),
+                "descriptions": [{"lang": "en", "value": args.summary or f"Manual 3rd-party advisory for {vendor}:{product}"}],
+                "metrics": {
+                    "cvssMetricV31": [{
+                        "cvssData": {"baseScore": float(args.cvss or 7.5), "baseSeverity": nvd_sev}
+                    }]
+                },
+                "configurations": [{"nodes": [{"operator": "OR", "cpeMatch": [cpe_match]}]}],
+            }
+        })
+        out_doc = {
+            "resultsPerPage": len(existing_v),
+            "startIndex": 0,
+            "totalResults": len(existing_v),
+            "vulnerabilities": existing_v,
+        }
+        atomic_write_json(dest, out_doc)
+        _refresh_manifest(args.data_dir)
+        print(
+            f"  [OK] {'Added custom 3rd-party NVD CVE' if is_en else 'Özel 3. parti NVD CVE eklendi'}: "
+            f"{cve_id} ({vendor}:{product} < {args.fixed or '*'})",
+            flush=True,
+        )
+        return 0
+
+    return 1
+
+
+def run_export(args):
+    is_en = (args.lang == "en")
+    data_dir = os.path.abspath(args.data_dir)
+    out_path = os.path.abspath(args.output)
+    if not os.path.isdir(data_dir):
+        print(f"  [{'ERROR' if is_en else 'HATA'}] {'No dmz-data directory found to export' if is_en else 'Dışa aktarılacak dmz-data klasörü bulunamadı'}.", file=sys.stderr)
+        return 1
+
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    added = 0
+    if out_path.lower().endswith(".zip"):
+        with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for root, _, files in os.walk(data_dir):
+                for fn in files:
+                    if fn.endswith((".sqlite", ".sqlite-wal", ".sqlite-shm", ".tmp")):
+                        continue
+                    fp = os.path.join(root, fn)
+                    rel = os.path.relpath(fp, data_dir).replace("\\", "/")
+                    zf.write(fp, rel)
+                    added += 1
+    else:
+        with tarfile.open(out_path, "w:gz") as tf:
+            for root, _, files in os.walk(data_dir):
+                for fn in files:
+                    if fn.endswith((".sqlite", ".sqlite-wal", ".sqlite-shm", ".tmp")):
+                        continue
+                    fp = os.path.join(root, fn)
+                    rel = os.path.relpath(fp, data_dir).replace("\\", "/")
+                    tf.add(fp, arcname=rel)
+                    added += 1
+
+    size_mb = round(os.path.getsize(out_path) / (1024 * 1024), 2)
+    if is_en:
+        print(f"  [OK] Exported portable offline CVE bundle ({added} files, {size_mb} MB): {out_path}", flush=True)
+    else:
+        print(f"  [OK] Taşınabilir çevrimdışı CVE paketi oluşturuldu ({added} dosya, {size_mb} MB): {out_path}", flush=True)
+    return 0
+
+
 def run_serve(args):
     os.makedirs(args.data_dir, exist_ok=True)
     server = ThreadingHTTPServer((args.host, int(args.port)), DmzRequestHandler)
+    actual_port = server.server_address[1]
     server.data_dir = os.path.abspath(args.data_dir)
     server.api_token = args.token or ""
     server.nvd_api_key = args.nvd_api_key or ""
@@ -1269,6 +1921,13 @@ def run_serve(args):
                 fh.write(f"{os.getpid()}\n")
         except OSError:
             pass
+    if args.port_file:
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(args.port_file)), exist_ok=True)
+            with open(args.port_file, "w", encoding="utf-8") as fh:
+                fh.write(f"{actual_port}\n")
+        except OSError:
+            pass
 
     def _shutdown_handler(signum, frame):
         threading.Thread(target=server.shutdown, daemon=True).start()
@@ -1276,7 +1935,7 @@ def run_serve(args):
     signal.signal(signal.SIGTERM, _shutdown_handler)
     signal.signal(signal.SIGINT, _shutdown_handler)
 
-    msg = f"[{utc_now_iso()}] Sk-Checker DMZ Mirror Server v{VERSION} listening on http://{args.host}:{args.port} (data={server.data_dir}, auth={'on' if server.api_token else 'off'})\n"
+    msg = f"[{utc_now_iso()}] Sk-Checker DMZ Mirror Server v{VERSION} listening on http://{args.host}:{actual_port} (data={server.data_dir}, auth={'on' if server.api_token else 'off'})\n"
     if server.log_file_path:
         try:
             os.makedirs(os.path.dirname(os.path.abspath(server.log_file_path)), exist_ok=True)
@@ -1295,6 +1954,11 @@ def run_serve(args):
         if args.pid_file:
             try:
                 os.unlink(args.pid_file)
+            except OSError:
+                pass
+        if args.port_file:
+            try:
+                os.unlink(args.port_file)
             except OSError:
                 pass
     return 0
@@ -1337,8 +2001,44 @@ def main():
     p_serve.add_argument("--nvd-api-key", default="")
     p_serve.add_argument("--offline", action="store_true")
     p_serve.add_argument("--pid-file", default="")
+    p_serve.add_argument("--port-file", default="")
     p_serve.add_argument("--log-file", default="")
     p_serve.set_defaults(func=run_serve)
+
+    p_imp = sub.add_parser("import", help="Import manually downloaded CVE files, zips, folders, or bundles")
+    p_imp.add_argument("--data-dir", required=True)
+    p_imp.add_argument("--source", required=True)
+    p_imp.add_argument("--ecosystem", default="")
+    p_imp.add_argument("--vendor", default="")
+    p_imp.add_argument("--product", default="")
+    p_imp.add_argument("--lang", default="tr")
+    p_imp.set_defaults(func=run_import)
+
+    p_add = sub.add_parser("add-custom", help="Manually add a single custom CVE entry (osv, msrc, or nvd)")
+    p_add.add_argument("--data-dir", required=True)
+    p_add.add_argument("--kind", choices=["osv", "msrc", "nvd"], required=True)
+    p_add.add_argument("--cve", required=True)
+    p_add.add_argument("--ecosystem", default="")
+    p_add.add_argument("--package", default="")
+    p_add.add_argument("--introduced", default="0")
+    p_add.add_argument("--fixed", default="")
+    p_add.add_argument("--kb", default="")
+    p_add.add_argument("--fixed-build", default="")
+    p_add.add_argument("--product-name", default="")
+    p_add.add_argument("--release-id", default="")
+    p_add.add_argument("--vendor", default="")
+    p_add.add_argument("--product", default="")
+    p_add.add_argument("--severity", default="Critical")
+    p_add.add_argument("--cvss", type=float, default=8.0)
+    p_add.add_argument("--summary", default="")
+    p_add.add_argument("--lang", default="tr")
+    p_add.set_defaults(func=run_add_custom)
+
+    p_exp = sub.add_parser("export", help="Export dmz-data as a portable offline bundle (.tar.gz or .zip)")
+    p_exp.add_argument("--data-dir", required=True)
+    p_exp.add_argument("--output", required=True)
+    p_exp.add_argument("--lang", default="tr")
+    p_exp.set_defaults(func=run_export)
 
     p_status = sub.add_parser("status", help="Show local DMZ CVE catalog status")
     p_status.add_argument("--data-dir", required=True)

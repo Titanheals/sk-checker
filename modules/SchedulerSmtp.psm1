@@ -1297,6 +1297,7 @@ function Register-SkScheduledTask {
         [Parameter()][ValidateSet('ScanAndUpdate', 'ScanOnly')][string]$TaskMode = 'ScanAndUpdate',
         [Parameter()][string]$DmzServer = '',
         [Parameter()][switch]$DirectInternet,
+        [Parameter()][switch]$LocalCveDb,
         [Parameter()][string]$TaskName = 'Sk-Checker-Scheduled-Scan',
         [Parameter()][switch]$NoElevate
     )
@@ -1304,7 +1305,10 @@ function Register-SkScheduledTask {
     $psExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $scriptPath = Join-Path -Path $RootDir -ChildPath 'modules\sk-checker.ps1'
     $mailArg = if ($WithMail) { ' -SendMail' } else { '' }
-    $netArg = if (-not [string]::IsNullOrWhiteSpace($DmzServer)) {
+    $netArg = if ($LocalCveDb) {
+        ' -LocalCveDb'
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($DmzServer)) {
         " -DmzServer `"$DmzServer`""
     }
     elseif ($DirectInternet) {
@@ -1362,6 +1366,7 @@ function Register-SkScheduledTask {
         $resEsc = $resultJson.Replace("'", "''")
         $dmzEsc = $DmzServer.Replace("'", "''")
         $directLit = if ($DirectInternet) { ' -DirectInternet' } else { '' }
+        $localLit = if ($LocalCveDb) { ' -LocalCveDb' } else { '' }
         $withMailLit = if ($WithMail) { '$true' } else { '$false' }
 
         $helperCode = @"
@@ -1370,7 +1375,7 @@ try {
     `$raw = [System.IO.File]::ReadAllText('$modPathEsc', [System.Text.Encoding]::UTF8)
     `$mod = New-Module -Name 'SchedulerSmtp' -ScriptBlock ([scriptblock]::Create(`$raw))
     `$null = Import-Module -ModuleInfo `$mod -Force -Global -Verbose:`$false
-    `$r = Register-SkScheduledTask -RootDir '$rootEsc' -Frequency '$Frequency' -Hour $Hour -Minute $Minute -DayOfWeek $DayOfWeek -DayOfMonth $DayOfMonth -WithMail $withMailLit -TaskMode '$TaskMode' -DmzServer '$dmzEsc'$directLit -TaskName '$taskEsc' -NoElevate
+    `$r = Register-SkScheduledTask -RootDir '$rootEsc' -Frequency '$Frequency' -Hour $Hour -Minute $Minute -DayOfWeek $DayOfWeek -DayOfMonth $DayOfMonth -WithMail $withMailLit -TaskMode '$TaskMode' -DmzServer '$dmzEsc'$directLit$localLit -TaskName '$taskEsc' -NoElevate
     `$json = `$r | ConvertTo-Json -Depth 4
     [System.IO.File]::WriteAllText('$resEsc', `$json, [System.Text.Encoding]::UTF8)
 }
@@ -1674,7 +1679,10 @@ function Get-SkScheduledTaskStatus {
                 if ($aArgs -match '-SkipUpdatePrompt') {
                     $modeTag = if ($isEnSt) { 'Scan Only' } else { 'Sadece Tarama' }
                 }
-                if ($aArgs -match '-DmzServer\s+"?([^\s"]+)"?') {
+                if ($aArgs -match '-LocalCveDb') {
+                    $dmzTag = ' | Local CVE DB'
+                }
+                elseif ($aArgs -match '-DmzServer\s+"?([^\s"]+)"?') {
                     $dmzTag = " | DMZ: $($Matches[1])"
                 }
             }
@@ -1726,7 +1734,11 @@ function Invoke-WindowsScheduleWizard {
             Write-Host $(if ($isEn) { '  Active Task : ' } else { '  Mevcut Görev: ' }) -NoNewline -ForegroundColor Gray
             Write-Host $(if ($isEn) { 'No scheduled task installed' } else { 'Kurulu zamanlanmış görev yok' }) -ForegroundColor DarkGray
         }
-        if ($existingDmz -and $existingDmz.NetMode -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($existingDmz.DmzUrl)) {
+        if ($existingDmz -and $existingDmz.NetMode -eq 'local_manual') {
+            Write-Host $(if ($isEn) { '  CVE Source  : ' } else { '  CVE Kaynağı : ' }) -NoNewline -ForegroundColor Gray
+            Write-Host $(if ($isEn) { 'Local / Manual Offline Repo (dmz-data\)' } else { 'Yerel / Manuel Çevrimdışı Depo (dmz-data\)' }) -ForegroundColor Yellow
+        }
+        elseif ($existingDmz -and $existingDmz.NetMode -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($existingDmz.DmzUrl)) {
             Write-Host $(if ($isEn) { '  CVE Source  : ' } else { '  CVE Kaynağı : ' }) -NoNewline -ForegroundColor Gray
             Write-Host ("{0} -> {1}" -f $(if ($isEn) { 'Intranet / DMZ' } else { 'İntranet / DMZ' }), $existingDmz.DmzUrl) -ForegroundColor Cyan
         }
@@ -1951,13 +1963,18 @@ function Invoke-WindowsScheduleWizard {
         if ($tmTrim -in @('1', '2')) { Write-Host ''; break }
     }
 
-    # Ağ erişimi / DMZ modu seçimi (doğrudan internet mi, DMZ sunucusu mu?)
+    # Ağ erişimi / DMZ modu seçimi (doğrudan internet mi, DMZ sunucusu mu, yerel manuel depo mu?)
     $dmzServerArg = ''
     $directNetArg = $true
+    $localCveArg = $false
     if (Get-Command -Name 'Select-SkNetworkMode' -ErrorAction SilentlyContinue) {
         $netChoice = Select-SkNetworkMode -RootDir $RootDir -Context 'Schedule'
         if ($null -eq $netChoice) { return }
-        if ($netChoice.NetMode -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($netChoice.DmzUrl)) {
+        if ($netChoice.NetMode -eq 'local_manual') {
+            $localCveArg = $true
+            $directNetArg = $false
+        }
+        elseif ($netChoice.NetMode -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($netChoice.DmzUrl)) {
             $dmzServerArg = $netChoice.DmzUrl
             $directNetArg = $false
         }
@@ -2005,7 +2022,8 @@ function Invoke-WindowsScheduleWizard {
         -WithMail ([bool]$smtpRes.Enabled) `
         -TaskMode $taskMode `
         -DmzServer $dmzServerArg `
-        -DirectInternet:$directNetArg
+        -DirectInternet:$directNetArg `
+        -LocalCveDb:$localCveArg
 
     if ($regRes.Success) {
         $timeFmt = '{0:D2}:{1:D2}' -f $hh, $mm
@@ -2032,7 +2050,10 @@ function Invoke-WindowsScheduleWizard {
             else {
                 Write-Host ("  Task Mode       : {0} (Scan + KB/Service/Container Update + Verify + Rescan)" -f $taskModeLabel) -ForegroundColor Green
             }
-            if (-not [string]::IsNullOrWhiteSpace($dmzServerArg)) {
+            if ($localCveArg) {
+                Write-Host '  CVE Source      : Local / Manual Offline Repo (dmz-data\)' -ForegroundColor Yellow
+            }
+            elseif (-not [string]::IsNullOrWhiteSpace($dmzServerArg)) {
                 Write-Host ("  CVE Source      : Intranet / DMZ -> {0}" -f $dmzServerArg) -ForegroundColor Cyan
             }
             else {
@@ -2073,7 +2094,10 @@ function Invoke-WindowsScheduleWizard {
             else {
                 Write-Host ("  Görev Modu      : {0} (Tarama + KB/Servis/Konteyner Güncelleme + Doğrulama + Yeniden Tarama)" -f $taskModeLabel) -ForegroundColor Green
             }
-            if (-not [string]::IsNullOrWhiteSpace($dmzServerArg)) {
+            if ($localCveArg) {
+                Write-Host '  CVE Kaynağı     : Yerel / Manuel Çevrimdışı Depo (dmz-data\)' -ForegroundColor Yellow
+            }
+            elseif (-not [string]::IsNullOrWhiteSpace($dmzServerArg)) {
                 Write-Host ("  CVE Kaynağı     : İntranet / DMZ -> {0}" -f $dmzServerArg) -ForegroundColor Cyan
             }
             else {

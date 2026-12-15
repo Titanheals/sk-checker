@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Test-RemoteIsAdministrator {
@@ -106,7 +106,7 @@ function Read-RemoteTargetsPrompt {
             if ($isEn) { Write-Host ("  [OK] {0} target(s) selected: {1}" -f $parsed.ValidTargets.Count, ($parsed.ValidTargets -join ', ')) -ForegroundColor Green }
             else { Write-Host ("  [OK] {0} hedef belirlendi: {1}" -f $parsed.ValidTargets.Count, ($parsed.ValidTargets -join ', ')) -ForegroundColor Green }
             Write-Host ''
-            return ,@($parsed.ValidTargets)
+            return [string[]]@($parsed.ValidTargets)
         }
 
         if ($isEn) { Write-Host '  [ERROR] No valid IP address or hostname entered. Please try again.' -ForegroundColor Red }
@@ -153,7 +153,19 @@ function Resolve-RemoteTargetInput {
         $resolvedTargets = @(Read-RemoteTargetsPrompt)
     }
 
-    return ,@($resolvedTargets)
+    $flatTargets = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($t in @($resolvedTargets)) {
+        if ($t -is [System.Array]) {
+            foreach ($sub in $t) {
+                if (-not [string]::IsNullOrWhiteSpace([string]$sub)) { $flatTargets.Add(([string]$sub).Trim()) }
+            }
+        }
+        elseif (-not [string]::IsNullOrWhiteSpace([string]$t)) {
+            $flatTargets.Add(([string]$t).Trim())
+        }
+    }
+
+    return [string[]]@($flatTargets)
 }
 
 function Read-RemoteCredentialPrompt {
@@ -221,10 +233,205 @@ function Read-RemoteCredentialPrompt {
     return (New-Object System.Management.Automation.PSCredential($username, $securePass))
 }
 
+function Test-LocalMachineDomainJoined {
+    try {
+        $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+        return [bool]$cs.PartOfDomain
+    }
+    catch {
+        try {
+            $cs2 = Get-WmiObject -Class Win32_ComputerSystem -ErrorAction Stop
+            return [bool]$cs2.PartOfDomain
+        }
+        catch {
+            return $false
+        }
+    }
+}
+
+function Test-TargetMatchesTrustedHosts {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Target,
+
+        [Parameter()]
+        [string[]]$TrustedTokens
+    )
+
+    foreach ($tok in @($TrustedTokens)) {
+        if ([string]::IsNullOrWhiteSpace($tok)) { continue }
+        if ($tok -eq '*' -or $Target -like $tok) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Get-WinRmTrustedHostsPolicy {
+    $gpoPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WinRM\Client'
+    $hasGpo = $false
+    $gpoList = ''
+    try {
+        if (Test-Path -Path $gpoPath) {
+            $props = Get-ItemProperty -Path $gpoPath -ErrorAction Stop
+            if ($props.PSObject.Properties['TrustedHostsList'] -and $null -ne $props.TrustedHostsList) {
+                $hasGpo = $true
+                $gpoList = [string]$props.TrustedHostsList
+            }
+        }
+    }
+    catch { }
+    return [PSCustomObject]@{
+        HasGpoList = $hasGpo
+        GpoList    = $gpoList
+    }
+}
+
+function Set-LocalWinRmTrustedHosts {
+    <#
+    .SYNOPSIS
+        Yerel WinRM servisini gerekirse başlatır ve verilen hedefleri TrustedHosts listesine ekler.
+        Yönetici değilse -UseElevation ile tek seferlik UAC yükselterek uygular.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$TargetsToAdd,
+
+        [Parameter()]
+        [switch]$UseElevation
+    )
+
+    $isEn = ($env:SK_LANG -eq 'en')
+    $cleanTargets = New-Object 'System.Collections.Generic.List[string]'
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($t in @($TargetsToAdd)) {
+        if ([string]::IsNullOrWhiteSpace($t)) { continue }
+        $trim = $t.Trim()
+        if ($trim -match '^[a-zA-Z0-9\.\-_]+$' -and $seen.Add($trim)) {
+            $cleanTargets.Add($trim)
+        }
+    }
+    if ($cleanTargets.Count -eq 0) {
+        return [PSCustomObject]@{ Ok = $false; Message = $(if ($isEn) { 'No valid target to add.' } else { 'Eklenecek geçerli hedef yok.' }) }
+    }
+
+    if ($UseElevation) {
+        $joinedLiteral = ($cleanTargets | ForEach-Object { "'$_'" }) -join ','
+        $elevScriptTemplate = @'
+$ErrorActionPreference = 'Stop'
+try {
+    $svc = Get-Service -Name 'WinRM' -ErrorAction SilentlyContinue
+    if ($svc) {
+        if ($svc.StartType -eq 'Disabled') { Set-Service -Name 'WinRM' -StartupType Manual -ErrorAction SilentlyContinue }
+        if ($svc.Status -ne 'Running') { Start-Service -Name 'WinRM' -ErrorAction Stop }
+    }
+    $cur = ''
+    try { $cur = [string](Get-Item -Path 'WSMan:\localhost\Client\TrustedHosts' -ErrorAction Stop).Value } catch { $cur = '' }
+    $tokens = @($cur -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+    if ($tokens -notcontains '*') {
+        $addList = @(__TARGETS__)
+        $final = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($tk in $tokens) { $final.Add($tk) }
+        foreach ($a in $addList) {
+            $matched = $false
+            foreach ($tk in $tokens) { if ($a -like $tk) { $matched = $true; break } }
+            if (-not $matched) { $final.Add($a) }
+        }
+        $val = ($final -join ',')
+        try {
+            Set-Item -Path 'WSMan:\localhost\Client\TrustedHosts' -Value $val -Force -ErrorAction Stop
+        }
+        catch {
+            $winrmArg = '@{TrustedHosts="' + $val + '"}'
+            & winrm.cmd set winrm/config/client $winrmArg | Out-Null
+            if ($LASTEXITCODE -ne 0) { exit 2 }
+        }
+    }
+    exit 0
+}
+catch {
+    exit 1
+}
+'@
+        $elevScript = $elevScriptTemplate.Replace('__TARGETS__', $joinedLiteral)
+        try {
+            $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($elevScript))
+            $proc = Start-Process -FilePath 'powershell.exe' `
+                -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', $encoded) `
+                -Verb RunAs -Wait -PassThru -ErrorAction Stop
+            if ($proc -and $proc.ExitCode -eq 0) {
+                return [PSCustomObject]@{ Ok = $true; Message = 'OK' }
+            }
+            $ec = if ($proc) { $proc.ExitCode } else { -1 }
+            return [PSCustomObject]@{
+                Ok      = $false
+                Message = $(if ($isEn) { "Elevated TrustedHosts update failed (ExitCode: $ec)." } else { "Yükseltilmiş TrustedHosts güncellemesi başarısız oldu (Kod: $ec)." })
+            }
+        }
+        catch {
+            return [PSCustomObject]@{
+                Ok      = $false
+                Message = $(if ($isEn) { "UAC elevation cancelled or failed: $($_.Exception.Message)" } else { "Yönetici (UAC) onayı iptal edildi veya başarısız oldu: $($_.Exception.Message)" })
+            }
+        }
+    }
+
+    try {
+        $svc = Get-Service -Name 'WinRM' -ErrorAction SilentlyContinue
+        if ($svc) {
+            if ($svc.StartType -eq 'Disabled') {
+                Set-Service -Name 'WinRM' -StartupType Manual -ErrorAction SilentlyContinue
+            }
+            if ($svc.Status -ne 'Running') {
+                Start-Service -Name 'WinRM' -ErrorAction Stop
+            }
+        }
+
+        $currentVal = ''
+        try {
+            $currentVal = [string](Get-Item -Path 'WSMan:\localhost\Client\TrustedHosts' -ErrorAction Stop).Value
+        }
+        catch {
+            $currentVal = ''
+        }
+
+        $existingTokens = @($currentVal -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+        if ($existingTokens -contains '*') {
+            return [PSCustomObject]@{ Ok = $true; Message = 'OK' }
+        }
+
+        $finalTokens = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($tk in $existingTokens) { $finalTokens.Add($tk) }
+        foreach ($cand in $cleanTargets) {
+            if (-not (Test-TargetMatchesTrustedHosts -Target $cand -TrustedTokens $existingTokens)) {
+                $finalTokens.Add($cand)
+            }
+        }
+        $merged = ($finalTokens -join ',')
+
+        try {
+            Set-Item -Path 'WSMan:\localhost\Client\TrustedHosts' -Value $merged -Force -ErrorAction Stop
+        }
+        catch {
+            $winrmArg = '@{TrustedHosts="' + $merged + '"}'
+            $null = & winrm.cmd set winrm/config/client $winrmArg 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                throw
+            }
+        }
+        return [PSCustomObject]@{ Ok = $true; Message = 'OK' }
+    }
+    catch {
+        return [PSCustomObject]@{ Ok = $false; Message = $_.Exception.Message }
+    }
+}
+
 function Confirm-WinRmTrustedHosts {
     <#
     .SYNOPSIS
-        HTTP WinRM üzerinden IP adreslerine bağlanırken yerel TrustedHosts listesini kontrol eder.
+        HTTP WinRM üzerinden IP adreslerine (veya çalışma grubunda herhangi bir hedefe) bağlanırken
+        yerel WinRM servisini ve TrustedHosts listesini kontrol eder.
     #>
     [CmdletBinding()]
     param(
@@ -240,8 +447,83 @@ function Confirm-WinRmTrustedHosts {
 
     if ($UseSSL) { return }
 
-    $ipTargets = @($Targets | Where-Object { Test-IsIpAddress -Value $_ })
-    if ($ipTargets.Count -eq 0) { return }
+    $isDomainJoined = Test-LocalMachineDomainJoined
+    $targetsToCheck = @(if ($isDomainJoined) {
+        $Targets | Where-Object { Test-IsIpAddress -Value $_ }
+    }
+    else {
+        $Targets
+    })
+    if ($targetsToCheck.Count -eq 0) { return }
+
+    $isEn = ($env:SK_LANG -eq 'en')
+
+    # Grup İlkesi (GPO) TrustedHosts kontrolü
+    $gpo = Get-WinRmTrustedHostsPolicy
+    if ($gpo.HasGpoList) {
+        $gpoTokens = @($gpo.GpoList -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+        $gpoMissing = @($targetsToCheck | Where-Object { -not (Test-TargetMatchesTrustedHosts -Target $_ -TrustedTokens $gpoTokens) })
+        if ($gpoMissing.Count -gt 0 -and $InteractiveOutput) {
+            if ($isEn) {
+                Write-Host ("  [WARN] WinRM TrustedHosts is enforced by Group Policy (GPO) and does not include: {0}" -f ($gpoMissing -join ', ')) -ForegroundColor Yellow
+                Write-Host '         Local changes cannot override GPO. Use a domain FQDN (Kerberos), HTTPS (-UseSSL), or update the GPO.' -ForegroundColor DarkGray
+            }
+            else {
+                Write-Host ("  [UYARI] WinRM TrustedHosts ayarı Grup İlkesi (GPO) ile yönetiliyor ve şu hedefleri içermiyor: {0}" -f ($gpoMissing -join ', ')) -ForegroundColor Yellow
+                Write-Host '          Yerel ayar GPO üzerine yazamaz. Domain FQDN (Kerberos), HTTPS (-UseSSL) kullanın veya GPO güncelleyin.' -ForegroundColor DarkGray
+            }
+            Write-Host ''
+        }
+        return
+    }
+
+    $isAdmin = Test-RemoteIsAdministrator
+    if (-not $isAdmin) {
+        # Yönetici değilken mevcut TrustedHosts okunamaz; zaten ayarlıysa kullanıcıyı yormadan
+        # bağlantıyı dene (TrustedHosts hatası alınırsa tarama sonrasında UAC ile tek tuşla çözüm sunulur).
+        return
+    }
+
+    # Yönetici oturumunda yerel WinRM servisi kapalıysa başlatmayı öner
+    $winrmSvc = Get-Service -Name 'WinRM' -ErrorAction SilentlyContinue
+    if ($winrmSvc -and $winrmSvc.Status -ne 'Running') {
+        if (-not $InteractiveOutput) { return }
+        if ($isEn) {
+            Write-Host ("  [WARN] Local WinRM service is stopped ({0}); IP / workgroup HTTP connections require WinRM + TrustedHosts." -f $winrmSvc.Status) -ForegroundColor Yellow
+            Write-Host ("  Start local WinRM service and add [{0}] to TrustedHosts before connecting? (Y/N): " -f ($targetsToCheck -join ', ')) -NoNewline -ForegroundColor Yellow
+        }
+        else {
+            Write-Host ("  [UYARI] Yerel WinRM servisi çalışmıyor ({0}); IP / çalışma grubu HTTP bağlantıları için WinRM + TrustedHosts gerekir." -f $winrmSvc.Status) -ForegroundColor Yellow
+            Write-Host ("  Bağlantı öncesi yerel WinRM servisini başlatıp [{0}] hedeflerini TrustedHosts listesine eklemek istiyor musunuz? (E/H): " -f ($targetsToCheck -join ', ')) -NoNewline -ForegroundColor Yellow
+        }
+        while ($true) {
+            $ans = Read-Host
+            if ($null -eq $ans) { break }
+            $up = $ans.Trim().ToUpperInvariant()
+            if ($up -in @('E', 'EVET', 'Y', 'YES')) {
+                $res = Set-LocalWinRmTrustedHosts -TargetsToAdd $targetsToCheck
+                if ($res.Ok) {
+                    if ($isEn) { Write-Host '  [OK] Local WinRM service started and target(s) added to TrustedHosts.' -ForegroundColor Green }
+                    else { Write-Host '  [OK] Yerel WinRM servisi başlatıldı ve hedef(ler) TrustedHosts listesine eklendi.' -ForegroundColor Green }
+                }
+                else {
+                    if ($isEn) { Write-Host ("  [ERROR] Failed to configure WinRM / TrustedHosts: {0}" -f $res.Message) -ForegroundColor Red }
+                    else { Write-Host ("  [HATA] WinRM / TrustedHosts yapılandırılamadı: {0}" -f $res.Message) -ForegroundColor Red }
+                }
+                Write-Host ''
+                return
+            }
+            if ($up -in @('H', 'HAYIR', 'HAYİR', 'N', 'NO')) {
+                if ($isEn) { Write-Host '  [INFO] WinRM/TrustedHosts unchanged; attempting connection with current settings.' -ForegroundColor DarkGray }
+                else { Write-Host '  [BİLGİ] WinRM/TrustedHosts değiştirilmedi, mevcut ayarlarla bağlantı deneniyor.' -ForegroundColor DarkGray }
+                Write-Host ''
+                return
+            }
+            if ($isEn) { Write-Host '  Please enter Y (Yes) or N (No): ' -NoNewline -ForegroundColor Red }
+            else { Write-Host '  Lütfen yalnızca E (Evet) veya H (Hayır) girin: ' -NoNewline -ForegroundColor Red }
+        }
+        return
+    }
 
     $currentVal = ''
     $canReadTrusted = $false
@@ -254,30 +536,22 @@ function Confirm-WinRmTrustedHosts {
         $canReadTrusted = $false
     }
 
-    $isEn = ($env:SK_LANG -eq 'en')
     if (-not $canReadTrusted) {
         if ($InteractiveOutput) {
             if ($isEn) {
-                Write-Host '  [NOTE] Connecting to IP addresses over HTTP WinRM requires local WinRM service and TrustedHosts configuration.' -ForegroundColor DarkGray
-                Write-Host '         If connection fails, run from an Administrator PowerShell:' -ForegroundColor DarkGray
+                Write-Host '  [NOTE] Unable to read local WinRM TrustedHosts; if connection fails, an automatic fix prompt will be offered.' -ForegroundColor DarkGray
             }
             else {
-                Write-Host '  [NOT] IP adresleriyle HTTP WinRM bağlantısı için yerel WinRM servisi ve TrustedHosts ayarı gerekir.' -ForegroundColor DarkGray
-                Write-Host '        Bağlantı hatası alırsanız Yönetici PowerShell ile:' -ForegroundColor DarkGray
+                Write-Host '  [NOT] Yerel WinRM TrustedHosts okunamadı; bağlantı hatası olursa otomatik ekleme seçeneği sunulacaktır.' -ForegroundColor DarkGray
             }
-            Write-Host ("        Set-Item WSMan:\localhost\Client\TrustedHosts -Value '{0}' -Concatenate -Force" -f ($ipTargets -join ',')) -ForegroundColor DarkGray
             Write-Host ''
         }
         return
     }
 
     $existingTokens = @($currentVal -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
-    if ($existingTokens -contains '*') {
-        return
-    }
-
-    $missingIps = @($ipTargets | Where-Object { $existingTokens -notcontains $_ })
-    if ($missingIps.Count -eq 0) {
+    $missingTargets = @($targetsToCheck | Where-Object { -not (Test-TargetMatchesTrustedHosts -Target $_ -TrustedTokens $existingTokens) })
+    if ($missingTargets.Count -eq 0) {
         return
     }
 
@@ -285,47 +559,36 @@ function Confirm-WinRmTrustedHosts {
         return
     }
 
-    $isAdmin = Test-RemoteIsAdministrator
-    if ($isEn) { Write-Host ("  [WARN] The following IP addresses are not in local WinRM TrustedHosts: {0}" -f ($missingIps -join ', ')) -ForegroundColor Yellow }
-    else { Write-Host ("  [UYARI] Şu IP adresleri yerel WinRM TrustedHosts listesinde değil: {0}" -f ($missingIps -join ', ')) -ForegroundColor Yellow }
+    if ($isEn) { Write-Host ("  [WARN] The following target(s) are not in local WinRM TrustedHosts: {0}" -f ($missingTargets -join ', ')) -ForegroundColor Yellow }
+    else { Write-Host ("  [UYARI] Şu hedef(ler) yerel WinRM TrustedHosts listesinde değil: {0}" -f ($missingTargets -join ', ')) -ForegroundColor Yellow }
 
-    if ($isAdmin) {
-        while ($true) {
-            if ($isEn) { Write-Host '  Do you want to add these IP addresses to local TrustedHosts before connecting? (Y/N): ' -NoNewline -ForegroundColor Yellow }
-            else { Write-Host '  Bağlantı öncesi bu IP adreslerini yerel TrustedHosts listesine eklemek istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow }
-            $ans = Read-Host
-            if ($null -eq $ans) { break }
-            $up = $ans.Trim().ToUpperInvariant()
-            if ($up -in @('E', 'EVET', 'Y', 'YES')) {
-                try {
-                    $merged = @($existingTokens + $missingIps) -join ','
-                    Set-Item -Path 'WSMan:\localhost\Client\TrustedHosts' -Value $merged -Force -ErrorAction Stop
-                    if ($isEn) { Write-Host '  [OK] Target IP addresses added to local TrustedHosts.' -ForegroundColor Green }
-                    else { Write-Host '  [OK] Hedef IP adresleri yerel TrustedHosts listesine eklendi.' -ForegroundColor Green }
-                    Write-Host ''
-                }
-                catch {
-                    if ($isEn) { Write-Host ("  [ERROR] Failed to update TrustedHosts: {0}" -f $_.Exception.Message) -ForegroundColor Red }
-                    else { Write-Host ("  [HATA] TrustedHosts güncellenemedi: {0}" -f $_.Exception.Message) -ForegroundColor Red }
-                    Write-Host ''
-                }
-                break
+    while ($true) {
+        if ($isEn) { Write-Host '  Do you want to add these target(s) to local TrustedHosts before connecting? (Y/N): ' -NoNewline -ForegroundColor Yellow }
+        else { Write-Host '  Bağlantı öncesi bu hedef(ler)i yerel TrustedHosts listesine eklemek istiyor musunuz? (E/H): ' -NoNewline -ForegroundColor Yellow }
+        $ans = Read-Host
+        if ($null -eq $ans) { break }
+        $up = $ans.Trim().ToUpperInvariant()
+        if ($up -in @('E', 'EVET', 'Y', 'YES')) {
+            $res = Set-LocalWinRmTrustedHosts -TargetsToAdd $missingTargets
+            if ($res.Ok) {
+                if ($isEn) { Write-Host '  [OK] Target(s) added to local TrustedHosts.' -ForegroundColor Green }
+                else { Write-Host '  [OK] Hedef(ler) yerel TrustedHosts listesine eklendi.' -ForegroundColor Green }
             }
-            if ($up -in @('H', 'HAYIR', 'HAYİR', 'N', 'NO')) {
-                if ($isEn) { Write-Host '  [INFO] TrustedHosts unchanged; attempting connection with current settings.' -ForegroundColor DarkGray }
-                else { Write-Host '  [BİLGİ] TrustedHosts değiştirilmedi, mevcut ayarlarla bağlantı deneniyor.' -ForegroundColor DarkGray }
-                Write-Host ''
-                break
+            else {
+                if ($isEn) { Write-Host ("  [ERROR] Failed to update TrustedHosts: {0}" -f $res.Message) -ForegroundColor Red }
+                else { Write-Host ("  [HATA] TrustedHosts güncellenemedi: {0}" -f $res.Message) -ForegroundColor Red }
             }
-            if ($isEn) { Write-Host '  Please enter Y (Yes) or N (No).' -ForegroundColor Red }
-            else { Write-Host '  Lütfen yalnızca E (Evet) veya H (Hayır) girin.' -ForegroundColor Red }
+            Write-Host ''
+            break
         }
-    }
-    else {
-        if ($isEn) { Write-Host '  [NOTE] Session is not elevated; if WinRM IP connection is rejected, run in Admin PowerShell:' -ForegroundColor DarkGray }
-        else { Write-Host '  [NOT] Oturum Yönetici değil; IP ile WinRM bağlantısı reddedilirse Yönetici PowerShell ile:' -ForegroundColor DarkGray }
-        Write-Host ("        Set-Item WSMan:\localhost\Client\TrustedHosts -Value '{0}' -Concatenate -Force" -f ($missingIps -join ',')) -ForegroundColor DarkGray
-        Write-Host ''
+        if ($up -in @('H', 'HAYIR', 'HAYİR', 'N', 'NO')) {
+            if ($isEn) { Write-Host '  [INFO] TrustedHosts unchanged; attempting connection with current settings.' -ForegroundColor DarkGray }
+            else { Write-Host '  [BİLGİ] TrustedHosts değiştirilmedi, mevcut ayarlarla bağlantı deneniyor.' -ForegroundColor DarkGray }
+            Write-Host ''
+            break
+        }
+        if ($isEn) { Write-Host '  Please enter Y (Yes) or N (No).' -ForegroundColor Red }
+        else { Write-Host '  Lütfen yalnızca E (Evet) veya H (Hayır) girin.' -ForegroundColor Red }
     }
 }
 
@@ -596,6 +859,107 @@ function Invoke-RemoteSkCheckerScan {
             $lk = $tKey.ToLowerInvariant()
             if (-not $errorByTarget.ContainsKey($lk)) {
                 $errorByTarget[$lk] = $msg
+            }
+        }
+    }
+
+    # Eğer yerel TrustedHosts eksikliği nedeniyle reddedilen hedefler varsa etkileşimli tek-tuş düzeltme & yeniden deneme sun
+    if ($InteractiveOutput -and -not $UseSSL) {
+        $trustedFailed = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($t in $Targets) {
+            $lk = $t.ToLowerInvariant()
+            if ($responseByTarget.ContainsKey($lk)) { continue }
+            $errText = if ($errorByTarget.ContainsKey($lk)) {
+                $errorByTarget[$lk]
+            }
+            elseif ($invokeErrors.Count -gt 0 -and $invokeErrors[0].Exception) {
+                $invokeErrors[0].Exception.Message
+            }
+            else { '' }
+            if ($errText -match 'TrustedHosts') {
+                $trustedFailed.Add($t)
+            }
+        }
+
+        if ($trustedFailed.Count -gt 0) {
+            $gpoCheck = Get-WinRmTrustedHostsPolicy
+            if (-not $gpoCheck.HasGpoList) {
+                $isAdminNow = Test-RemoteIsAdministrator
+                $tfList = $trustedFailed -join ', '
+                Write-Host ''
+                if ($isEn) {
+                    Write-Host ("  [WARN] Local WinRM rejected connection to [{0}] because TrustedHosts is not configured." -f $tfList) -ForegroundColor Yellow
+                    if ($isAdminNow) {
+                        Write-Host '  Start local WinRM, add these target(s) to TrustedHosts, and retry immediately? (Y/N): ' -NoNewline -ForegroundColor Yellow
+                    }
+                    else {
+                        Write-Host '  Open elevated (UAC) prompt to start WinRM, add target(s) to TrustedHosts, and retry immediately? (Y/N): ' -NoNewline -ForegroundColor Yellow
+                    }
+                }
+                else {
+                    Write-Host ("  [UYARI] Yerel WinRM istemcisi TrustedHosts eksikliği nedeniyle [{0}] bağlantısını reddetti." -f $tfList) -ForegroundColor Yellow
+                    if ($isAdminNow) {
+                        Write-Host '  Yerel WinRM başlatılıp bu hedef(ler) TrustedHosts listesine eklensin ve bağlantı hemen tekrar denensin mi? (E/H): ' -NoNewline -ForegroundColor Yellow
+                    }
+                    else {
+                        Write-Host '  Yönetici onayı (UAC) ile yerel WinRM başlatılıp bu hedef(ler) TrustedHosts listesine eklensin ve tekrar denensin mi? (E/H): ' -NoNewline -ForegroundColor Yellow
+                    }
+                }
+
+                $retryAns = Read-Host
+                if ($null -ne $retryAns -and $retryAns.Trim().ToUpperInvariant() -in @('E', 'EVET', 'Y', 'YES')) {
+                    $fixRes = Set-LocalWinRmTrustedHosts -TargetsToAdd @($trustedFailed) -UseElevation:(-not $isAdminNow)
+                    if ($fixRes.Ok) {
+                        if ($isEn) { Write-Host ("  [OK] TrustedHosts updated ({0}). Retrying connection..." -f $tfList) -ForegroundColor Green }
+                        else { Write-Host ("  [OK] TrustedHosts güncellendi ({0}). Bağlantı tekrar deneniyor..." -f $tfList) -ForegroundColor Green }
+
+                        $retryParams = $invokeParams.Clone()
+                        $retryParams['ComputerName'] = [string[]]@($trustedFailed)
+                        $retryErrors = @()
+                        $retryResponses = @(Invoke-Command @retryParams -ErrorVariable retryErrors)
+
+                        foreach ($tf in $trustedFailed) {
+                            $errorByTarget.Remove($tf.ToLowerInvariant())
+                        }
+                        foreach ($resp in $retryResponses) {
+                            if ($null -eq $resp) { continue }
+                            $key = if ($resp.PSObject.Properties['PSComputerName'] -and -not [string]::IsNullOrWhiteSpace($resp.PSComputerName)) {
+                                $resp.PSComputerName.Trim()
+                            }
+                            elseif ($resp.PSObject.Properties['ComputerName'] -and -not [string]::IsNullOrWhiteSpace($resp.ComputerName)) {
+                                $resp.ComputerName.Trim()
+                            }
+                            else { '' }
+                            if ($key) {
+                                $responseByTarget[$key.ToLowerInvariant()] = $resp
+                            }
+                        }
+                        foreach ($errRec in @($retryErrors)) {
+                            if ($null -eq $errRec) { continue }
+                            $tKey = ''
+                            if ($errRec.TargetObject -is [string] -and -not [string]::IsNullOrWhiteSpace($errRec.TargetObject)) {
+                                $tKey = $errRec.TargetObject.Trim()
+                            }
+                            elseif ($errRec.PSObject.Properties['OriginInfo'] -and $errRec.OriginInfo -and $errRec.OriginInfo.PSComputerName) {
+                                $tKey = [string]$errRec.OriginInfo.PSComputerName
+                            }
+                            $msg = if ($errRec.Exception) { $errRec.Exception.Message } else { $errRec.ToString() }
+                            if ($tKey) {
+                                $lk2 = $tKey.ToLowerInvariant()
+                                if (-not $errorByTarget.ContainsKey($lk2)) {
+                                    $errorByTarget[$lk2] = $msg
+                                }
+                            }
+                        }
+                        if ($retryErrors.Count -gt 0) {
+                            $invokeErrors = @($retryErrors)
+                        }
+                    }
+                    else {
+                        if ($isEn) { Write-Host ("  [ERROR] Could not update TrustedHosts: {0}" -f $fixRes.Message) -ForegroundColor Red }
+                        else { Write-Host ("  [HATA] TrustedHosts güncellenemedi: {0}" -f $fixRes.Message) -ForegroundColor Red }
+                    }
+                }
             }
         }
     }
@@ -882,14 +1246,21 @@ function Show-RemoteScanSummary {
             }
         }
         if ($hasTrustedHint) {
+            $failedListCsv = (@($failedItems | ForEach-Object { $_.Target }) -join ',')
             Write-Host ''
             if ($isEn) {
-                Write-Host '  [TIP] WinRM must be enabled on remote machines: Enable-PSRemoting -Force' -ForegroundColor DarkGray
-                Write-Host '        Configure TrustedHosts on the local machine or use -UseSSL for IP connections.' -ForegroundColor DarkGray
+                Write-Host '  [TIP] 1) On this local PC (Admin PowerShell), configure WinRM TrustedHosts for IP / workgroup:' -ForegroundColor DarkGray
+                Write-Host ("           Start-Service WinRM; Set-Item WSMan:\localhost\Client\TrustedHosts -Value '{0}' -Concatenate -Force" -f $failedListCsv) -ForegroundColor Cyan
+                Write-Host '        2) On the target server(s) (Admin PowerShell), ensure WinRM is enabled:' -ForegroundColor DarkGray
+                Write-Host '           Enable-PSRemoting -Force' -ForegroundColor DarkGray
+                Write-Host '        3) Alternatively, use the server FQDN (Kerberos in AD domain) or HTTPS WinRM (-UseSSL).' -ForegroundColor DarkGray
             }
             else {
-                Write-Host '  [İPUCU] Uzak makinelerde WinRM açık olmalıdır: Enable-PSRemoting -Force' -ForegroundColor DarkGray
-                Write-Host '          Yerel makinede IP bağlantısı için TrustedHosts veya -UseSSL kullanın.' -ForegroundColor DarkGray
+                Write-Host '  [İPUCU] 1) Bu yerel bilgisayarda (Yönetici PowerShell) IP / çalışma grubu için TrustedHosts ekleyin:' -ForegroundColor DarkGray
+                Write-Host ("             Start-Service WinRM; Set-Item WSMan:\localhost\Client\TrustedHosts -Value '{0}' -Concatenate -Force" -f $failedListCsv) -ForegroundColor Cyan
+                Write-Host '          2) Uzak sunucuda (Yönetici PowerShell) WinRM dinleyicisinin açık olduğundan emin olun:' -ForegroundColor DarkGray
+                Write-Host '             Enable-PSRemoting -Force' -ForegroundColor DarkGray
+                Write-Host '          3) Alternatif: AD domain ortamında IP yerine sunucu FQDN (Kerberos) veya HTTPS (-UseSSL) kullanın.' -ForegroundColor DarkGray
             }
         }
     }

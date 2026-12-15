@@ -68,12 +68,12 @@ skchecker/
 
 ### 0. Çoklu Dil Desteği (Türkçe & English)
 - İlk açılışta dil seçimi (`[1] Türkçe`, `[2] English`) sorulur ve tercih **`config/lang.conf`** dosyasına kaydedilir.
-- Sonraki açılışlarda aktif dil doğrudan gösterilir ve başlangıç menüsündeki **`[4] Dil Değiştir / Change Language`** seçeneğiyle istenildiği zaman değiştirilebilir.
+- Sonraki açılışlarda aktif dil doğrudan gösterilir ve başlangıç menüsündeki **`[5] Dil Değiştir / Change Language`** seçeneğiyle istenildiği zaman değiştirilebilir.
 - Seçilen dil tüm etkileşimli menülere, `.log` raporlarına ve zamanlanmış görev e-posta bildirimlerine (konu, restart uyarısı ve rapor gövdesi) otomatik uygulanır.
 - Komut satırından oturum bazlı geçersiz kılınabilir: Linux'ta `--lang en` / `--lang tr`, Windows'ta `-Language en` / `-Language tr`.
 
-### 0.5 İntranet / DMZ Modu (İnternetsiz Ortamlar İçin Merkezi CVE Sunucusu)
-İnternet erişimi olmayan kapalı (intranet / air-gapped) sunucular için **hem Linux hem Windows** üzerinde yerleşik çalışan **DMZ Merkezi CVE Sunucusu** ve **İstemci DMZ Modu** desteklenir:
+### 0.5 İntranet / DMZ Modu & Manuel CVE Ekleme / İndirme Rehberi
+İnternet erişimi olmayan kapalı (intranet / air-gapped) sunucular için **hem Linux hem Windows** üzerinde yerleşik çalışan **DMZ Merkezi CVE Sunucusu**, **Manuel CVE Ekleme / İçe Aktarma** ve **Yerel Çevrimdışı Depo** desteklenir:
 
 - **Çapraz Platform Uyumluluk**: Linux DMZ sunucusu (`modules/dmz_server.py`, yalnızca standart Python 3 kütüphanesi — harici paket gerekmez) ve Windows DMZ sunucusu (`modules/DmzServer.psm1`, saf `.NET TcpListener` — `http.sys` URLACL gerekmez) **birebir aynı REST API sözleşmesini** (`/api/v1/*`, varsayılan port `8787`, isteğe bağlı `X-Sk-Token` doğrulaması) sunar. Linux bir DMZ sunucusu Windows istemcilere, Windows bir DMZ sunucusu Linux istemcilere sorunsuz hizmet verir.
 - **DMZ Sunucusunun İndirdiği Veritabanları (`dmz-data/`)**:
@@ -81,11 +81,17 @@ skchecker/
   - **Linux & Konteyner OSV.dev**: `Ubuntu`, `Debian`, `Alpine`, `AlmaLinux`, `Rocky Linux`, `Red Hat`, `SUSE`, `openSUSE` toplu `all.zip` arşivleri (ETag destekli hızlı güncelleme ve yerel sürüm aralığı eşleştirme).
   - **3. Parti Servis NVD API v2.0**: Linux ve Windows bilinen 3. parti servis CPE kataloğunun tamamı (+ isteğe bağlı NVD API Key desteği).
   - **Windows KB (`.msu`/`.cab`) Önbellek & Röle**: İntranet Windows istemcileri için Microsoft Update Catalog araması ve `.msu`/`.cab` paketlerini (SSRF korumalı Microsoft CDN izin listesiyle) indirip önbellekleyerek dağıtır.
+- **Manuel CVE Ekleme & İndirme Rehberi (Başlangıç Menüsü `[4]`)**:
+  - **Adım Adım İndirme Rehberi**: MSRC, OSV (`all.zip`), NVD API v2.0 ve Microsoft Update Catalog KB dosyalarının resmi indirme URL'leri ve hazır `curl` / `Invoke-WebRequest` komutlarını gösterir.
+  - **Otomatik Tür Algılayan İçe Aktarma (`--import-cve` / `-ImportCve`)**: İndirilen `.json`, `.zip`, `.tar.gz`, `.msu`/`.cab` dosyalarını veya tüm klasörü otomatik tanıyarak (MSRC / OSV / NVD / KB / taşınabilir paket) `dmz-data/` içine aktarır ve indeksler.
+  - **Elle Tekil Özel CVE Ekleme**: Henüz resmi depoda yer almayan veya özel kurum içi CVE kayıtları form üzerinden (Windows MSRC+KB, Linux/Konteyner OSV veya 3. Parti NVD) eklenebilir.
+  - **Taşınabilir Çevrimdışı Paket Dışa Aktarma (`--export-cve-bundle` / `-ExportCveBundle`)**: İnternetli bir makinede `--dmz-sync` / `-DmzSync` sonrası `dmz-data/` deposunu tek bir `.tar.gz` veya `.zip` paketine sıkıştırıp internetsiz sunucuya USB/SFTP ile aktarma.
 - **İstemci Akışı (Tek Seferlik & Zamanlanmış Görev)**:
-  - Hem tek seferlik çalıştırmada hem zamanlanmış görev kurulumunda öncelikle **doğrudan internet erişimi olup olmadığı** sorulur.
-  - `[1] Evet — Doğrudan İnternet` seçilirse CVE'ler doğrudan MSRC / OSV.dev / NVD'den çekilir.
-  - `[2] Hayır — İntranet / DMZ Modu` seçilirse DMZ sunucu IP/URL (`10.10.20.5` → otomatik `http://10.10.20.5:8787`) ve varsa API Token girilir, `/api/v1/health` ile canlı doğrulanır ve ayar `config/dmz.conf` (Linux) / `config/dmz.json` (Windows, `LocalMachine` DPAPI şifreli) dosyasına kaydedilir.
-- **Otomatik Periyodik DMZ Senkronizasyonu**: Başlangıç menüsündeki **`[3] DMZ Sunucu Modu`** üzerinden tek tıkla tam CVE indirme, arka plan HTTP sunucu başlatma/durdurma, Linux `systemd` servisi / Windows Güvenlik Duvarı & URLACL yapılandırması ve günlük/6 saatlik otomatik CVE senkronizasyon görevi (`crontab` / `Task Scheduler`) kurulabilir.
+  - Hem tek seferlik çalıştırmada hem zamanlanmış görev kurulumunda öncelikle ağ erişim modu sorulur:
+    - `[1] Evet — Doğrudan İnternet Erişimi`
+    - `[2] Hayır — İntranet / DMZ Sunucusu`: DMZ IP/URL (`10.10.20.5` → `http://10.10.20.5:8787`) ve varsa API Token girilir, `/api/v1/health` ile doğrulanır (`config/dmz.conf` / `config/dmz.json`).
+    - `[3] Hayır — Yerel / Manuel CVE Deposu` (`--local-cve-db` / `-LocalCveDb`): Ayrı bir DMZ sunucusu kurmadan, doğrudan bu makinedeki manuel içe aktarılmış `dmz-data/` deposuyla geçici loopback motoru üzerinden tamamen çevrimdışı tarama yapar!
+- **Otomatik Periyodik DMZ Senkronizasyonu**: Başlangıç menüsündeki **`[3] DMZ Sunucu Modu`** üzerinden tek tıkla tam CVE indirme, arka plan HTTP sunucu başlatma/durdurma, Linux `systemd` servisi / Windows Güvenlik Duvarı kuralı ve günlük/6 saatlik otomatik CVE senkronizasyon görevi (`crontab` / `Task Scheduler`) kurulabilir.
 
 ### 1. Akıllı E-Posta Raporlama (Klasik SMTP & Microsoft Graph API)
 - **Çift Sağlayıcı Desteği**:
@@ -176,6 +182,13 @@ sudo ./start.cmd --dmz-server-menu
 # İntranet istemcisini doğrudan belirtilen DMZ sunucusuyla çalıştırma
 sudo ./start.cmd -y --dmz-server 10.10.20.5:8787 --dmz-token "GizliToken"
 
+# Manuel CVE Ekleme & Çevrimdışı İndirme Rehberi menüsünü açma
+./start.cmd --manual-cve
+
+# Manuel indirilen CVE klasörünü / paketini içe aktarıp yerel çevrimdışı depoyla tarama
+./start.cmd --import-cve /tmp/indirilen-cveler
+sudo ./start.cmd -y --local-cve-db
+
 # Repo yenilemeden (çevrimdışı / mevcut önbellekle) çalıştırma
 ./start.cmd --no-refresh-repo
 
@@ -247,6 +260,13 @@ sudo ./start.cmd -y --skip-menu --json
 
 # İntranet istemcisini doğrudan belirtilen DMZ sunucusuyla çalıştırma
 .\start.cmd -Yes -DmzServer '10.10.20.5:8787' -DmzToken 'GizliToken'
+
+# Manuel CVE Ekleme & Çevrimdışı İndirme Rehberi menüsünü açma
+.\start.cmd -ManualCveMenu
+
+# Manuel indirilen CVE klasörünü / .zip paketini içe aktarıp yerel çevrimdışı depoyla tarama
+.\start.cmd -ImportCve 'C:\Temp\CVEs'
+.\start.cmd -Yes -LocalCveDb
 
 # Uzak mod: IP adreslerini virgülle girme + kullanıcı adı/şifreyi elle girme
 .\start.cmd -Remote

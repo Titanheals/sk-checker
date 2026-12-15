@@ -593,7 +593,7 @@ function Invoke-NvdCveQuery {
         [int]$ResultsPerPage = 40
     )
 
-    $isDmz = ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
+    $isDmz = ($env:SK_NET_MODE -in @('dmz', 'local_manual') -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
     $cacheFile = $null
     if ($CacheDir) {
         $nvdCacheDir = Join-Path -Path $CacheDir -ChildPath 'nvd'
@@ -642,7 +642,14 @@ function Invoke-NvdCveQuery {
     }
 
     Write-Verbose "NVD API sorgulanıyor: $url"
-    $resp = Invoke-WebRequest -Uri $url -Headers $headers -UseBasicParsing -TimeoutSec 25 -ErrorAction Stop
+    $prevProgNvd = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        $resp = Invoke-WebRequest -Uri $url -Headers $headers -UseBasicParsing -TimeoutSec 25 -ErrorAction Stop
+    }
+    finally {
+        $ProgressPreference = $prevProgNvd
+    }
     $jsonContent = $resp.Content
 
     if ($cacheFile) {
@@ -933,7 +940,7 @@ function Get-ServiceCveReport {
             else {
                 try {
                     # API key yoksa ve doğrudan NVD sorgulanıyorsa rate limit için kısa bekleme (DMZ modunda beklenmez)
-                    $isDmzNvd = ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
+                    $isDmzNvd = ($env:SK_NET_MODE -in @('dmz', 'local_manual') -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
                     if (-not $isDmzNvd -and $liveApiCalls -gt 0 -and [string]::IsNullOrWhiteSpace($NvdApiKey)) {
                         Start-Sleep -Milliseconds 1200
                     }

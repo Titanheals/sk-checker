@@ -433,7 +433,7 @@ enrich_cves_with_osv() {
 
         local osv_endpoint="https://api.osv.dev/v1/querybatch"
         local osv_cache_prefix=""
-        if [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]; then
+        if [[ ( "${SK_NET_MODE:-direct}" == "dmz" || "${SK_NET_MODE:-direct}" == "local_manual" ) && -n "${SK_DMZ_URL:-}" ]]; then
             osv_endpoint="${SK_DMZ_URL}/api/v1/osv/querybatch"
             osv_cache_prefix="dmz_"
         fi

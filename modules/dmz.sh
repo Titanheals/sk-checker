@@ -14,6 +14,8 @@ SK_DMZ_SYNC_CRON_MARKER="# SK-CHECKER-DMZ-SYNC"
 SK_NET_MODE="${SK_NET_MODE:-direct}"
 SK_DMZ_URL="${SK_DMZ_URL:-}"
 SK_DMZ_TOKEN="${SK_DMZ_TOKEN:-}"
+SK_LOCAL_OFFLINE_DMZ_PID=""
+SK_LOCAL_OFFLINE_PORT_FILE=""
 
 # Server config defaults
 DMZ_SRV_HOST="0.0.0.0"
@@ -77,7 +79,74 @@ normalize_dmz_url() {
 }
 
 is_dmz_client_active() {
-    [[ "${SK_NET_MODE:-direct}" == "dmz" && -n "${SK_DMZ_URL:-}" ]]
+    [[ ( "${SK_NET_MODE:-direct}" == "dmz" || "${SK_NET_MODE:-direct}" == "local_manual" ) && -n "${SK_DMZ_URL:-}" ]]
+}
+
+start_linux_local_offline_dmz() {
+    if ! has_cmd python3; then
+        if is_en; then
+            printf '  %b[ERROR] python3 is required to serve the local offline CVE catalog (dmz-data/).%b\n' "$C_RED" "$C_RESET" >&2
+        else
+            printf '  %b[HATA] Yerel çevrimdışı CVE deposunu (dmz-data/) sunmak için python3 gereklidir.%b\n' "$C_RED" "$C_RESET" >&2
+        fi
+        return 1
+    fi
+    mkdir -p "$SK_DMZ_DATA_DIR" "${SK_WORKDIR:-/tmp}" 2>/dev/null || true
+    local pfile="${SK_WORKDIR:-/tmp}/local_dmz_port_$$.txt"
+    local lfile="${SK_WORKDIR:-/tmp}/local_dmz_srv_$$.log"
+    rm -f "$pfile" 2>/dev/null || true
+
+    local rand_tok="skloc_${RANDOM}_${RANDOM}_$$"
+    python3 "${SK_ROOT_DIR}/modules/dmz_server.py" serve \
+        --data-dir "$SK_DMZ_DATA_DIR" \
+        --host 127.0.0.1 \
+        --port 0 \
+        --token "$rand_tok" \
+        --offline \
+        --port-file "$pfile" \
+        --log-file "$lfile" </dev/null >/dev/null 2>&1 &
+    SK_LOCAL_OFFLINE_DMZ_PID=$!
+    SK_LOCAL_OFFLINE_PORT_FILE="$pfile"
+
+    local bound_port=""
+    local _i
+    for _i in $(seq 1 30); do
+        if [[ -s "$pfile" ]]; then
+            bound_port="$(tr -d '[:space:]' < "$pfile" 2>/dev/null || true)"
+            [[ "$bound_port" =~ ^[0-9]+$ ]] && break
+        fi
+        if ! kill -0 "$SK_LOCAL_OFFLINE_DMZ_PID" 2>/dev/null; then
+            break
+        fi
+        sleep 0.1
+    done
+
+    if [[ -n "$bound_port" ]] && kill -0 "$SK_LOCAL_OFFLINE_DMZ_PID" 2>/dev/null; then
+        SK_NET_MODE="local_manual"
+        SK_DMZ_URL="http://127.0.0.1:${bound_port}"
+        SK_DMZ_TOKEN="$rand_tok"
+        return 0
+    fi
+
+    stop_linux_local_offline_dmz
+    if is_en; then
+        printf '  %b[ERROR] Failed to start local offline CVE engine.%b\n' "$C_RED" "$C_RESET" >&2
+    else
+        printf '  %b[HATA] Yerel çevrimdışı CVE motoru başlatılamadı.%b\n' "$C_RED" "$C_RESET" >&2
+    fi
+    return 1
+}
+
+stop_linux_local_offline_dmz() {
+    if [[ -n "${SK_LOCAL_OFFLINE_DMZ_PID:-}" ]]; then
+        kill "$SK_LOCAL_OFFLINE_DMZ_PID" 2>/dev/null || true
+        wait "$SK_LOCAL_OFFLINE_DMZ_PID" 2>/dev/null || true
+        SK_LOCAL_OFFLINE_DMZ_PID=""
+    fi
+    if [[ -n "${SK_LOCAL_OFFLINE_PORT_FILE:-}" ]]; then
+        rm -f "$SK_LOCAL_OFFLINE_PORT_FILE" 2>/dev/null || true
+        SK_LOCAL_OFFLINE_PORT_FILE=""
+    fi
 }
 
 # ==============================================================================
@@ -319,35 +388,41 @@ prompt_linux_network_mode() {
 
     if is_en; then
         printf '  %bDoes this machine have direct Internet access?%b\n\n' "$C_YELLOW" "$C_RESET"
-        printf '  %b[1] Yes — Direct Internet Access (Fetch CVEs from OSV.dev / NVD)%b\n' "$C_GREEN" "$C_RESET"
-        printf '  %b[2] No  — Intranet / DMZ Mode    (Fetch CVEs from Internal DMZ Server)%b\n' "$C_CYAN" "$C_RESET"
-        if [[ -n "${SK_DMZ_URL:-}" ]]; then
+        printf '  %b[1] Yes — Direct Internet Access  (Fetch CVEs from OSV.dev / NVD)%b\n' "$C_GREEN" "$C_RESET"
+        printf '  %b[2] No  — Intranet / DMZ Server   (Fetch CVEs from Internal DMZ IP)%b\n' "$C_CYAN" "$C_RESET"
+        if [[ -n "${SK_DMZ_URL:-}" && "${SK_NET_MODE:-direct}" != "local_manual" ]]; then
             printf '      %bSaved DMZ Server : %s%b\n' "$C_DARKGRAY" "$SK_DMZ_URL" "$C_RESET"
         fi
+        printf '  %b[3] No  — Local Manual CVE Repo   (Offline dmz-data/ without DMZ server)%b\n' "$C_WHITE" "$C_RESET"
         printf '  %b[0] Cancel / Back%b\n\n' "$C_DARKGRAY" "$C_RESET"
     else
         printf '  %bBu sunucunun doğrudan internet erişimi var mı?%b\n\n' "$C_YELLOW" "$C_RESET"
         printf '  %b[1] Evet  — Doğrudan İnternet Erişimi (CVE'\''leri OSV.dev / NVD'\''den Çek)%b\n' "$C_GREEN" "$C_RESET"
-        printf '  %b[2] Hayır — İntranet / DMZ Modu       (CVE'\''leri DMZ Sunucusundan Çek)%b\n' "$C_CYAN" "$C_RESET"
-        if [[ -n "${SK_DMZ_URL:-}" ]]; then
+        printf '  %b[2] Hayır — İntranet / DMZ Sunucusu   (CVE'\''leri Uzak DMZ IP'\''den Çek)%b\n' "$C_CYAN" "$C_RESET"
+        if [[ -n "${SK_DMZ_URL:-}" && "${SK_NET_MODE:-direct}" != "local_manual" ]]; then
             printf '      %bKayıtlı DMZ Sunucusu : %s%b\n' "$C_DARKGRAY" "$SK_DMZ_URL" "$C_RESET"
         fi
+        printf '  %b[3] Hayır — Yerel / Manuel CVE Deposu (Çevrimdışı dmz-data/ ile Tara)%b\n' "$C_WHITE" "$C_RESET"
         printf '  %b[0] İptal / Geri%b\n\n' "$C_DARKGRAY" "$C_RESET"
     fi
+
+    local def_net="1"
+    [[ "${SK_NET_MODE:-direct}" == "dmz" ]] && def_net="2"
+    [[ "${SK_NET_MODE:-direct}" == "local_manual" ]] && def_net="3"
 
     local ch=""
     while true; do
         if is_en; then
-            printf '  %bYour choice (0-2) [Default: %s]: %b' "$C_YELLOW" "$( [[ "${SK_NET_MODE:-direct}" == "dmz" ]] && echo '2' || echo '1' )" "$C_RESET"
+            printf '  %bYour choice (0-3) [Default: %s]: %b' "$C_YELLOW" "$def_net" "$C_RESET"
         else
-            printf '  %bSeçiminiz (0-2) [Varsayılan: %s]: %b' "$C_YELLOW" "$( [[ "${SK_NET_MODE:-direct}" == "dmz" ]] && echo '2' || echo '1' )" "$C_RESET"
+            printf '  %bSeçiminiz (0-3) [Varsayılan: %s]: %b' "$C_YELLOW" "$def_net" "$C_RESET"
         fi
         if ! IFS= read -r ch; then
             return 1
         fi
         ch="$(trim_str "$ch")"
         if [[ -z "$ch" ]]; then
-            ch="$( [[ "${SK_NET_MODE:-direct}" == "dmz" ]] && echo '2' || echo '1' )"
+            ch="$def_net"
         fi
         case "$ch" in
             1)
@@ -363,15 +438,40 @@ prompt_linux_network_mode() {
             2)
                 break
                 ;;
+            3)
+                if [[ ! -d "$SK_DMZ_DATA_DIR" ]] || [[ -z "$(ls -A "$SK_DMZ_DATA_DIR" 2>/dev/null || true)" ]]; then
+                    if is_en; then
+                        printf '\n  %b[WARN] Local CVE repository (%s) is currently empty!%b\n' "$C_YELLOW" "$SK_DMZ_DATA_DIR" "$C_RESET"
+                        if confirm_yes_no "Would you like to open the Manual CVE Import & Download Guide now?" "Proceeding with empty local catalog."; then
+                            run_linux_manual_cve_menu
+                        fi
+                    else
+                        printf '\n  %b[UYARI] Yerel CVE deposu (%s) şu anda boş!%b\n' "$C_YELLOW" "$SK_DMZ_DATA_DIR" "$C_RESET"
+                        if confirm_yes_no "Manuel CVE Ekleme & İndirme Rehberini şimdi açmak ister misiniz?" "Boş yerel katalog ile devam ediliyor."; then
+                            run_linux_manual_cve_menu
+                        fi
+                    fi
+                fi
+                SK_NET_MODE="local_manual"
+                SK_DMZ_URL=""
+                SK_DMZ_TOKEN=""
+                save_dmz_client_config || true
+                if is_en; then
+                    printf '\n  %b[OK] Network Mode: Local / Manual Offline CVE Repository (%s).%b\n\n' "$C_GREEN" "$SK_DMZ_DATA_DIR" "$C_RESET"
+                else
+                    printf '\n  %b[OK] Ağ Modu: Yerel / Manuel Çevrimdışı CVE Deposu seçildi (%s).%b\n\n' "$C_GREEN" "$SK_DMZ_DATA_DIR" "$C_RESET"
+                fi
+                return 0
+                ;;
             0)
                 printf '\n'
                 return 1
                 ;;
             *)
                 if is_en; then
-                    printf '  %bPlease enter 0, 1, or 2.%b\n' "$C_RED" "$C_RESET"
+                    printf '  %bPlease enter 0, 1, 2, or 3.%b\n' "$C_RED" "$C_RESET"
                 else
-                    printf '  %bLütfen 0, 1 veya 2 girin.%b\n' "$C_RED" "$C_RESET"
+                    printf '  %bLütfen 0, 1, 2 veya 3 girin.%b\n' "$C_RED" "$C_RESET"
                 fi
                 ;;
         esac
@@ -941,8 +1041,9 @@ run_linux_dmz_server_menu() {
             printf '  %b[5] Install / Enable as systemd Service (Auto-Start on Boot)%b\n' "$C_CYAN" "$C_RESET"
             printf '  %b[6] Setup Periodic Auto-Sync Cron Job%b\n' "$C_WHITE" "$C_RESET"
             printf '  %b[7] Show Synced CVE Catalog Status%b\n' "$C_WHITE" "$C_RESET"
+            printf '  %b[8] Manual CVE Import / Custom Entry & Download Guide%b\n' "$C_GREEN" "$C_RESET"
             printf '  %b[0] Back / Exit%b\n\n' "$C_DARKGRAY" "$C_RESET"
-            printf '  %bYour choice (0-7): %b' "$C_YELLOW" "$C_RESET"
+            printf '  %bYour choice (0-8): %b' "$C_YELLOW" "$C_RESET"
         else
             printf '  %b[1] DMZ Sunucu Ayarlarını Yapılandır (Port, Token, MSRC/OSV/NVD)%b\n' "$C_WHITE" "$C_RESET"
             printf '  %b[2] Tüm CVE Veritabanlarını Şimdi İndir / Güncelle (Win + Linux + NVD)%b\n' "$C_GREEN" "$C_RESET"
@@ -951,8 +1052,9 @@ run_linux_dmz_server_menu() {
             printf '  %b[5] systemd Servisi Olarak Kur (Açılışta Otomatik Başlasın)%b\n' "$C_CYAN" "$C_RESET"
             printf '  %b[6] Periyodik Otomatik CVE İndirme Görevi Kur (Crontab)%b\n' "$C_WHITE" "$C_RESET"
             printf '  %b[7] İndirilen CVE Katalog Durumunu Göster%b\n' "$C_WHITE" "$C_RESET"
+            printf '  %b[8] Manuel CVE Ekle / Dosyadan İçe Aktar & İndirme Rehberi%b\n' "$C_GREEN" "$C_RESET"
             printf '  %b[0] Geri / Çıkış%b\n\n' "$C_DARKGRAY" "$C_RESET"
-            printf '  %bSeçiminiz (0-7): %b' "$C_YELLOW" "$C_RESET"
+            printf '  %bSeçiminiz (0-8): %b' "$C_YELLOW" "$C_RESET"
         fi
 
         local ch=""
@@ -987,15 +1089,365 @@ run_linux_dmz_server_menu() {
                 fi
                 printf '\n'
                 ;;
+            8)
+                printf '\n'
+                run_linux_manual_cve_menu
+                ;;
             0)
                 printf '\n'
                 return 0
                 ;;
             *)
                 if is_en; then
-                    printf '  %bPlease enter a value between 0 and 7.%b\n\n' "$C_RED" "$C_RESET"
+                    printf '  %bPlease enter a value between 0 and 8.%b\n\n' "$C_RED" "$C_RESET"
                 else
-                    printf '  %bLütfen 0 ile 7 arasında bir değer girin.%b\n\n' "$C_RED" "$C_RESET"
+                    printf '  %bLütfen 0 ile 8 arasında bir değer girin.%b\n\n' "$C_RED" "$C_RESET"
+                fi
+                ;;
+        esac
+    done
+}
+
+# ==============================================================================
+# Manuel CVE Ekleme, İçe Aktarma & Resmi İndirme Rehberi (Çevrimdışı / Özel CVE)
+# ==============================================================================
+show_linux_cve_download_guide() {
+    local line="========================================================================"
+    local dash="  --------------------------------------------------------------------"
+    printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+    if is_en; then
+        printf '%b         HOW TO DOWNLOAD CVE DATABASES MANUALLY (OFFLINE GUIDE)         %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n\n' "$C_CYAN" "$line" "$C_RESET"
+
+        printf '  %bMETHOD A — EASIEST (One-Command Offline Bundle on Any Online PC):%b\n' "$C_GREEN" "$C_RESET"
+        printf '%b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
+        printf '  1) On any Internet-connected Linux or Windows machine with Sk-Checker:\n'
+        printf '     %bLinux   :%b ./start.cmd --dmz-sync\n' "$C_CYAN" "$C_RESET"
+        printf '               ./start.cmd --export-cve-bundle sk-offline-cve.tar.gz\n'
+        printf '     %bWindows :%b .\\start.cmd -DmzSync\n' "$C_CYAN" "$C_RESET"
+        printf '               .\\start.cmd -ExportCveBundle sk-offline-cve.zip\n'
+        printf '  2) Copy that single archive to this offline/DMZ server via USB/SFTP.\n'
+        printf '  3) Select %b[2] Import Downloaded CVE File / Folder / Archive%b below.\n\n' "$C_YELLOW" "$C_RESET"
+
+        printf '  %bMETHOD B — MANUAL DIRECT DOWNLOADS FROM OFFICIAL SOURCES:%b\n' "$C_GREEN" "$C_RESET"
+        printf '%b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
+
+        printf '  %b1) Linux & Container OS CVEs (OSV.dev Bulk Archives - all.zip):%b\n' "$C_YELLOW" "$C_RESET"
+        printf '     Download the archive(s) for your distros and rename as <Distro>.zip:\n'
+        printf '     %bUbuntu     :%b curl -L -o Ubuntu.zip https://osv-vulnerabilities.storage.googleapis.com/Ubuntu/all.zip\n' "$C_CYAN" "$C_RESET"
+        printf '     %bDebian     :%b curl -L -o Debian.zip https://osv-vulnerabilities.storage.googleapis.com/Debian/all.zip\n' "$C_CYAN" "$C_RESET"
+        printf '     %bAlpine     :%b curl -L -o Alpine.zip https://osv-vulnerabilities.storage.googleapis.com/Alpine/all.zip\n' "$C_CYAN" "$C_RESET"
+        printf '     %bAlmaLinux  :%b curl -L -o AlmaLinux.zip https://osv-vulnerabilities.storage.googleapis.com/AlmaLinux/all.zip\n' "$C_CYAN" "$C_RESET"
+        printf '     %bRocky Linux:%b curl -L -o Rocky_Linux.zip https://osv-vulnerabilities.storage.googleapis.com/Rocky%%20Linux/all.zip\n' "$C_CYAN" "$C_RESET"
+        printf '     %bRed Hat    :%b curl -L -o Red_Hat.zip https://osv-vulnerabilities.storage.googleapis.com/Red%%20Hat/all.zip\n' "$C_CYAN" "$C_RESET"
+        printf '     %bSUSE       :%b curl -L -o SUSE.zip https://osv-vulnerabilities.storage.googleapis.com/SUSE/all.zip\n' "$C_CYAN" "$C_RESET"
+        printf '     %bopenSUSE   :%b curl -L -o openSUSE.zip https://osv-vulnerabilities.storage.googleapis.com/openSUSE/all.zip\n\n' "$C_CYAN" "$C_RESET"
+
+        printf '  %b2) Windows OS CVEs & KBs (Microsoft MSRC CVRF v3.0 JSON):%b\n' "$C_YELLOW" "$C_RESET"
+        printf '     %bCatalog List:%b curl -L -H "Accept: application/json" -o updates.json \\\n' "$C_CYAN" "$C_RESET"
+        printf '                    https://api.msrc.microsoft.com/cvrf/v3.0/updates\n'
+        printf '     %bMonthly CVRF:%b curl -L -H "Accept: application/json" -o 2026-Dec.json \\\n' "$C_CYAN" "$C_RESET"
+        printf '                    https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec\n'
+        printf '     (Replace 2026-Dec with any YYYY-Mon release ID from updates.json)\n\n'
+
+        printf '  %b3) 3rd-Party Services (NIST NVD API v2.0 JSON):%b\n' "$C_YELLOW" "$C_RESET"
+        printf '     %bExample (NGINX)  :%b curl -L -o cpe_f5_nginx.json \\\n' "$C_CYAN" "$C_RESET"
+        printf '       "https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=cpe:2.3:a:f5:nginx&resultsPerPage=40"\n'
+        printf '     %bExample (OpenSSH):%b curl -L -o cpe_openbsd_openssh.json \\\n' "$C_CYAN" "$C_RESET"
+        printf '       "https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=cpe:2.3:a:openbsd:openssh&resultsPerPage=40"\n\n'
+
+        printf '  %b4) Windows Update KB Packages (.msu / .cab):%b\n' "$C_YELLOW" "$C_RESET"
+        printf '     Open https://www.catalog.update.microsoft.com/Search.aspx?q=KBxxxxxxx\n'
+        printf '     Download the matching .msu/.cab file and import it via [2].\n\n'
+
+        printf '  %bHOW TO IMPORT:%b Put all downloaded files into one folder (e.g. /tmp/cves)\n' "$C_GREEN" "$C_RESET"
+        printf '  and pass that folder path to option %b[2]%b — Sk-Checker auto-detects every type!\n' "$C_YELLOW" "$C_RESET"
+        printf '  Then choose %b[3] Local Manual CVE Repo%b when scanning (or serve via DMZ).\n\n' "$C_CYAN" "$C_RESET"
+    else
+        printf '%b       CVE VERİTABANLARI MANUEL NASIL İNDİRİLİR? (ÇEVRİMDIŞI REHBER)    %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n\n' "$C_CYAN" "$line" "$C_RESET"
+
+        printf '  %bYÖNTEM A — EN KOLAY YOL (İnternetli Bir PC'\''de Tek Komutla Paket Oluşturma):%b\n' "$C_GREEN" "$C_RESET"
+        printf '%b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
+        printf '  1) İnterneti olan herhangi bir Linux veya Windows makinede Sk-Checker ile:\n'
+        printf '     %bLinux   :%b ./start.cmd --dmz-sync\n' "$C_CYAN" "$C_RESET"
+        printf '               ./start.cmd --export-cve-bundle sk-offline-cve.tar.gz\n'
+        printf '     %bWindows :%b .\\start.cmd -DmzSync\n' "$C_CYAN" "$C_RESET"
+        printf '               .\\start.cmd -ExportCveBundle sk-offline-cve.zip\n'
+        printf '  2) Oluşan tek arşiv dosyasını USB/SFTP ile bu internetsiz/DMZ sunucuya taşıyın.\n'
+        printf '  3) Aşağıdan %b[2] İndirilen CVE Dosyasını / Klasörünü / Paketini İçe Aktar%b seçin.\n\n' "$C_YELLOW" "$C_RESET"
+
+        printf '  %bYÖNTEM B — RESMİ KAYNAKLARDAN TEK TEK MANUEL İNDİRME:%b\n' "$C_GREEN" "$C_RESET"
+        printf '%b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
+
+        printf '  %b1) Linux & Konteyner OS CVE'\''leri (OSV.dev Toplu Arşivleri - all.zip):%b\n' "$C_YELLOW" "$C_RESET"
+        printf '     Kullandığınız dağıtımın arşivini indirip <Dağıtım>.zip olarak kaydedin:\n'
+        printf '     %bUbuntu     :%b curl -L -o Ubuntu.zip https://osv-vulnerabilities.storage.googleapis.com/Ubuntu/all.zip\n' "$C_CYAN" "$C_RESET"
+        printf '     %bDebian     :%b curl -L -o Debian.zip https://osv-vulnerabilities.storage.googleapis.com/Debian/all.zip\n' "$C_CYAN" "$C_RESET"
+        printf '     %bAlpine     :%b curl -L -o Alpine.zip https://osv-vulnerabilities.storage.googleapis.com/Alpine/all.zip\n' "$C_CYAN" "$C_RESET"
+        printf '     %bAlmaLinux  :%b curl -L -o AlmaLinux.zip https://osv-vulnerabilities.storage.googleapis.com/AlmaLinux/all.zip\n' "$C_CYAN" "$C_RESET"
+        printf '     %bRocky Linux:%b curl -L -o Rocky_Linux.zip https://osv-vulnerabilities.storage.googleapis.com/Rocky%%20Linux/all.zip\n' "$C_CYAN" "$C_RESET"
+        printf '     %bRed Hat    :%b curl -L -o Red_Hat.zip https://osv-vulnerabilities.storage.googleapis.com/Red%%20Hat/all.zip\n' "$C_CYAN" "$C_RESET"
+        printf '     %bSUSE       :%b curl -L -o SUSE.zip https://osv-vulnerabilities.storage.googleapis.com/SUSE/all.zip\n' "$C_CYAN" "$C_RESET"
+        printf '     %bopenSUSE   :%b curl -L -o openSUSE.zip https://osv-vulnerabilities.storage.googleapis.com/openSUSE/all.zip\n\n' "$C_CYAN" "$C_RESET"
+
+        printf '  %b2) Windows OS CVE & KB Bültenleri (Microsoft MSRC CVRF v3.0 JSON):%b\n' "$C_YELLOW" "$C_RESET"
+        printf '     %bBülten Listesi:%b curl -L -H "Accept: application/json" -o updates.json \\\n' "$C_CYAN" "$C_RESET"
+        printf '                      https://api.msrc.microsoft.com/cvrf/v3.0/updates\n'
+        printf '     %bAylık Bülten  :%b curl -L -H "Accept: application/json" -o 2026-Dec.json \\\n' "$C_CYAN" "$C_RESET"
+        printf '                      https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec\n'
+        printf '     (2026-Dec yerine updates.json içindeki istediğiniz YYYY-Ay kodunu yazabilirsiniz)\n\n'
+
+        printf '  %b3) 3. Parti Servisler (NIST NVD API v2.0 JSON):%b\n' "$C_YELLOW" "$C_RESET"
+        printf '     %bÖrnek (NGINX)  :%b curl -L -o cpe_f5_nginx.json \\\n' "$C_CYAN" "$C_RESET"
+        printf '       "https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=cpe:2.3:a:f5:nginx&resultsPerPage=40"\n'
+        printf '     %bÖrnek (OpenSSH):%b curl -L -o cpe_openbsd_openssh.json \\\n' "$C_CYAN" "$C_RESET"
+        printf '       "https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=cpe:2.3:a:openbsd:openssh&resultsPerPage=40"\n\n'
+
+        printf '  %b4) Windows Güncelleme KB Paketleri (.msu / .cab):%b\n' "$C_YELLOW" "$C_RESET"
+        printf '     Tarayıcıda https://www.catalog.update.microsoft.com/Search.aspx?q=KBxxxxxxx açın,\n'
+        printf '     sisteminize uygun .msu/.cab paketini indirip [2] ile içe aktarın.\n\n'
+
+        printf '  %bNASIL İÇE AKTARILIR?%b İndirdiğiniz tüm dosyaları tek bir klasöre (ör. /tmp/cveler)\n' "$C_GREEN" "$C_RESET"
+        printf '  koyup %b[2]%b seçeneğine verin — Sk-Checker dosya türünü otomatik tanıyıp indeksler!\n' "$C_YELLOW" "$C_RESET"
+        printf '  Sonra tararken %b[3] Yerel / Manuel CVE Deposu%b seçin (veya DMZ sunucusuyla dağıtın).\n\n' "$C_CYAN" "$C_RESET"
+    fi
+    printf '%b%s%b\n\n' "$C_CYAN" "$line" "$C_RESET"
+}
+
+prompt_linux_manual_cve_import() {
+    if ! has_cmd python3; then
+        if is_en; then
+            printf '  %b[ERROR] python3 is required to import and index CVE files.%b\n\n' "$C_RED" "$C_RESET"
+        else
+            printf '  %b[HATA] CVE dosyalarını içe aktarmak ve indekslemek için python3 gereklidir.%b\n\n' "$C_RED" "$C_RESET"
+        fi
+        return 1
+    fi
+
+    if is_en; then
+        printf '  %bEnter path to CVE file, folder, or offline bundle (.json / .zip / .tar.gz / .msu / folder)%b\n' "$C_GRAY" "$C_RESET"
+        printf '  %bPath (0 to cancel): %b' "$C_YELLOW" "$C_RESET"
+    else
+        printf '  %bCVE dosyası, klasörü veya paket yolunu girin (.json / .zip / .tar.gz / .msu / klasör)%b\n' "$C_GRAY" "$C_RESET"
+        printf '  %bYol (iptal için 0): %b' "$C_YELLOW" "$C_RESET"
+    fi
+    local raw_p=""
+    IFS= read -r raw_p || return 1
+    raw_p="$(trim_str "$raw_p")"
+    # Sürükle-bırak tırnaklarını temizle
+    raw_p="${raw_p#\"}"; raw_p="${raw_p%\"}"
+    raw_p="${raw_p#\'}"; raw_p="${raw_p%\'}"
+    if [[ -z "$raw_p" || "$raw_p" == "0" ]]; then
+        printf '\n'
+        return 0
+    fi
+
+    printf '\n'
+    python3 "${SK_ROOT_DIR}/modules/dmz_server.py" import \
+        --data-dir "$SK_DMZ_DATA_DIR" \
+        --source "$raw_p" \
+        --lang "${SK_LANG:-tr}" || true
+    printf '\n'
+}
+
+prompt_linux_add_custom_cve() {
+    if ! has_cmd python3; then
+        if is_en; then printf '  %b[ERROR] python3 is required.%b\n\n' "$C_RED" "$C_RESET"; else printf '  %b[HATA] python3 gereklidir.%b\n\n' "$C_RED" "$C_RESET"; fi
+        return 1
+    fi
+
+    if is_en; then
+        printf '  %bSELECT CUSTOM CVE TARGET TYPE:%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b[1] Linux / Container Package CVE (OSV)%b\n' "$C_GREEN" "$C_RESET"
+        printf '  %b[2] Windows OS CVE + KB Advisory  (MSRC)%b\n' "$C_CYAN" "$C_RESET"
+        printf '  %b[3] 3rd-Party Service CVE         (NVD CPE)%b\n' "$C_WHITE" "$C_RESET"
+        printf '  %b[0] Cancel%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        printf '  %bYour choice (0-3): %b' "$C_YELLOW" "$C_RESET"
+    else
+        printf '  %bÖZEL CVE HEDEF TÜRÜNÜ SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b[1] Linux / Konteyner Paket CVE'\''si (OSV)%b\n' "$C_GREEN" "$C_RESET"
+        printf '  %b[2] Windows OS CVE + KB Kaydı       (MSRC)%b\n' "$C_CYAN" "$C_RESET"
+        printf '  %b[3] 3. Parti Servis CVE'\''si          (NVD CPE)%b\n' "$C_WHITE" "$C_RESET"
+        printf '  %b[0] İptal%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        printf '  %bSeçiminiz (0-3): %b' "$C_YELLOW" "$C_RESET"
+    fi
+    local t_ch=""
+    IFS= read -r t_ch || return 0
+    t_ch="$(trim_str "$t_ch")"
+    [[ "$t_ch" == "0" || -z "$t_ch" ]] && { printf '\n'; return 0; }
+
+    local cve_id="" sev="Critical" summary=""
+    if is_en; then
+        printf '  %bCVE ID (e.g. CVE-2026-55555): %b' "$C_YELLOW" "$C_RESET"
+    else
+        printf '  %bCVE Kodu (örn. CVE-2026-55555): %b' "$C_YELLOW" "$C_RESET"
+    fi
+    IFS= read -r cve_id || return 0
+    cve_id="$(trim_str "$cve_id")"
+    [[ -z "$cve_id" ]] && { printf '\n'; return 0; }
+
+    if is_en; then
+        printf '  %bSeverity (Critical/Important/Moderate/Low) [Critical]: %b' "$C_YELLOW" "$C_RESET"
+    else
+        printf '  %bÖnem Derecesi (Critical/Important/Moderate/Low) [Critical]: %b' "$C_YELLOW" "$C_RESET"
+    fi
+    local in_sev=""
+    IFS= read -r in_sev || return 0
+    in_sev="$(trim_str "$in_sev")"
+    [[ -n "$in_sev" ]] && sev="$in_sev"
+
+    if is_en; then
+        printf '  %bShort Description / Summary: %b' "$C_YELLOW" "$C_RESET"
+    else
+        printf '  %bKısa Açıklama / Özet: %b' "$C_YELLOW" "$C_RESET"
+    fi
+    IFS= read -r summary || return 0
+    summary="$(trim_str "$summary")"
+
+    case "$t_ch" in
+        1)
+            local eco="" pkg="" fixed=""
+            if is_en; then
+                printf '  %bEcosystem (e.g. Ubuntu:22.04, Debian:12, Alpine:v3.20, Rocky Linux:9): %b' "$C_YELLOW" "$C_RESET"
+            else
+                printf '  %bEkosistem (örn. Ubuntu:22.04, Debian:12, Alpine:v3.20, Rocky Linux:9): %b' "$C_YELLOW" "$C_RESET"
+            fi
+            IFS= read -r eco || return 0; eco="$(trim_str "$eco")"
+            if is_en; then printf '  %bPackage Name (e.g. openssl, nginx): %b' "$C_YELLOW" "$C_RESET"; else printf '  %bPaket Adı (örn. openssl, nginx): %b' "$C_YELLOW" "$C_RESET"; fi
+            IFS= read -r pkg || return 0; pkg="$(trim_str "$pkg")"
+            if is_en; then printf '  %bFixed Version (versions below this are vulnerable, e.g. 3.0.2-0ubuntu1.19): %b' "$C_YELLOW" "$C_RESET"; else printf '  %bDüzeltilmiş Sürüm (bu sürümün altı savunmasız sayılır, örn. 3.0.2-0ubuntu1.19): %b' "$C_YELLOW" "$C_RESET"; fi
+            IFS= read -r fixed || return 0; fixed="$(trim_str "$fixed")"
+            printf '\n'
+            python3 "${SK_ROOT_DIR}/modules/dmz_server.py" add-custom \
+                --data-dir "$SK_DMZ_DATA_DIR" --kind osv \
+                --cve "$cve_id" --ecosystem "$eco" --package "$pkg" --fixed "$fixed" \
+                --severity "$sev" --summary "$summary" --lang "${SK_LANG:-tr}" || true
+            ;;
+        2)
+            local kb="" fbuild="" pname="" cvss="8.8"
+            if is_en; then printf '  %bRemediation KB Number (e.g. KB5048667): %b' "$C_YELLOW" "$C_RESET"; else printf '  %bÇözüm KB Numarası (örn. KB5048667): %b' "$C_YELLOW" "$C_RESET"; fi
+            IFS= read -r kb || return 0; kb="$(trim_str "$kb")"
+            if is_en; then printf '  %bFixed Build (e.g. 10.0.26100.34034, optional): %b' "$C_YELLOW" "$C_RESET"; else printf '  %bHedef Fixed Build (örn. 10.0.26100.34034, isteğe bağlı): %b' "$C_YELLOW" "$C_RESET"; fi
+            IFS= read -r fbuild || return 0; fbuild="$(trim_str "$fbuild")"
+            if is_en; then printf '  %bWindows Product Name (e.g. Windows Server 2025, Windows 11 Version 24H2 for x64-based Systems): %b' "$C_YELLOW" "$C_RESET"; else printf '  %bWindows Ürün Adı (örn. Windows Server 2025, Windows 11 Version 24H2 for x64-based Systems): %b' "$C_YELLOW" "$C_RESET"; fi
+            IFS= read -r pname || return 0; pname="$(trim_str "$pname")"
+            if is_en; then printf '  %bCVSS Score [8.8]: %b' "$C_YELLOW" "$C_RESET"; else printf '  %bCVSS Skoru [8.8]: %b' "$C_YELLOW" "$C_RESET"; fi
+            local in_cvss=""
+            IFS= read -r in_cvss || return 0; in_cvss="$(trim_str "$in_cvss")"
+            [[ -n "$in_cvss" ]] && cvss="$in_cvss"
+            printf '\n'
+            python3 "${SK_ROOT_DIR}/modules/dmz_server.py" add-custom \
+                --data-dir "$SK_DMZ_DATA_DIR" --kind msrc \
+                --cve "$cve_id" --kb "$kb" --fixed-build "$fbuild" --product-name "$pname" \
+                --severity "$sev" --cvss "$cvss" --summary "$summary" --lang "${SK_LANG:-tr}" || true
+            ;;
+        3)
+            local vend="" prod="" fixed="" cvss="8.0"
+            if is_en; then printf '  %bCPE Vendor (e.g. f5, apache, openbsd, postgresql): %b' "$C_YELLOW" "$C_RESET"; else printf '  %bCPE Üretici / Vendor (örn. f5, apache, openbsd, postgresql): %b' "$C_YELLOW" "$C_RESET"; fi
+            IFS= read -r vend || return 0; vend="$(trim_str "$vend")"
+            if is_en; then printf '  %bCPE Product (e.g. nginx, http_server, openssh, postgresql): %b' "$C_YELLOW" "$C_RESET"; else printf '  %bCPE Ürün / Product (örn. nginx, http_server, openssh, postgresql): %b' "$C_YELLOW" "$C_RESET"; fi
+            IFS= read -r prod || return 0; prod="$(trim_str "$prod")"
+            if is_en; then printf '  %bFixed Version (versionEndExcluding, e.g. 1.27.4): %b' "$C_YELLOW" "$C_RESET"; else printf '  %bDüzeltilmiş Sürüm (bu sürümün altı savunmasız, örn. 1.27.4): %b' "$C_YELLOW" "$C_RESET"; fi
+            IFS= read -r fixed || return 0; fixed="$(trim_str "$fixed")"
+            if is_en; then printf '  %bCVSS Score [8.0]: %b' "$C_YELLOW" "$C_RESET"; else printf '  %bCVSS Skoru [8.0]: %b' "$C_YELLOW" "$C_RESET"; fi
+            local in_cvss=""
+            IFS= read -r in_cvss || return 0; in_cvss="$(trim_str "$in_cvss")"
+            [[ -n "$in_cvss" ]] && cvss="$in_cvss"
+            printf '\n'
+            python3 "${SK_ROOT_DIR}/modules/dmz_server.py" add-custom \
+                --data-dir "$SK_DMZ_DATA_DIR" --kind nvd \
+                --cve "$cve_id" --vendor "$vend" --product "$prod" --fixed "$fixed" \
+                --severity "$sev" --cvss "$cvss" --summary "$summary" --lang "${SK_LANG:-tr}" || true
+            ;;
+    esac
+    printf '\n'
+}
+
+prompt_linux_export_offline_bundle() {
+    if ! has_cmd python3; then
+        if is_en; then printf '  %b[ERROR] python3 is required.%b\n\n' "$C_RED" "$C_RESET"; else printf '  %b[HATA] python3 gereklidir.%b\n\n' "$C_RED" "$C_RESET"; fi
+        return 1
+    fi
+    local def_out="${SK_ROOT_DIR}/downloads/sk-checker-offline-cve-$(date +%Y%m%d).tar.gz"
+    if is_en; then
+        printf '  %bOutput archive path (.tar.gz or .zip) [%s]: %b' "$C_YELLOW" "$def_out" "$C_RESET"
+    else
+        printf '  %bÇıktı arşiv yolu (.tar.gz veya .zip) [%s]: %b' "$C_YELLOW" "$def_out" "$C_RESET"
+    fi
+    local out_p=""
+    IFS= read -r out_p || return 0
+    out_p="$(trim_str "$out_p")"
+    [[ -z "$out_p" ]] && out_p="$def_out"
+    printf '\n'
+    python3 "${SK_ROOT_DIR}/modules/dmz_server.py" export \
+        --data-dir "$SK_DMZ_DATA_DIR" \
+        --output "$out_p" \
+        --lang "${SK_LANG:-tr}" || true
+    printf '\n'
+}
+
+run_linux_manual_cve_menu() {
+    local line="========================================================================"
+    while true; do
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        if is_en; then
+            printf '%b       MANUAL CVE IMPORT, CUSTOM CVE & OFFLINE DOWNLOAD GUIDE           %b\n' "$C_WHITE" "$C_RESET"
+        else
+            printf '%b       MANUEL CVE EKLEME, İÇE AKTARMA VE ÇEVRİMDIŞI İNDİRME REHBERİ     %b\n' "$C_WHITE" "$C_RESET"
+        fi
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        if has_cmd python3 && [[ -d "$SK_DMZ_DATA_DIR" ]]; then
+            python3 "${SK_ROOT_DIR}/modules/dmz_server.py" status --data-dir "$SK_DMZ_DATA_DIR" 2>/dev/null | sed 's/^/  /' || true
+        else
+            if is_en; then
+                printf '  %bLocal Repository : Empty (%s)%b\n' "$C_DARKGRAY" "$SK_DMZ_DATA_DIR" "$C_RESET"
+            else
+                printf '  %bYerel CVE Deposu : Boş (%s)%b\n' "$C_DARKGRAY" "$SK_DMZ_DATA_DIR" "$C_RESET"
+            fi
+        fi
+        printf '%b  --------------------------------------------------------------------%b\n' "$C_DARKGRAY" "$C_RESET"
+        if is_en; then
+            printf '  %b[1] How to Download CVE Databases Manually? (Step-by-Step Guide & URLs)%b\n' "$C_CYAN" "$C_RESET"
+            printf '  %b[2] Import Downloaded CVE File / Folder / Bundle (Auto-Detect)%b\n' "$C_GREEN" "$C_RESET"
+            printf '  %b[3] Add Single Custom CVE Manually (Linux/OSV, Windows/MSRC, 3rd-Party/NVD)%b\n' "$C_WHITE" "$C_RESET"
+            printf '  %b[4] Show Detailed Local CVE Repository Status%b\n' "$C_WHITE" "$C_RESET"
+            printf '  %b[5] Export Portable Offline CVE Bundle (.tar.gz / .zip)%b\n' "$C_YELLOW" "$C_RESET"
+            printf '  %b[0] Back%b\n\n' "$C_DARKGRAY" "$C_RESET"
+            printf '  %bYour choice (0-5): %b' "$C_YELLOW" "$C_RESET"
+        else
+            printf '  %b[1] CVE Dosyaları Nasıl İndirilir? (Adım Adım Rehber & Resmi Linkler)%b\n' "$C_CYAN" "$C_RESET"
+            printf '  %b[2] İndirilen CVE Dosyasını / Klasörünü / Paketini İçe Aktar (Otomatik Tanıma)%b\n' "$C_GREEN" "$C_RESET"
+            printf '  %b[3] Tekil Özel CVE Kaydını Elle Ekle (Linux/OSV, Windows/MSRC, 3. Parti/NVD)%b\n' "$C_WHITE" "$C_RESET"
+            printf '  %b[4] Yerel CVE Deposu Katalog Durumunu Göster%b\n' "$C_WHITE" "$C_RESET"
+            printf '  %b[5] Çevrimdışı Taşınabilir CVE Paketi Dışa Aktar (.tar.gz / .zip)%b\n' "$C_YELLOW" "$C_RESET"
+            printf '  %b[0] Geri%b\n\n' "$C_DARKGRAY" "$C_RESET"
+            printf '  %bSeçiminiz (0-5): %b' "$C_YELLOW" "$C_RESET"
+        fi
+
+        local mc=""
+        IFS= read -r mc || return 0
+        mc="$(trim_str "$mc")"
+        printf '\n'
+        case "$mc" in
+            1) show_linux_cve_download_guide ;;
+            2) prompt_linux_manual_cve_import ;;
+            3) prompt_linux_add_custom_cve ;;
+            4)
+                if has_cmd python3; then
+                    python3 "${SK_ROOT_DIR}/modules/dmz_server.py" status --data-dir "$SK_DMZ_DATA_DIR" | sed 's/^/  /' || true
+                else
+                    printf '  python3 not found.\n'
+                fi
+                printf '\n'
+                ;;
+            5) prompt_linux_export_offline_bundle ;;
+            0) return 0 ;;
+            *)
+                if is_en; then
+                    printf '  %bPlease enter a value between 0 and 5.%b\n\n' "$C_RED" "$C_RESET"
+                else
+                    printf '  %bLütfen 0 ile 5 arasında bir değer girin.%b\n\n' "$C_RED" "$C_RESET"
                 fi
                 ;;
         esac

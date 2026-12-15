@@ -43,7 +43,7 @@ function Find-CatalogUpdateEntry {
 
     Enable-CatalogTls12
     $normalizedKb = if ($KbNumber -match '^KB') { $KbNumber.ToUpperInvariant() } else { "KB$KbNumber" }
-    $isDmz = ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
+    $isDmz = ($env:SK_NET_MODE -in @('dmz', 'local_manual') -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
     $searchUrl = if ($isDmz) {
         "$($env:SK_DMZ_URL.TrimEnd('/'))/api/v1/catalog/search?q=$([System.Uri]::EscapeDataString($normalizedKb))"
     }
@@ -59,7 +59,14 @@ function Find-CatalogUpdateEntry {
     }
 
     Write-Verbose "Microsoft Update Catalog aranıyor: $searchUrl"
-    $response = Invoke-WebRequest -Uri $searchUrl -Headers $headers -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+    $prevProgCat = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        $response = Invoke-WebRequest -Uri $searchUrl -Headers $headers -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+    }
+    finally {
+        $ProgressPreference = $prevProgCat
+    }
     $html = $response.Content
 
     # <a ... onclick='goToDetails("GUID")' ...>Başlık</a> kalıplarını yakala
@@ -158,7 +165,7 @@ function Get-CatalogDownloadUrls {
     )
 
     Enable-CatalogTls12
-    $isDmz = ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
+    $isDmz = ($env:SK_NET_MODE -in @('dmz', 'local_manual') -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
     if ($isDmz) {
         $dmzUrl = "$($env:SK_DMZ_URL.TrimEnd('/'))/api/v1/catalog/download-urls"
         $dmzHeaders = @{
@@ -170,7 +177,14 @@ function Get-CatalogDownloadUrls {
         }
         $dmzBody = (@{ updateId = $UpdateId } | ConvertTo-Json -Compress)
         Write-Verbose "DMZ Catalog indirme bağlantısı isteniyor (UpdateID: $UpdateId)..."
-        $dmzResp = Invoke-WebRequest -Uri $dmzUrl -Method Post -ContentType 'application/json' -Body $dmzBody -Headers $dmzHeaders -UseBasicParsing -TimeoutSec 45 -ErrorAction Stop
+        $prevProgDmzCat = $ProgressPreference
+        $ProgressPreference = 'SilentlyContinue'
+        try {
+            $dmzResp = Invoke-WebRequest -Uri $dmzUrl -Method Post -ContentType 'application/json' -Body $dmzBody -Headers $dmzHeaders -UseBasicParsing -TimeoutSec 45 -ErrorAction Stop
+        }
+        finally {
+            $ProgressPreference = $prevProgDmzCat
+        }
         $dmzDoc = $dmzResp.Content | ConvertFrom-Json
         $dmzUrls = if ($dmzDoc -and $dmzDoc.PSObject.Properties['urls'] -and $dmzDoc.urls) { @($dmzDoc.urls) } else { @() }
         $msuDmz = @($dmzUrls | Where-Object { $_ -match '\.msu$' })
@@ -189,7 +203,14 @@ function Get-CatalogDownloadUrls {
     }
 
     Write-Verbose "Catalog indirme bağlantısı isteniyor (UpdateID: $UpdateId)..."
-    $resp = Invoke-WebRequest -Uri $dialogUrl -Method Post -Body $body -Headers $headers -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+    $prevProgDlg = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        $resp = Invoke-WebRequest -Uri $dialogUrl -Method Post -Body $body -Headers $headers -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+    }
+    finally {
+        $ProgressPreference = $prevProgDlg
+    }
     $content = $resp.Content.Replace('www.download.windowsupdate', 'download.windowsupdate')
 
     $urlMatches = [regex]::Matches($content, 'https?://[^\s<>''"]+\.(?:msu|cab)', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
@@ -487,7 +508,7 @@ function Install-CatalogKbUpdates {
                     else { Write-Host ("      Önbellek : Dosya zaten indirilmiş -> {0}" -f $destPath) -ForegroundColor DarkGray }
                 }
                 else {
-                    $isDmzFile = ($env:SK_NET_MODE -eq 'dmz' -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
+                    $isDmzFile = ($env:SK_NET_MODE -in @('dmz', 'local_manual') -and -not [string]::IsNullOrWhiteSpace($env:SK_DMZ_URL))
                     $dlUri = $fileUrl
                     $dlHeaders = @{ 'User-Agent' = 'SkUpdater/3.0' }
                     if ($isDmzFile) {
