@@ -781,17 +781,267 @@ run_linux_dmz_sync_cli() {
         return 1
     fi
 
+    local skip_msrc=0
+    local skip_osv=0
+    local skip_nvd=0
+    [[ "${DMZ_SRV_SYNC_NVD:-1}" == "0" ]] && skip_nvd=1
+    local msrc_months="${DMZ_SRV_MSRC_MONTHS:-12}"
+    local osv_ecos="${DMZ_SRV_OSV_ECOSYSTEMS:-Ubuntu,Debian,Alpine,AlmaLinux,Rocky Linux,Red Hat,SUSE,openSUSE}"
+    local nvd_scope="all"
+
+    local prof
+    prof="$(printf '%s' "${OPT_DMZ_PROFILE:-}" | tr '[:upper:]' '[:lower:]')"
+    case "$prof" in
+        windows-fast|windowsfast)
+            skip_msrc=0; skip_osv=1; skip_nvd=1; msrc_months=3 ;;
+        windows)
+            skip_msrc=0; skip_osv=1; skip_nvd=0; msrc_months=12; nvd_scope="windows" ;;
+        linux-fast|linuxfast)
+            skip_msrc=1; skip_osv=0; skip_nvd=1 ;;
+        linux)
+            skip_msrc=1; skip_osv=0; skip_nvd=0; nvd_scope="linux" ;;
+        nvd-core|nvdcore)
+            skip_msrc=1; skip_osv=1; skip_nvd=0; nvd_scope="core" ;;
+        all)
+            skip_msrc=0; skip_osv=0; skip_nvd=0; nvd_scope="all" ;;
+    esac
+
+    [[ "${OPT_SKIP_MSRC:-0}" -eq 1 ]] && skip_msrc=1
+    [[ "${OPT_SKIP_OSV:-0}" -eq 1 ]] && skip_osv=1
+    [[ "${OPT_SKIP_NVD:-0}" -eq 1 ]] && skip_nvd=1
+    [[ -n "${OPT_MSRC_MONTHS:-}" ]] && msrc_months="$OPT_MSRC_MONTHS"
+    [[ -n "${OPT_OSV_ECOSYSTEMS:-}" ]] && osv_ecos="$OPT_OSV_ECOSYSTEMS"
+    [[ -n "${OPT_NVD_SCOPE:-}" ]] && nvd_scope="$OPT_NVD_SCOPE"
+
+    # İnteraktif seçmeli sihirbaz tarafından geçirilen açık geçersiz kılmalar
+    [[ -n "${DMZ_OVR_SKIP_MSRC:-}" ]] && skip_msrc="$DMZ_OVR_SKIP_MSRC"
+    [[ -n "${DMZ_OVR_SKIP_OSV:-}" ]] && skip_osv="$DMZ_OVR_SKIP_OSV"
+    [[ -n "${DMZ_OVR_SKIP_NVD:-}" ]] && skip_nvd="$DMZ_OVR_SKIP_NVD"
+    [[ -n "${DMZ_OVR_MSRC_MONTHS:-}" ]] && msrc_months="$DMZ_OVR_MSRC_MONTHS"
+    [[ -n "${DMZ_OVR_OSV_ECOS:-}" ]] && osv_ecos="$DMZ_OVR_OSV_ECOS"
+    [[ -n "${DMZ_OVR_NVD_SCOPE:-}" ]] && nvd_scope="$DMZ_OVR_NVD_SCOPE"
+
     mkdir -p "$SK_DMZ_DATA_DIR" 2>/dev/null || true
     local cmd=( python3 "${SK_ROOT_DIR}/modules/dmz_server.py" sync
         --data-dir "$SK_DMZ_DATA_DIR"
-        --msrc-months "${DMZ_SRV_MSRC_MONTHS:-12}"
-        --osv-ecosystems "${DMZ_SRV_OSV_ECOSYSTEMS:-Ubuntu,Debian,Alpine,AlmaLinux,Rocky Linux,Red Hat,SUSE,openSUSE}"
+        --msrc-months "$msrc_months"
+        --osv-ecosystems "$osv_ecos"
+        --nvd-scope "$nvd_scope"
         --lang "${SK_LANG:-tr}"
     )
-    [[ "${DMZ_SRV_SYNC_NVD:-1}" == "0" ]] && cmd+=( --skip-nvd )
+    [[ "$skip_msrc" -eq 1 ]] && cmd+=( --skip-msrc )
+    [[ "$skip_osv" -eq 1 ]] && cmd+=( --skip-osv )
+    [[ "$skip_nvd" -eq 1 ]] && cmd+=( --skip-nvd )
     [[ -n "${DMZ_SRV_NVD_API_KEY:-}" ]] && cmd+=( --nvd-api-key "$DMZ_SRV_NVD_API_KEY" )
 
     "${cmd[@]}"
+}
+
+prompt_linux_select_osv_ecosystems() {
+    DMZ_SELECTED_OSV_ECOS=""
+    local all_ecos=( "Ubuntu" "Debian" "Alpine" "AlmaLinux" "Rocky Linux" "Red Hat" "SUSE" "openSUSE" )
+    if is_en; then
+        printf '  %bSELECT LINUX / CONTAINER DISTROS (OSV.dev):%b\n' "$C_YELLOW" "$C_RESET"
+        printf '    [1] Ubuntu      [2] Debian      [3] Alpine      [4] AlmaLinux\n'
+        printf '    [5] Rocky Linux [6] Red Hat     [7] SUSE        [8] openSUSE\n'
+        printf '    [A] All 8 distros  |  [0] Cancel\n'
+        printf '  %bEnter numbers separated by comma (e.g. 1,3) or A [1,2,3]: %b' "$C_YELLOW" "$C_RESET"
+    else
+        printf '  %bLİNUX / KONTEYNER DAĞITIMLARINI SEÇİN (OSV.dev):%b\n' "$C_YELLOW" "$C_RESET"
+        printf '    [1] Ubuntu      [2] Debian      [3] Alpine      [4] AlmaLinux\n'
+        printf '    [5] Rocky Linux [6] Red Hat     [7] SUSE        [8] openSUSE\n'
+        printf '    [A] Tümü (8 dağıtım)  |  [0] İptal\n'
+        printf '  %bVirgülle numara girin (ör. 1,3) veya A [1,2,3]: %b' "$C_YELLOW" "$C_RESET"
+    fi
+    local raw=""
+    IFS= read -r raw || return 1
+    raw="$(trim_str "$raw")"
+    [[ -z "$raw" ]] && raw="1,2,3"
+    local up
+    up="$(printf '%s' "$raw" | tr '[:lower:]' '[:upper:]')"
+    [[ "$up" == "0" ]] && return 1
+    if [[ "$up" == "A" || "$up" == "ALL" || "$up" == "T" || "$up" == "TUMU" || "$up" == "TÜMÜ" || "$raw" == "tümü" || "$up" == "TüMü" ]]; then
+        DMZ_SELECTED_OSV_ECOS="Ubuntu,Debian,Alpine,AlmaLinux,Rocky Linux,Red Hat,SUSE,openSUSE"
+        return 0
+    fi
+
+    local picked=""
+    local tok=""
+    local IFS_OLD="$IFS"
+    IFS=','
+    for tok in $raw; do
+        tok="$(printf '%s' "$tok" | tr -d '[:space:]')"
+        if [[ "$tok" =~ ^[1-8]$ ]]; then
+            local name="${all_ecos[$((tok-1))]}"
+            case ",${picked}," in
+                *",${name},"*) ;;
+                *) picked="${picked:+${picked},}${name}" ;;
+            esac
+        fi
+    done
+    IFS="$IFS_OLD"
+
+    if [[ -z "$picked" ]]; then
+        if is_en; then printf '  %b[WARN] No valid distro selected.%b\n' "$C_RED" "$C_RESET"
+        else printf '  %b[UYARI] Geçerli bir dağıtım seçilmedi.%b\n' "$C_RED" "$C_RESET"; fi
+        return 1
+    fi
+    DMZ_SELECTED_OSV_ECOS="$picked"
+    return 0
+}
+
+prompt_linux_select_nvd_scope() {
+    DMZ_SELECTED_NVD_SCOPE=""
+    if is_en; then
+        printf '  %bSELECT 3RD-PARTY NVD CATALOG SCOPE:%b\n' "$C_YELLOW" "$C_RESET"
+        printf '    [1] Core Server Services  (10 products, ~1 min without API key)\n'
+        printf '    [2] Linux & Containers    (33 products, ~3.5 min without API key)\n'
+        printf '    [3] Windows 3rd-Party     (26 products, ~2.5 min without API key)\n'
+        printf '    [4] All Products          (52 products, ~5.5 min without API key)\n'
+        printf '    [0] Cancel\n'
+        printf '  %bYour choice (0-4) [1]: %b' "$C_YELLOW" "$C_RESET"
+    else
+        printf '  %b3. PARTİ NVD KATALOG KAPSAMINI SEÇİN:%b\n' "$C_YELLOW" "$C_RESET"
+        printf '    [1] Temel Sunucu Servisleri (10 ürün, API key olmadan ~1 dk)\n'
+        printf '    [2] Linux & Konteyner       (33 ürün, API key olmadan ~3.5 dk)\n'
+        printf '    [3] Windows 3. Parti        (26 ürün, API key olmadan ~2.5 dk)\n'
+        printf '    [4] Tümü                    (52 ürün, API key olmadan ~5.5 dk)\n'
+        printf '    [0] İptal\n'
+        printf '  %bSeçiminiz (0-4) [1]: %b' "$C_YELLOW" "$C_RESET"
+    fi
+    local sc=""
+    IFS= read -r sc || return 1
+    sc="$(trim_str "$sc")"
+    [[ -z "$sc" ]] && sc="1"
+    case "$sc" in
+        1) DMZ_SELECTED_NVD_SCOPE="core" ;;
+        2) DMZ_SELECTED_NVD_SCOPE="linux" ;;
+        3) DMZ_SELECTED_NVD_SCOPE="windows" ;;
+        4) DMZ_SELECTED_NVD_SCOPE="all" ;;
+        0) return 1 ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
+run_linux_selective_cve_download() {
+    local line="========================================================================"
+    printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+    if is_en; then
+        printf '%b         OFFLINE CVE DOWNLOAD OPTIONS (FAST / SELECTIVE)                %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '  %b[1] Windows OS Only - Fast    (MSRC last 3 months, no NVD)  [~5-15s]%b\n' "$C_GREEN" "$C_RESET"
+        printf '  %b[2] Windows OS Only - Full    (MSRC 12 months + Win NVD)    [~2-3m]%b\n' "$C_WHITE" "$C_RESET"
+        printf '  %b[3] Linux / Containers Only   (Pick distros, no NVD)        [~15-90s]%b\n' "$C_CYAN" "$C_RESET"
+        printf '  %b[4] Windows + Selected Linux  (Fast: 3m MSRC + picked OSV)  [~30-120s]%b\n' "$C_CYAN" "$C_RESET"
+        printf '  %b[5] 3rd-Party Services Only   (NVD API v2.0 - pick scope)   [~1-5m]%b\n' "$C_WHITE" "$C_RESET"
+        printf '  %b[6] Custom Selection          (Choose MSRC / OSV / NVD each)%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b[7] Download All              (Saved DMZ config: full sync) [~5-10m]%b\n' "$C_DARKGRAY" "$C_RESET"
+        printf '  %b[0] Back / Cancel%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        printf '  %bYour choice (0-7): %b' "$C_YELLOW" "$C_RESET"
+    else
+        printf '%b         ÇEVRİMDIŞI CVE İNDİRME SEÇENEKLERİ (HIZLI / SEÇMELİ)           %b\n' "$C_WHITE" "$C_RESET"
+        printf '%b%s%b\n' "$C_CYAN" "$line" "$C_RESET"
+        printf '  %b[1] Sadece Windows OS - Hızlı (MSRC son 3 ay, NVD yok)      [~5-15 sn]%b\n' "$C_GREEN" "$C_RESET"
+        printf '  %b[2] Sadece Windows OS - Tam   (MSRC 12 ay + Win NVD)        [~2-3 dk]%b\n' "$C_WHITE" "$C_RESET"
+        printf '  %b[3] Sadece Linux / Konteyner  (Dağıtım seçimi, NVD yok)     [~15-90 sn]%b\n' "$C_CYAN" "$C_RESET"
+        printf '  %b[4] Windows + Seçili Linux    (Hızlı: 3 ay MSRC + OSV)      [~30-120 sn]%b\n' "$C_CYAN" "$C_RESET"
+        printf '  %b[5] Sadece 3. Parti Servisler (NVD API v2.0 - kapsam seç)   [~1-5 dk]%b\n' "$C_WHITE" "$C_RESET"
+        printf '  %b[6] Özel Seçim                (MSRC / OSV / NVD tek tek seç)%b\n' "$C_YELLOW" "$C_RESET"
+        printf '  %b[7] Tümünü İndir              (Kayıtlı DMZ ayarları: tam)   [~5-10 dk]%b\n' "$C_DARKGRAY" "$C_RESET"
+        printf '  %b[0] Geri / İptal%b\n\n' "$C_DARKGRAY" "$C_RESET"
+        printf '  %bSeçiminiz (0-7): %b' "$C_YELLOW" "$C_RESET"
+    fi
+
+    local sel=""
+    IFS= read -r sel || return 0
+    sel="$(trim_str "$sel")"
+    printf '\n'
+
+    local o_msrc="" o_osv="" o_nvd="" o_months="" o_ecos="" o_scope=""
+    case "$sel" in
+        1)
+            o_msrc=0; o_osv=1; o_nvd=1; o_months=3 ;;
+        2)
+            o_msrc=0; o_osv=1; o_nvd=0; o_months=12; o_scope="windows" ;;
+        3)
+            prompt_linux_select_osv_ecosystems || { printf '\n'; return 0; }
+            o_msrc=1; o_osv=0; o_nvd=1; o_ecos="$DMZ_SELECTED_OSV_ECOS" ;;
+        4)
+            prompt_linux_select_osv_ecosystems || { printf '\n'; return 0; }
+            o_msrc=0; o_osv=0; o_nvd=1; o_months=3; o_ecos="$DMZ_SELECTED_OSV_ECOS" ;;
+        5)
+            prompt_linux_select_nvd_scope || { printf '\n'; return 0; }
+            o_msrc=1; o_osv=1; o_nvd=0; o_scope="$DMZ_SELECTED_NVD_SCOPE" ;;
+        6)
+            o_msrc=1; o_osv=1; o_nvd=1
+            local ans=""
+            if is_en; then printf '  %bDownload Windows MSRC CVRF? (Y/N) [N]: %b' "$C_YELLOW" "$C_RESET"
+            else printf '  %bWindows MSRC CVRF indirilsin mi? (E/H) [H]: %b' "$C_YELLOW" "$C_RESET"; fi
+            IFS= read -r ans || return 0
+            if [[ "$(printf '%s' "$ans" | tr '[:lower:]' '[:upper:]')" =~ ^(E|EVET|Y|YES)$ ]]; then
+                o_msrc=0
+                if is_en; then printf '  %bHow many recent MSRC months? (1/3/6/12/24) [3]: %b' "$C_YELLOW" "$C_RESET"
+                else printf '  %bSon kaç aylık MSRC bülteni indirilsin? (1/3/6/12/24) [3]: %b' "$C_YELLOW" "$C_RESET"; fi
+                local mn=""
+                IFS= read -r mn || return 0
+                mn="$(trim_str "$mn")"
+                [[ "$mn" =~ ^[0-9]+$ && "$mn" -ge 1 && "$mn" -le 60 ]] && o_months="$mn" || o_months=3
+            fi
+
+            if is_en; then printf '  %bDownload Linux / Container OSV.dev? (Y/N) [Y]: %b' "$C_YELLOW" "$C_RESET"
+            else printf '  %bLinux / Konteyner OSV.dev indirilsin mi? (E/H) [E]: %b' "$C_YELLOW" "$C_RESET"; fi
+            IFS= read -r ans || return 0
+            ans="$(trim_str "$ans")"
+            [[ -z "$ans" ]] && ans="E"
+            if [[ "$(printf '%s' "$ans" | tr '[:lower:]' '[:upper:]')" =~ ^(E|EVET|Y|YES)$ ]]; then
+                if prompt_linux_select_osv_ecosystems; then
+                    o_osv=0; o_ecos="$DMZ_SELECTED_OSV_ECOS"
+                fi
+            fi
+
+            if is_en; then printf '  %bDownload 3rd-Party NVD API v2.0? (Y/N) [N]: %b' "$C_YELLOW" "$C_RESET"
+            else printf '  %b3. Parti NVD API v2.0 indirilsin mi? (E/H) [H]: %b' "$C_YELLOW" "$C_RESET"; fi
+            IFS= read -r ans || return 0
+            if [[ "$(printf '%s' "$ans" | tr '[:lower:]' '[:upper:]')" =~ ^(E|EVET|Y|YES)$ ]]; then
+                if prompt_linux_select_nvd_scope; then
+                    o_nvd=0; o_scope="$DMZ_SELECTED_NVD_SCOPE"
+                fi
+            fi
+
+            if [[ "$o_msrc" -eq 1 && "$o_osv" -eq 1 && "$o_nvd" -eq 1 ]]; then
+                if is_en; then printf '  %b[INFO] No source selected; cancelled.%b\n\n' "$C_YELLOW" "$C_RESET"
+                else printf '  %b[BİLGİ] Hiçbir kaynak seçilmedi; işlem iptal edildi.%b\n\n' "$C_YELLOW" "$C_RESET"; fi
+                return 0
+            fi
+            ;;
+        7) ;;
+        0|"") return 0 ;;
+        *)
+            if is_en; then printf '  %bPlease enter a value between 0 and 7.%b\n\n' "$C_RED" "$C_RESET"
+            else printf '  %bLütfen 0 ile 7 arasında bir değer girin.%b\n\n' "$C_RED" "$C_RESET"; fi
+            return 0
+            ;;
+    esac
+
+    printf '\n'
+    DMZ_OVR_SKIP_MSRC="$o_msrc" \
+    DMZ_OVR_SKIP_OSV="$o_osv" \
+    DMZ_OVR_SKIP_NVD="$o_nvd" \
+    DMZ_OVR_MSRC_MONTHS="$o_months" \
+    DMZ_OVR_OSV_ECOS="$o_ecos" \
+    DMZ_OVR_NVD_SCOPE="$o_scope" \
+        run_linux_dmz_sync_cli || true
+
+    printf '\n'
+    if is_en; then printf '  %bExport downloaded CVEs as a portable offline bundle (.tar.gz/.zip) now? (Y/N) [N]: %b' "$C_YELLOW" "$C_RESET"
+    else printf '  %bİndirilen veriler şimdi taşınabilir çevrimdışı paket (.tar.gz/.zip) olarak dışa aktarılsın mı? (E/H) [H]: %b' "$C_YELLOW" "$C_RESET"; fi
+    local exp_ans=""
+    IFS= read -r exp_ans || return 0
+    if [[ "$(printf '%s' "$exp_ans" | tr '[:lower:]' '[:upper:]')" =~ ^(E|EVET|Y|YES)$ ]]; then
+        printf '\n'
+        prompt_linux_export_offline_bundle
+    fi
 }
 
 run_linux_dmz_serve_cli() {
@@ -1035,7 +1285,7 @@ run_linux_dmz_server_menu() {
 
         if is_en; then
             printf '  %b[1] Configure DMZ Server Settings (Port, Token, MSRC/OSV/NVD)%b\n' "$C_WHITE" "$C_RESET"
-            printf '  %b[2] Download / Sync All CVE Databases Now (Windows + Linux + NVD)%b\n' "$C_GREEN" "$C_RESET"
+            printf '  %b[2] Download / Sync CVE Databases Now (Fast / Selective)%b\n' "$C_GREEN" "$C_RESET"
             printf '  %b[3] Start DMZ HTTP Server (Background Daemon)%b\n' "$C_CYAN" "$C_RESET"
             printf '  %b[4] Stop DMZ HTTP Server%b\n' "$C_YELLOW" "$C_RESET"
             printf '  %b[5] Install / Enable as systemd Service (Auto-Start on Boot)%b\n' "$C_CYAN" "$C_RESET"
@@ -1046,7 +1296,7 @@ run_linux_dmz_server_menu() {
             printf '  %bYour choice (0-8): %b' "$C_YELLOW" "$C_RESET"
         else
             printf '  %b[1] DMZ Sunucu Ayarlarını Yapılandır (Port, Token, MSRC/OSV/NVD)%b\n' "$C_WHITE" "$C_RESET"
-            printf '  %b[2] Tüm CVE Veritabanlarını Şimdi İndir / Güncelle (Win + Linux + NVD)%b\n' "$C_GREEN" "$C_RESET"
+            printf '  %b[2] CVE Veritabanlarını Şimdi İndir / Güncelle (Hızlı / Seçenekli)%b\n' "$C_GREEN" "$C_RESET"
             printf '  %b[3] DMZ HTTP Sunucusunu Başlat (Arka Plan Servisi)%b\n' "$C_CYAN" "$C_RESET"
             printf '  %b[4] DMZ HTTP Sunucusunu Durdur%b\n' "$C_YELLOW" "$C_RESET"
             printf '  %b[5] systemd Servisi Olarak Kur (Açılışta Otomatik Başlasın)%b\n' "$C_CYAN" "$C_RESET"
@@ -1064,7 +1314,7 @@ run_linux_dmz_server_menu() {
             1) configure_linux_dmz_server_wizard ;;
             2)
                 printf '\n'
-                run_linux_dmz_sync_cli || true
+                run_linux_selective_cve_download
                 printf '\n'
                 ;;
             3)
@@ -1121,11 +1371,12 @@ show_linux_cve_download_guide() {
 
         printf '  %bMETHOD A — EASIEST (One-Command Offline Bundle on Any Online PC):%b\n' "$C_GREEN" "$C_RESET"
         printf '%b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
-        printf '  1) On any Internet-connected Linux or Windows machine with Sk-Checker:\n'
-        printf '     %bLinux   :%b ./start.cmd --dmz-sync\n' "$C_CYAN" "$C_RESET"
-        printf '               ./start.cmd --export-cve-bundle sk-offline-cve.tar.gz\n'
-        printf '     %bWindows :%b .\\start.cmd -DmzSync\n' "$C_CYAN" "$C_RESET"
-        printf '               .\\start.cmd -ExportCveBundle sk-offline-cve.zip\n'
+        printf '  1) On any Internet-connected Linux or Windows machine, use menu option %b[6]%b\n' "$C_YELLOW" "$C_RESET"
+        printf '     (Selective Offline Download) to pick only what you need, OR run:\n'
+        printf '     %bFast (Win) :%b ./start.cmd --dmz-sync --dmz-profile windows-fast\n' "$C_CYAN" "$C_RESET"
+        printf '     %bFast (Lin) :%b ./start.cmd --dmz-sync --skip-msrc --skip-nvd --osv-ecosystems "Ubuntu,Alpine"\n' "$C_CYAN" "$C_RESET"
+        printf '     %bFull Sync  :%b ./start.cmd --dmz-sync   (Windows: .\\start.cmd -DmzSync -DmzProfile WindowsFast)\n' "$C_CYAN" "$C_RESET"
+        printf '     %bExport     :%b ./start.cmd --export-cve-bundle sk-offline-cve.tar.gz\n' "$C_CYAN" "$C_RESET"
         printf '  2) Copy that single archive to this offline/DMZ server via USB/SFTP.\n'
         printf '  3) Select %b[2] Import Downloaded CVE File / Folder / Archive%b below.\n\n' "$C_YELLOW" "$C_RESET"
 
@@ -1169,11 +1420,12 @@ show_linux_cve_download_guide() {
 
         printf '  %bYÖNTEM A — EN KOLAY YOL (İnternetli Bir PC'\''de Tek Komutla Paket Oluşturma):%b\n' "$C_GREEN" "$C_RESET"
         printf '%b%s%b\n' "$C_DARKGRAY" "$dash" "$C_RESET"
-        printf '  1) İnterneti olan herhangi bir Linux veya Windows makinede Sk-Checker ile:\n'
-        printf '     %bLinux   :%b ./start.cmd --dmz-sync\n' "$C_CYAN" "$C_RESET"
-        printf '               ./start.cmd --export-cve-bundle sk-offline-cve.tar.gz\n'
-        printf '     %bWindows :%b .\\start.cmd -DmzSync\n' "$C_CYAN" "$C_RESET"
-        printf '               .\\start.cmd -ExportCveBundle sk-offline-cve.zip\n'
+        printf '  1) İnterneti olan herhangi bir Linux veya Windows makinede %b[6]%b seçeneğiyle\n' "$C_YELLOW" "$C_RESET"
+        printf '     (Seçerek Çevrimdışı İndir) yalnızca ihtiyacınız olanları indirin veya:\n'
+        printf '     %bHızlı (Win):%b ./start.cmd --dmz-sync --dmz-profile windows-fast\n' "$C_CYAN" "$C_RESET"
+        printf '     %bHızlı (Lin):%b ./start.cmd --dmz-sync --skip-msrc --skip-nvd --osv-ecosystems "Ubuntu,Alpine"\n' "$C_CYAN" "$C_RESET"
+        printf '     %bTam İndirme:%b ./start.cmd --dmz-sync   (Windows: .\\start.cmd -DmzSync -DmzProfile WindowsFast)\n' "$C_CYAN" "$C_RESET"
+        printf '     %bPaketle    :%b ./start.cmd --export-cve-bundle sk-offline-cve.tar.gz\n' "$C_CYAN" "$C_RESET"
         printf '  2) Oluşan tek arşiv dosyasını USB/SFTP ile bu internetsiz/DMZ sunucuya taşıyın.\n'
         printf '  3) Aşağıdan %b[2] İndirilen CVE Dosyasını / Klasörünü / Paketini İçe Aktar%b seçin.\n\n' "$C_YELLOW" "$C_RESET"
 
@@ -1413,16 +1665,18 @@ run_linux_manual_cve_menu() {
             printf '  %b[3] Add Single Custom CVE Manually (Linux/OSV, Windows/MSRC, 3rd-Party/NVD)%b\n' "$C_WHITE" "$C_RESET"
             printf '  %b[4] Show Detailed Local CVE Repository Status%b\n' "$C_WHITE" "$C_RESET"
             printf '  %b[5] Export Portable Offline CVE Bundle (.tar.gz / .zip)%b\n' "$C_YELLOW" "$C_RESET"
+            printf '  %b[6] Download CVE Databases for Offline Use (Fast / Selective)%b\n' "$C_GREEN" "$C_RESET"
             printf '  %b[0] Back%b\n\n' "$C_DARKGRAY" "$C_RESET"
-            printf '  %bYour choice (0-5): %b' "$C_YELLOW" "$C_RESET"
+            printf '  %bYour choice (0-6): %b' "$C_YELLOW" "$C_RESET"
         else
             printf '  %b[1] CVE Dosyaları Nasıl İndirilir? (Adım Adım Rehber & Resmi Linkler)%b\n' "$C_CYAN" "$C_RESET"
             printf '  %b[2] İndirilen CVE Dosyasını / Klasörünü / Paketini İçe Aktar (Otomatik Tanıma)%b\n' "$C_GREEN" "$C_RESET"
             printf '  %b[3] Tekil Özel CVE Kaydını Elle Ekle (Linux/OSV, Windows/MSRC, 3. Parti/NVD)%b\n' "$C_WHITE" "$C_RESET"
             printf '  %b[4] Yerel CVE Deposu Katalog Durumunu Göster%b\n' "$C_WHITE" "$C_RESET"
             printf '  %b[5] Çevrimdışı Taşınabilir CVE Paketi Dışa Aktar (.tar.gz / .zip)%b\n' "$C_YELLOW" "$C_RESET"
+            printf '  %b[6] Çevrimdışı CVE Veritabanlarını Seçerek İndir (Hızlı / Özel)%b\n' "$C_GREEN" "$C_RESET"
             printf '  %b[0] Geri%b\n\n' "$C_DARKGRAY" "$C_RESET"
-            printf '  %bSeçiminiz (0-5): %b' "$C_YELLOW" "$C_RESET"
+            printf '  %bSeçiminiz (0-6): %b' "$C_YELLOW" "$C_RESET"
         fi
 
         local mc=""
@@ -1442,12 +1696,13 @@ run_linux_manual_cve_menu() {
                 printf '\n'
                 ;;
             5) prompt_linux_export_offline_bundle ;;
+            6) run_linux_selective_cve_download ;;
             0) return 0 ;;
             *)
                 if is_en; then
-                    printf '  %bPlease enter a value between 0 and 5.%b\n\n' "$C_RED" "$C_RESET"
+                    printf '  %bPlease enter a value between 0 and 6.%b\n\n' "$C_RED" "$C_RESET"
                 else
-                    printf '  %bLütfen 0 ile 5 arasında bir değer girin.%b\n\n' "$C_RED" "$C_RESET"
+                    printf '  %bLütfen 0 ile 6 arasında bir değer girin.%b\n\n' "$C_RED" "$C_RESET"
                 fi
                 ;;
         esac

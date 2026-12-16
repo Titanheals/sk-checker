@@ -188,6 +188,20 @@ param(
 
     [switch]$DmzSync,
 
+    [ValidateSet('', 'All', 'WindowsFast', 'Windows', 'LinuxFast', 'Linux', 'NvdCore')]
+    [string]$DmzProfile = '',
+
+    [int]$MsrcMonths = 0,
+
+    [string]$OsvEcosystems = '',
+
+    [ValidateSet('', 'all', 'core', 'windows', 'linux')]
+    [string]$NvdScope = '',
+
+    [switch]$SkipMsrc,
+
+    [switch]$SkipOsv,
+
     [switch]$DmzServe,
 
     [switch]$ManualCveMenu,
@@ -301,7 +315,48 @@ else {
 $runRemoteMode = [bool]($Remote -or ($Targets -and $Targets.Count -gt 0))
 
 if ($DmzSync) {
-    $null = Sync-SkDmzCveRepository -RootDir $rootDir
+    $dmzSyncParams = @{ RootDir = $rootDir }
+    switch ($DmzProfile) {
+        'WindowsFast' {
+            $dmzSyncParams['MsrcMonths'] = 3
+            $dmzSyncParams['SkipOsv'] = $true
+            $dmzSyncParams['SkipNvd'] = $true
+        }
+        'Windows' {
+            $dmzSyncParams['MsrcMonths'] = 12
+            $dmzSyncParams['SkipOsv'] = $true
+            $dmzSyncParams['SkipNvd'] = $false
+            $dmzSyncParams['NvdScope'] = 'windows'
+        }
+        'LinuxFast' {
+            $dmzSyncParams['SkipMsrc'] = $true
+            $dmzSyncParams['SkipNvd'] = $true
+        }
+        'Linux' {
+            $dmzSyncParams['SkipMsrc'] = $true
+            $dmzSyncParams['SkipNvd'] = $false
+            $dmzSyncParams['NvdScope'] = 'linux'
+        }
+        'NvdCore' {
+            $dmzSyncParams['SkipMsrc'] = $true
+            $dmzSyncParams['SkipOsv'] = $true
+            $dmzSyncParams['SkipNvd'] = $false
+            $dmzSyncParams['NvdScope'] = 'core'
+        }
+        'All' {
+            $dmzSyncParams['SkipMsrc'] = $false
+            $dmzSyncParams['SkipOsv'] = $false
+            $dmzSyncParams['SkipNvd'] = $false
+            $dmzSyncParams['NvdScope'] = 'all'
+        }
+    }
+    if ($MsrcMonths -gt 0) { $dmzSyncParams['MsrcMonths'] = $MsrcMonths }
+    if (-not [string]::IsNullOrWhiteSpace($OsvEcosystems)) { $dmzSyncParams['OsvEcosystems'] = $OsvEcosystems }
+    if (-not [string]::IsNullOrWhiteSpace($NvdScope)) { $dmzSyncParams['NvdScope'] = $NvdScope }
+    if ($PSBoundParameters.ContainsKey('SkipMsrc')) { $dmzSyncParams['SkipMsrc'] = [bool]$SkipMsrc }
+    if ($PSBoundParameters.ContainsKey('SkipOsv')) { $dmzSyncParams['SkipOsv'] = [bool]$SkipOsv }
+    if ($PSBoundParameters.ContainsKey('SkipNvd')) { $dmzSyncParams['SkipNvd'] = [bool]$SkipNvd }
+    $null = Sync-SkDmzCveRepository @dmzSyncParams
     exit 0
 }
 

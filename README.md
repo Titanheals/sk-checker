@@ -86,6 +86,7 @@ skchecker/
   - **Otomatik Tür Algılayan İçe Aktarma (`--import-cve` / `-ImportCve`)**: İndirilen `.json`, `.zip`, `.tar.gz`, `.msu`/`.cab` dosyalarını veya tüm klasörü otomatik tanıyarak (MSRC / OSV / NVD / KB / taşınabilir paket) `dmz-data/` içine aktarır ve indeksler.
   - **Elle Tekil Özel CVE Ekleme**: Henüz resmi depoda yer almayan veya özel kurum içi CVE kayıtları form üzerinden (Windows MSRC+KB, Linux/Konteyner OSV veya 3. Parti NVD) eklenebilir.
   - **Taşınabilir Çevrimdışı Paket Dışa Aktarma (`--export-cve-bundle` / `-ExportCveBundle`)**: İnternetli bir makinede `--dmz-sync` / `-DmzSync` sonrası `dmz-data/` deposunu tek bir `.tar.gz` veya `.zip` paketine sıkıştırıp internetsiz sunucuya USB/SFTP ile aktarma.
+  - **Seçerek / Hızlı Çevrimdışı İndirme (DMZ Menüsü `[2]` & Manuel CVE Menüsü `[6]`)**: Tüm veritabanlarını indirmek zorunda kalmadan **Sadece Windows (Hızlı 3 ay / Tam 12 ay)**, **Sadece Linux/Konteyner (numaralı dağıtım seçimi)**, **Windows + Seçili Linux**, **Sadece 3. Parti NVD (`core` / `windows` / `linux` / `all`)** veya **Özel Seçim** ile yalnızca gereken katalogları indirip hemen ardından isteğe bağlı olarak `.zip` / `.tar.gz` paketine dışa aktarabilirsiniz.
 - **İstemci Akışı (Tek Seferlik & Zamanlanmış Görev)**:
   - Hem tek seferlik çalıştırmada hem zamanlanmış görev kurulumunda öncelikle ağ erişim modu sorulur:
     - `[1] Evet — Doğrudan İnternet Erişimi`
@@ -176,8 +177,10 @@ sudo ./start.cmd --schedule
 # DMZ Sunucu Modu (merkezi CVE indirme ve HTTP ayna sunucusu yönetimi)
 sudo ./start.cmd --dmz-server-menu
 
-# Başsız DMZ CVE senkronizasyonu (cron / otomasyon için)
+# Başsız DMZ CVE senkronizasyonu (tam veya hızlı profil/filtre ile)
 ./start.cmd --dmz-sync
+./start.cmd --dmz-sync --dmz-profile windows-fast
+./start.cmd --dmz-sync --skip-msrc --skip-nvd --osv-ecosystems "Ubuntu,Alpine"
 
 # İntranet istemcisini doğrudan belirtilen DMZ sunucusuyla çalıştırma
 sudo ./start.cmd -y --dmz-server 10.10.20.5:8787 --dmz-token "GizliToken"
@@ -255,8 +258,10 @@ sudo ./start.cmd -y --skip-menu --json
 # DMZ Sunucu Modu (merkezi CVE indirme ve Windows HTTP ayna sunucusu yönetimi)
 .\start.cmd -DmzServerMenu
 
-# Başsız DMZ CVE senkronizasyonu (Task Scheduler / otomasyon için)
+# Başsız DMZ CVE senkronizasyonu (tam veya hızlı profil/filtre ile)
 .\start.cmd -DmzSync
+.\start.cmd -DmzSync -DmzProfile WindowsFast
+.\start.cmd -DmzSync -SkipMsrc -SkipNvd -OsvEcosystems 'Ubuntu,Alpine'
 
 # İntranet istemcisini doğrudan belirtilen DMZ sunucusuyla çalıştırma
 .\start.cmd -Yes -DmzServer '10.10.20.5:8787' -DmzToken 'GizliToken'

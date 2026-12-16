@@ -72,6 +72,12 @@ OPT_DMZ_TOKEN=""
 OPT_DIRECT_INTERNET=0
 OPT_DMZ_SERVER_MENU=0
 OPT_DMZ_SYNC=0
+OPT_DMZ_PROFILE=""
+OPT_SKIP_MSRC=0
+OPT_SKIP_OSV=0
+OPT_MSRC_MONTHS=""
+OPT_OSV_ECOSYSTEMS=""
+OPT_NVD_SCOPE=""
 OPT_DMZ_SERVE=0
 OPT_MANUAL_CVE_MENU=0
 OPT_IMPORT_CVE=""
@@ -123,7 +129,12 @@ SEÇENEKLER:
   --dmz-token <TOKEN>         DMZ sunucusu için isteğe bağlı X-Sk-Token kimlik doğrulama anahtarı.
   --direct-internet           Kayıtlı DMZ ayarını yoksayarak doğrudan internet erişimi kullanır.
   --dmz-server-menu           Merkezi DMZ CVE indirme ve HTTP ayna sunucu yönetim menüsünü açar.
-  --dmz-sync                  DMZ sunucusu için tüm CVE veritabanlarını (MSRC+OSV+NVD) indirir/günceller.
+  --dmz-sync                  DMZ/çevrimdışı için CVE veritabanlarını indirir/günceller.
+  --dmz-profile <PROFİL>      Hızlı indirme profili: all|windows-fast|windows|linux-fast|linux|nvd-core.
+  --msrc-months <N>           --dmz-sync için indirilecek son Windows MSRC ay sayısı (ör. 3).
+  --osv-ecosystems <LİSTE>    --dmz-sync için OSV dağıtımları (ör. "Ubuntu,Alpine").
+  --nvd-scope <KAPSAM>        --dmz-sync için NVD kapsamı: all|core|windows|linux.
+  --skip-msrc / --skip-osv    --dmz-sync sırasında MSRC veya OSV indirmesini atlar.
   --dmz-serve                 DMZ HTTP ayna sunucusunu ön planda başlatır (systemd / servis kullanımı).
   --manual-cve                Manuel CVE ekleme, dosyadan içe aktarma ve indirme rehberi menüsünü açar.
   --import-cve <YOL>          İndirilen CVE dosyasını, klasörünü veya paketini dmz-data/ deposuna aktarır.
@@ -195,6 +206,16 @@ parse_args() {
             --direct-internet)      OPT_DIRECT_INTERNET=1 ;;
             --dmz-server-menu)      OPT_DMZ_SERVER_MENU=1 ;;
             --dmz-sync)             OPT_DMZ_SYNC=1 ;;
+            --dmz-profile)
+                shift; OPT_DMZ_PROFILE="${1:-}" ;;
+            --msrc-months)
+                shift; OPT_MSRC_MONTHS="${1:-}" ;;
+            --osv-ecosystems)
+                shift; OPT_OSV_ECOSYSTEMS="${1:-}" ;;
+            --nvd-scope)
+                shift; OPT_NVD_SCOPE="${1:-}" ;;
+            --skip-msrc)            OPT_SKIP_MSRC=1 ;;
+            --skip-osv)             OPT_SKIP_OSV=1 ;;
             --dmz-serve)            OPT_DMZ_SERVE=1 ;;
             --manual-cve)           OPT_MANUAL_CVE_MENU=1 ;;
             --import-cve)

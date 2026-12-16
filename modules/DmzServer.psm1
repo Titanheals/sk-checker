@@ -64,6 +64,34 @@ $script:SkDmzKnownNvdCpes = @(
     @('valvesoftware', 'steam')
 )
 
+$script:SkDmzNvdCoreSet = @(
+    'openbsd:openssh', 'f5:nginx', 'apache:http_server', 'postgresql:postgresql',
+    'mariadb:mariadb', 'oracle:mysql', 'redis:redis', 'docker:docker',
+    'apache:tomcat', 'google:chrome'
+)
+
+$script:SkDmzNvdWinSharedSet = @(
+    'openbsd:openssh', 'f5:nginx', 'apache:http_server', 'postgresql:postgresql',
+    'mariadb:mariadb', 'oracle:mysql', 'apache:tomcat'
+)
+
+function Get-SkDmzNvdCpesForScope {
+    param([string]$Scope = 'all')
+    $sc = if ([string]::IsNullOrWhiteSpace($Scope)) { 'all' } else { $Scope.Trim().ToLowerInvariant() }
+    if ($sc -eq 'core') {
+        return @($script:SkDmzKnownNvdCpes | Where-Object { $script:SkDmzNvdCoreSet -contains "$($_[0]):$($_[1])" })
+    }
+    if ($sc -eq 'linux') {
+        return @($script:SkDmzKnownNvdCpes[0..32])
+    }
+    if ($sc -eq 'windows') {
+        $shared = @($script:SkDmzKnownNvdCpes[0..32] | Where-Object { $script:SkDmzNvdWinSharedSet -contains "$($_[0]):$($_[1])" })
+        $winOnly = @($script:SkDmzKnownNvdCpes[33..($script:SkDmzKnownNvdCpes.Count - 1)])
+        return @($shared + $winOnly)
+    }
+    return @($script:SkDmzKnownNvdCpes)
+}
+
 $script:SkDmzAllowedCatalogSuffixes = @(
     '.windowsupdate.com',
     '.microsoft.com',
@@ -1127,6 +1155,7 @@ function Sync-SkDmzCveRepository {
         [Parameter(Mandatory = $true)][string]$RootDir,
         [Parameter()][int]$MsrcMonths = 0,
         [Parameter()][string]$OsvEcosystems = '',
+        [Parameter()][ValidateSet('all', 'core', 'windows', 'linux')][string]$NvdScope = 'all',
         [Parameter()][switch]$SkipMsrc,
         [Parameter()][switch]$SkipOsv,
         [Parameter()][switch]$SkipNvd
@@ -1136,11 +1165,15 @@ function Sync-SkDmzCveRepository {
     $cfg = Get-SkDmzServerConfig -RootDir $RootDir
     if ($MsrcMonths -le 0) { $MsrcMonths = $cfg.MsrcMonths }
     if ([string]::IsNullOrWhiteSpace($OsvEcosystems)) { $OsvEcosystems = $cfg.OsvEcosystems }
-    if (-not $cfg.SyncNvd) { $SkipNvd = $true }
+    if (-not $PSBoundParameters.ContainsKey('SkipNvd') -and -not $cfg.SyncNvd) { $SkipNvd = $true }
 
     $dataDir = Join-Path -Path $RootDir -ChildPath 'dmz-data'
     if (-not (Test-Path -Path $dataDir)) { [void](New-Item -Path $dataDir -ItemType Directory -Force) }
     Enable-DmzTls12
+
+    $prevProgSync = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    try {
 
     # 1. Windows MSRC CVRF v3.0
     if (-not $SkipMsrc) {
@@ -1157,6 +1190,7 @@ function Sync-SkDmzCveRepository {
             $sorted = @($items | Sort-Object -Property @{ Expression = { if ($_.ContainsKey('CurrentReleaseDate')) { [string]$_['CurrentReleaseDate'] } else { '' } }; Descending = $true } | Select-Object -First $MsrcMonths)
 
             $dl = 0; $cached = 0; $failed = 0; $idx = 0
+            $totalSorted = $sorted.Count
             foreach ($it in $sorted) {
                 $idx++
                 $rid = if ($it -is [System.Collections.IDictionary] -and $it.ContainsKey('ID')) { ([string]$it['ID']).Trim() } else { '' }
@@ -1166,14 +1200,16 @@ function Sync-SkDmzCveRepository {
                     $cached++
                     continue
                 }
+                Write-Host ("      -> MSRC [{0}/{1}] {2}... " -f $idx, $totalSorted, $rid) -NoNewline -ForegroundColor Gray
                 try {
                     $cResp = Invoke-WebRequest -Uri "https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/$rid" -Headers @{ 'Accept' = 'application/json'; 'User-Agent' = $script:SkDmzUserAgent } -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
                     [System.IO.File]::WriteAllText($dest, $cResp.Content, $script:Utf8NoBom)
                     $dl++
+                    Write-Host 'OK' -ForegroundColor Green
                 }
                 catch {
                     $failed++
-                    Write-Host ("      [WARN] MSRC {0}: {1}" -f $rid, $_.Exception.Message) -ForegroundColor Yellow
+                    Write-Host ("WARN: {0}" -f $_.Exception.Message) -ForegroundColor Yellow
                 }
             }
             $totMsrc = @(Get-ChildItem -Path $cvrfDir -Filter '*.json' -File -ErrorAction SilentlyContinue).Count
@@ -1269,10 +1305,12 @@ function Sync-SkDmzCveRepository {
         $nvdDir = Join-Path -Path $dataDir -ChildPath 'nvd'
         if (-not (Test-Path -Path $nvdDir)) { [void](New-Item -Path $nvdDir -ItemType Directory -Force) }
         $delayMs = if (-not [string]::IsNullOrWhiteSpace($cfg.NvdApiKey)) { 800 } else { 6200 }
-        Write-Host $(if ($isEn) { "  [*] Syncing 3rd-party NVD API v2.0 CVE catalog ($($script:SkDmzKnownNvdCpes.Count) products)..." } else { "  [*] 3. parti servisler için NVD API v2.0 kataloğu indiriliyor ($($script:SkDmzKnownNvdCpes.Count) ürün)..." }) -ForegroundColor Cyan
+        $cpes = @(Get-SkDmzNvdCpesForScope -Scope $NvdScope)
+        $totalNvdCpes = $cpes.Count
+        Write-Host $(if ($isEn) { "  [*] Syncing 3rd-party NVD API v2.0 CVE catalog ($totalNvdCpes products, scope: $NvdScope)..." } else { "  [*] 3. parti servisler için NVD API v2.0 kataloğu indiriliyor ($totalNvdCpes ürün, kapsam: $NvdScope)..." }) -ForegroundColor Cyan
 
         $dlN = 0; $cN = 0; $fN = 0; $idxN = 0
-        foreach ($pair in $script:SkDmzKnownNvdCpes) {
+        foreach ($pair in $cpes) {
             $idxN++
             $v = $pair[0]; $p = $pair[1]
             $dest = Join-Path -Path $nvdDir -ChildPath ("cpe_{0}_{1}.json" -f (Get-DmzSafeFileName -Text $v), (Get-DmzSafeFileName -Text $p))
@@ -1288,14 +1326,22 @@ function Sync-SkDmzCveRepository {
                 $r = Invoke-WebRequest -Uri $url -Headers $hdrs -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
                 [System.IO.File]::WriteAllText($dest, $r.Content, $script:Utf8NoBom)
                 $dlN++
+                if (($idxN % 5 -eq 0) -or ($idxN -eq $totalNvdCpes)) {
+                    Write-Host ("      -> NVD {0}/{1} ({2}:{3}) OK" -f $idxN, $totalNvdCpes, $v, $p) -ForegroundColor Gray
+                }
             }
             catch {
                 $fN++
             }
-            if ($idxN -lt $script:SkDmzKnownNvdCpes.Count) { Start-Sleep -Milliseconds $delayMs }
+            if ($idxN -lt $totalNvdCpes) { Start-Sleep -Milliseconds $delayMs }
         }
         $totNvd = @(Get-ChildItem -Path $nvdDir -Filter '*.json' -File -ErrorAction SilentlyContinue).Count
         Write-Host $(if ($isEn) { "  [OK] NVD: $totNvd product catalogs ready (new: $dlN, cached: $cN, failed: $fN)" } else { "  [OK] NVD: $totNvd ürün kataloğu hazır (yeni: $dlN, önbellek: $cN, hata: $fN)" }) -ForegroundColor Green
+    }
+
+    }
+    finally {
+        $ProgressPreference = $prevProgSync
     }
 
     $stats = Get-SkDmzCatalogStatus -DataDir $dataDir
@@ -2131,7 +2177,7 @@ function Invoke-WindowsDmzServerMenu {
 
         if ($isEn) {
             Write-Host '  [1] Configure DMZ Server Settings (Port, Token, MSRC/OSV/NVD)' -ForegroundColor White
-            Write-Host '  [2] Download / Sync All CVE Databases Now (Windows + Linux + NVD)' -ForegroundColor Green
+            Write-Host '  [2] Download / Sync CVE Databases Now (Fast / Selective)' -ForegroundColor Green
             Write-Host '  [3] Start DMZ HTTP Server (Background)' -ForegroundColor Cyan
             Write-Host '  [4] Stop DMZ HTTP Server' -ForegroundColor Yellow
             Write-Host '  [5] Configure Windows Firewall Inbound Rule (Required for Remote Clients)' -ForegroundColor Cyan
@@ -2144,7 +2190,7 @@ function Invoke-WindowsDmzServerMenu {
         }
         else {
             Write-Host '  [1] DMZ Sunucu Ayarlarını Yapılandır (Port, Token, MSRC/OSV/NVD)' -ForegroundColor White
-            Write-Host '  [2] Tüm CVE Veritabanlarını Şimdi İndir / Güncelle (Win + Linux + NVD)' -ForegroundColor Green
+            Write-Host '  [2] CVE Veritabanlarını Şimdi İndir / Güncelle (Hızlı / Seçenekli)' -ForegroundColor Green
             Write-Host '  [3] DMZ HTTP Sunucusunu Başlat (Arka Plan)' -ForegroundColor Cyan
             Write-Host '  [4] DMZ HTTP Sunucusunu Durdur' -ForegroundColor Yellow
             Write-Host '  [5] Windows Güvenlik Duvarı Kuralı Ekle (Uzak İstemciler İçin)' -ForegroundColor Cyan
@@ -2201,7 +2247,7 @@ function Invoke-WindowsDmzServerMenu {
                 Write-Host ''
             }
             '2' {
-                Sync-SkDmzCveRepository -RootDir $RootDir | Out-Null
+                Invoke-WindowsSelectiveCveDownload -RootDir $RootDir
                 Write-Host ''
             }
             '3' {
@@ -3010,11 +3056,12 @@ function Show-SkCveDownloadGuide {
         Write-Host ''
         Write-Host '  METHOD A — EASIEST (One-Command Offline Bundle on Any Online PC):' -ForegroundColor Green
         Write-Host $dash -ForegroundColor DarkGray
-        Write-Host '  1) On any Internet-connected Windows or Linux PC with Sk-Checker:' -ForegroundColor White
-        Write-Host '     Windows : .\start.cmd -DmzSync' -ForegroundColor Cyan
-        Write-Host '               .\start.cmd -ExportCveBundle sk-offline-cve.zip' -ForegroundColor Cyan
-        Write-Host '     Linux   : ./start.cmd --dmz-sync' -ForegroundColor Cyan
-        Write-Host '               ./start.cmd --export-cve-bundle sk-offline-cve.tar.gz' -ForegroundColor Cyan
+        Write-Host '  1) On any Internet-connected Windows or Linux PC, pick menu option [6]' -ForegroundColor White
+        Write-Host '     (Selective Offline Download) to choose only what you need, OR run:' -ForegroundColor White
+        Write-Host '     Fast (Win) : .\start.cmd -DmzSync -DmzProfile WindowsFast' -ForegroundColor Cyan
+        Write-Host '     Fast (Lin) : .\start.cmd -DmzSync -SkipMsrc -SkipNvd -OsvEcosystems "Ubuntu,Alpine"' -ForegroundColor Cyan
+        Write-Host '     Full Sync  : .\start.cmd -DmzSync   (Linux: ./start.cmd --dmz-sync --dmz-profile windows-fast)' -ForegroundColor Cyan
+        Write-Host '     Export     : .\start.cmd -ExportCveBundle sk-offline-cve.zip' -ForegroundColor Cyan
         Write-Host '  2) Copy that single archive to this offline/DMZ server via USB/RDP/SFTP.' -ForegroundColor White
         Write-Host '  3) Select [2] Import Downloaded CVE File / Folder / Archive below.' -ForegroundColor Yellow
         Write-Host ''
@@ -3054,11 +3101,12 @@ function Show-SkCveDownloadGuide {
         Write-Host ''
         Write-Host '  YÖNTEM A — EN KOLAY YOL (İnternetli Bir PC''de Tek Komutla Paket Oluşturma):' -ForegroundColor Green
         Write-Host $dash -ForegroundColor DarkGray
-        Write-Host '  1) İnterneti olan herhangi bir Windows veya Linux PC''de Sk-Checker ile:' -ForegroundColor White
-        Write-Host '     Windows : .\start.cmd -DmzSync' -ForegroundColor Cyan
-        Write-Host '               .\start.cmd -ExportCveBundle sk-offline-cve.zip' -ForegroundColor Cyan
-        Write-Host '     Linux   : ./start.cmd --dmz-sync' -ForegroundColor Cyan
-        Write-Host '               ./start.cmd --export-cve-bundle sk-offline-cve.tar.gz' -ForegroundColor Cyan
+        Write-Host '  1) İnterneti olan herhangi bir Windows veya Linux PC''de [6] seçeneğiyle' -ForegroundColor White
+        Write-Host '     (Seçerek Çevrimdışı İndir) yalnızca ihtiyacınız olanları indirin veya:' -ForegroundColor White
+        Write-Host '     Hızlı (Win): .\start.cmd -DmzSync -DmzProfile WindowsFast' -ForegroundColor Cyan
+        Write-Host '     Hızlı (Lin): .\start.cmd -DmzSync -SkipMsrc -SkipNvd -OsvEcosystems "Ubuntu,Alpine"' -ForegroundColor Cyan
+        Write-Host '     Tam İndirme: .\start.cmd -DmzSync   (Linux: ./start.cmd --dmz-sync --dmz-profile windows-fast)' -ForegroundColor Cyan
+        Write-Host '     Paketle    : .\start.cmd -ExportCveBundle sk-offline-cve.zip' -ForegroundColor Cyan
         Write-Host '  2) Oluşan tek arşiv dosyasını USB/RDP/SFTP ile bu internetsiz/DMZ sunucuya taşıyın.' -ForegroundColor White
         Write-Host '  3) Aşağıdan [2] İndirilen CVE Dosyasını / Klasörünü / Paketini İçe Aktar seçin.' -ForegroundColor Yellow
         Write-Host ''
@@ -3097,6 +3145,237 @@ function Show-SkCveDownloadGuide {
     Write-Host ''
 }
 
+function Select-SkOsvEcosystemsPrompt {
+    [CmdletBinding()]
+    param()
+
+    $isEn = ($env:SK_LANG -eq 'en')
+    $allEcos = @($script:SkDmzDefaultOsvEcosystems)
+    if ($isEn) {
+        Write-Host '  SELECT LINUX / CONTAINER DISTROS (OSV.dev):' -ForegroundColor Yellow
+        Write-Host '    [1] Ubuntu      [2] Debian      [3] Alpine      [4] AlmaLinux' -ForegroundColor White
+        Write-Host '    [5] Rocky Linux [6] Red Hat     [7] SUSE        [8] openSUSE' -ForegroundColor White
+        Write-Host '    [A] All 8 distros  |  [0] Cancel' -ForegroundColor DarkGray
+        Write-Host '  Enter numbers separated by comma (e.g. 1,3) or A [1,2,3]: ' -NoNewline -ForegroundColor Yellow
+    }
+    else {
+        Write-Host '  LİNUX / KONTEYNER DAĞITIMLARINI SEÇİN (OSV.dev):' -ForegroundColor Yellow
+        Write-Host '    [1] Ubuntu      [2] Debian      [3] Alpine      [4] AlmaLinux' -ForegroundColor White
+        Write-Host '    [5] Rocky Linux [6] Red Hat     [7] SUSE        [8] openSUSE' -ForegroundColor White
+        Write-Host '    [A] Tümü (8 dağıtım)  |  [0] İptal' -ForegroundColor DarkGray
+        Write-Host '  Virgülle numara girin (ör. 1,3) veya A [1,2,3]: ' -NoNewline -ForegroundColor Yellow
+    }
+
+    $raw = Read-Host
+    if ($null -eq $raw) { return $null }
+    $trim = $raw.Trim()
+    if ([string]::IsNullOrWhiteSpace($trim)) { $trim = '1,2,3' }
+    if ($trim -eq '0') { return $null }
+
+    $up = $trim.ToUpperInvariant()
+    if ($up -in @('A', 'ALL', 'T', 'TUMU', 'TÜMÜ')) {
+        return ($allEcos -join ',')
+    }
+
+    $picked = New-Object 'System.Collections.Generic.List[string]'
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($tok in ($trim -split ',')) {
+        $t = $tok.Trim()
+        if ($t -match '^[1-8]$') {
+            $name = $allEcos[([int]$t) - 1]
+            if ($seen.Add($name)) { $picked.Add($name) }
+        }
+    }
+
+    if ($picked.Count -eq 0) {
+        Write-Host $(if ($isEn) { '  [WARN] No valid distro selected.' } else { '  [UYARI] Geçerli bir dağıtım seçilmedi.' }) -ForegroundColor Red
+        return $null
+    }
+    return ($picked -join ',')
+}
+
+function Select-SkNvdScopePrompt {
+    [CmdletBinding()]
+    param()
+
+    $isEn = ($env:SK_LANG -eq 'en')
+    if ($isEn) {
+        Write-Host '  SELECT 3RD-PARTY NVD CATALOG SCOPE:' -ForegroundColor Yellow
+        Write-Host '    [1] Core Server Services  (10 products, ~1 min without API key)' -ForegroundColor White
+        Write-Host '    [2] Windows 3rd-Party     (26 products, ~2.5 min without API key)' -ForegroundColor White
+        Write-Host '    [3] Linux & Containers    (33 products, ~3.5 min without API key)' -ForegroundColor White
+        Write-Host '    [4] All Products          (52 products, ~5.5 min without API key)' -ForegroundColor DarkGray
+        Write-Host '    [0] Cancel' -ForegroundColor DarkGray
+        Write-Host '  Your choice (0-4) [1]: ' -NoNewline -ForegroundColor Yellow
+    }
+    else {
+        Write-Host '  3. PARTİ NVD KATALOG KAPSAMINI SEÇİN:' -ForegroundColor Yellow
+        Write-Host '    [1] Temel Sunucu Servisleri (10 ürün, API key olmadan ~1 dk)' -ForegroundColor White
+        Write-Host '    [2] Windows 3. Parti        (26 ürün, API key olmadan ~2.5 dk)' -ForegroundColor White
+        Write-Host '    [3] Linux & Konteyner       (33 ürün, API key olmadan ~3.5 dk)' -ForegroundColor White
+        Write-Host '    [4] Tümü                    (52 ürün, API key olmadan ~5.5 dk)' -ForegroundColor DarkGray
+        Write-Host '    [0] İptal' -ForegroundColor DarkGray
+        Write-Host '  Seçiminiz (0-4) [1]: ' -NoNewline -ForegroundColor Yellow
+    }
+
+    $sc = Read-Host
+    if ($null -eq $sc) { return $null }
+    $t = $sc.Trim()
+    if ([string]::IsNullOrWhiteSpace($t)) { $t = '1' }
+    switch ($t) {
+        '1' { return 'core' }
+        '2' { return 'windows' }
+        '3' { return 'linux' }
+        '4' { return 'all' }
+        default { return $null }
+    }
+}
+
+function Invoke-WindowsSelectiveCveDownload {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$RootDir)
+
+    $isEn = ($env:SK_LANG -eq 'en')
+    $line = '=' * 72
+    Write-Host $line -ForegroundColor Cyan
+    if ($isEn) {
+        Write-Host '         OFFLINE CVE DOWNLOAD OPTIONS (FAST / SELECTIVE)                ' -ForegroundColor White
+        Write-Host $line -ForegroundColor Cyan
+        Write-Host '  [1] Windows OS Only - Fast    (MSRC last 3 months, no NVD)  [~5-15s]' -ForegroundColor Green
+        Write-Host '  [2] Windows OS Only - Full    (MSRC 12 months + Win NVD)    [~2-3m]' -ForegroundColor White
+        Write-Host '  [3] Linux / Containers Only   (Pick distros, no NVD)        [~15-90s]' -ForegroundColor Cyan
+        Write-Host '  [4] Windows + Selected Linux  (Fast: 3m MSRC + picked OSV)  [~30-120s]' -ForegroundColor Cyan
+        Write-Host '  [5] 3rd-Party Services Only   (NVD API v2.0 - pick scope)   [~1-5m]' -ForegroundColor White
+        Write-Host '  [6] Custom Selection          (Choose MSRC / OSV / NVD each)' -ForegroundColor Yellow
+        Write-Host '  [7] Download All              (Saved DMZ config: full sync) [~5-10m]' -ForegroundColor DarkGray
+        Write-Host '  [0] Back / Cancel' -ForegroundColor DarkGray
+        Write-Host ''
+        Write-Host '  Your choice (0-7): ' -NoNewline -ForegroundColor Yellow
+    }
+    else {
+        Write-Host '         ÇEVRİMDIŞI CVE İNDİRME SEÇENEKLERİ (HIZLI / SEÇMELİ)           ' -ForegroundColor White
+        Write-Host $line -ForegroundColor Cyan
+        Write-Host '  [1] Sadece Windows OS - Hızlı (MSRC son 3 ay, NVD yok)      [~5-15 sn]' -ForegroundColor Green
+        Write-Host '  [2] Sadece Windows OS - Tam   (MSRC 12 ay + Win NVD)        [~2-3 dk]' -ForegroundColor White
+        Write-Host '  [3] Sadece Linux / Konteyner  (Dağıtım seçimi, NVD yok)     [~15-90 sn]' -ForegroundColor Cyan
+        Write-Host '  [4] Windows + Seçili Linux    (Hızlı: 3 ay MSRC + OSV)      [~30-120 sn]' -ForegroundColor Cyan
+        Write-Host '  [5] Sadece 3. Parti Servisler (NVD API v2.0 - kapsam seç)   [~1-5 dk]' -ForegroundColor White
+        Write-Host '  [6] Özel Seçim                (MSRC / OSV / NVD tek tek seç)' -ForegroundColor Yellow
+        Write-Host '  [7] Tümünü İndir              (Kayıtlı DMZ ayarları: tam)   [~5-10 dk]' -ForegroundColor DarkGray
+        Write-Host '  [0] Geri / İptal' -ForegroundColor DarkGray
+        Write-Host ''
+        Write-Host '  Seçiminiz (0-7): ' -NoNewline -ForegroundColor Yellow
+    }
+
+    $sel = Read-Host
+    if ($null -eq $sel) { return }
+    $choice = $sel.Trim()
+    Write-Host ''
+
+    $syncParams = @{ RootDir = $RootDir }
+    switch ($choice) {
+        '1' {
+            $syncParams['MsrcMonths'] = 3
+            $syncParams['SkipOsv'] = $true
+            $syncParams['SkipNvd'] = $true
+        }
+        '2' {
+            $syncParams['MsrcMonths'] = 12
+            $syncParams['SkipOsv'] = $true
+            $syncParams['SkipNvd'] = $false
+            $syncParams['NvdScope'] = 'windows'
+        }
+        '3' {
+            $ecos = Select-SkOsvEcosystemsPrompt
+            if (-not $ecos) { return }
+            $syncParams['SkipMsrc'] = $true
+            $syncParams['OsvEcosystems'] = $ecos
+            $syncParams['SkipNvd'] = $true
+        }
+        '4' {
+            $ecos = Select-SkOsvEcosystemsPrompt
+            if (-not $ecos) { return }
+            $syncParams['MsrcMonths'] = 3
+            $syncParams['OsvEcosystems'] = $ecos
+            $syncParams['SkipNvd'] = $true
+        }
+        '5' {
+            $sc = Select-SkNvdScopePrompt
+            if (-not $sc) { return }
+            $syncParams['SkipMsrc'] = $true
+            $syncParams['SkipOsv'] = $true
+            $syncParams['SkipNvd'] = $false
+            $syncParams['NvdScope'] = $sc
+        }
+        '6' {
+            $doMsrc = $false; $doOsv = $false; $doNvd = $false
+            Write-Host $(if ($isEn) { '  Download Windows MSRC CVRF? (Y/N) [Y]: ' } else { '  Windows MSRC CVRF indirilsin mi? (E/H) [E]: ' }) -NoNewline -ForegroundColor Yellow
+            $a = Read-Host; if ($null -eq $a) { return }
+            if ([string]::IsNullOrWhiteSpace($a) -or $a.Trim().ToUpperInvariant() -in @('E', 'EVET', 'Y', 'YES')) {
+                $doMsrc = $true
+                Write-Host $(if ($isEn) { '  How many recent MSRC months? (1/3/6/12/24) [3]: ' } else { '  Son kaç aylık MSRC bülteni indirilsin? (1/3/6/12/24) [3]: ' }) -NoNewline -ForegroundColor Yellow
+                $mn = Read-Host
+                $mVal = 3
+                if ($mn -and $mn.Trim() -match '^\d+$') {
+                    $tmpM = [int]$mn.Trim()
+                    if ($tmpM -ge 1 -and $tmpM -le 60) { $mVal = $tmpM }
+                }
+                $syncParams['MsrcMonths'] = $mVal
+            }
+
+            Write-Host $(if ($isEn) { '  Download Linux / Container OSV.dev? (Y/N) [N]: ' } else { '  Linux / Konteyner OSV.dev indirilsin mi? (E/H) [H]: ' }) -NoNewline -ForegroundColor Yellow
+            $a = Read-Host; if ($null -eq $a) { return }
+            if ($a.Trim().ToUpperInvariant() -in @('E', 'EVET', 'Y', 'YES')) {
+                $ecos = Select-SkOsvEcosystemsPrompt
+                if ($ecos) {
+                    $doOsv = $true
+                    $syncParams['OsvEcosystems'] = $ecos
+                }
+            }
+
+            Write-Host $(if ($isEn) { '  Download 3rd-Party NVD API v2.0? (Y/N) [N]: ' } else { '  3. Parti NVD API v2.0 indirilsin mi? (E/H) [H]: ' }) -NoNewline -ForegroundColor Yellow
+            $a = Read-Host; if ($null -eq $a) { return }
+            if ($a.Trim().ToUpperInvariant() -in @('E', 'EVET', 'Y', 'YES')) {
+                $sc = Select-SkNvdScopePrompt
+                if ($sc) {
+                    $doNvd = $true
+                    $syncParams['NvdScope'] = $sc
+                }
+            }
+
+            if (-not $doMsrc -and -not $doOsv -and -not $doNvd) {
+                Write-Host $(if ($isEn) { '  [INFO] No source selected; cancelled.' } else { '  [BİLGİ] Hiçbir kaynak seçilmedi; işlem iptal edildi.' }) -ForegroundColor Yellow
+                Write-Host ''
+                return
+            }
+            $syncParams['SkipMsrc'] = (-not $doMsrc)
+            $syncParams['SkipOsv'] = (-not $doOsv)
+            $syncParams['SkipNvd'] = (-not $doNvd)
+        }
+        '7' { }
+        { $_ -in @('0', '') } { return }
+        default {
+            Write-Host $(if ($isEn) { '  Please enter a value between 0 and 7.' } else { '  Lütfen 0 ile 7 arasında bir değer girin.' }) -ForegroundColor Red
+            return
+        }
+    }
+
+    Write-Host ''
+    Sync-SkDmzCveRepository @syncParams | Out-Null
+
+    Write-Host ''
+    Write-Host $(if ($isEn) { '  Export downloaded CVEs as a portable offline .zip bundle now? (Y/N) [N]: ' } else { '  İndirilen veriler şimdi taşınabilir çevrimdışı .zip paketi olarak dışa aktarılsın mı? (E/H) [H]: ' }) -NoNewline -ForegroundColor Yellow
+    $expAns = Read-Host
+    if ($expAns -and $expAns.Trim().ToUpperInvariant() -in @('E', 'EVET', 'Y', 'YES')) {
+        $defOut = Join-Path -Path (Join-Path -Path $RootDir -ChildPath 'downloads') -ChildPath ("sk-checker-offline-cve-{0}.zip" -f (Get-Date -Format 'yyyyMMdd'))
+        Write-Host $(if ($isEn) { "  Output .zip path [$defOut]: " } else { "  Çıktı .zip dosya yolu [$defOut]: " }) -NoNewline -ForegroundColor Yellow
+        $op = Read-Host
+        if ([string]::IsNullOrWhiteSpace($op)) { $op = $defOut }
+        Write-Host ''
+        Export-SkOfflineCveBundle -RootDir $RootDir -OutputPath $op | Out-Null
+    }
+}
+
 function Invoke-WindowsManualCveMenu {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$RootDir)
@@ -3120,9 +3399,10 @@ function Invoke-WindowsManualCveMenu {
             Write-Host '  [3] Add Single Custom CVE Manually (Windows/MSRC, Linux/OSV, 3rd-Party/NVD)' -ForegroundColor White
             Write-Host '  [4] Show Detailed Local CVE Repository Status' -ForegroundColor White
             Write-Host '  [5] Export Portable Offline CVE Bundle (.zip)' -ForegroundColor Yellow
+            Write-Host '  [6] Download CVE Databases for Offline Use (Fast / Selective)' -ForegroundColor Green
             Write-Host '  [0] Back' -ForegroundColor DarkGray
             Write-Host ''
-            Write-Host '  Your choice (0-5): ' -NoNewline -ForegroundColor Yellow
+            Write-Host '  Your choice (0-6): ' -NoNewline -ForegroundColor Yellow
         }
         else {
             Write-Host '  [1] CVE Dosyaları Nasıl İndirilir? (Adım Adım Rehber & Resmi Linkler)' -ForegroundColor Cyan
@@ -3130,9 +3410,10 @@ function Invoke-WindowsManualCveMenu {
             Write-Host '  [3] Tekil Özel CVE Kaydını Elle Ekle (Windows/MSRC, Linux/OSV, 3. Parti/NVD)' -ForegroundColor White
             Write-Host '  [4] Yerel CVE Deposu Katalog Durumunu Göster' -ForegroundColor White
             Write-Host '  [5] Çevrimdışı Taşınabilir CVE Paketi Dışa Aktar (.zip)' -ForegroundColor Yellow
+            Write-Host '  [6] Çevrimdışı CVE Veritabanlarını Seçerek İndir (Hızlı / Özel)' -ForegroundColor Green
             Write-Host '  [0] Geri' -ForegroundColor DarkGray
             Write-Host ''
-            Write-Host '  Seçiminiz (0-5): ' -NoNewline -ForegroundColor Yellow
+            Write-Host '  Seçiminiz (0-6): ' -NoNewline -ForegroundColor Yellow
         }
 
         $ch = Read-Host
@@ -3233,9 +3514,13 @@ function Invoke-WindowsManualCveMenu {
                 Export-SkOfflineCveBundle -RootDir $RootDir -OutputPath $op | Out-Null
                 Write-Host ''
             }
+            '6' {
+                Invoke-WindowsSelectiveCveDownload -RootDir $RootDir
+                Write-Host ''
+            }
             '0' { return }
             default {
-                Write-Host $(if ($isEn) { '  Please enter a value between 0 and 5.' } else { '  Lütfen 0 ile 5 arasında bir değer girin.' }) -ForegroundColor Red
+                Write-Host $(if ($isEn) { '  Please enter a value between 0 and 6.' } else { '  Lütfen 0 ile 6 arasında bir değer girin.' }) -ForegroundColor Red
                 Write-Host ''
             }
         }
@@ -3268,5 +3553,6 @@ Export-ModuleMember -Function @(
     'Add-SkCustomCveEntry',
     'Export-SkOfflineCveBundle',
     'Show-SkCveDownloadGuide',
+    'Invoke-WindowsSelectiveCveDownload',
     'Invoke-WindowsManualCveMenu'
 )

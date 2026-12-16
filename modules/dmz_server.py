@@ -108,6 +108,43 @@ KNOWN_NVD_CPES = [
     ("valvesoftware", "steam"),
 ]
 
+NVD_CORE_KEYS = {
+    ("openbsd", "openssh"),
+    ("f5", "nginx"),
+    ("apache", "http_server"),
+    ("postgresql", "postgresql"),
+    ("mariadb", "mariadb"),
+    ("oracle", "mysql"),
+    ("redis", "redis"),
+    ("docker", "docker"),
+    ("apache", "tomcat"),
+    ("google", "chrome"),
+}
+
+NVD_LINUX_CPES = KNOWN_NVD_CPES[:33]
+NVD_WINDOWS_SPECIFIC_CPES = KNOWN_NVD_CPES[33:]
+NVD_WINDOWS_SHARED_KEYS = {
+    ("openbsd", "openssh"),
+    ("f5", "nginx"),
+    ("apache", "http_server"),
+    ("postgresql", "postgresql"),
+    ("mariadb", "mariadb"),
+    ("oracle", "mysql"),
+    ("apache", "tomcat"),
+}
+
+
+def get_nvd_cpes_for_scope(scope="all"):
+    sc = (scope or "all").strip().lower()
+    if sc == "core":
+        return [p for p in KNOWN_NVD_CPES if p in NVD_CORE_KEYS]
+    if sc == "linux":
+        return list(NVD_LINUX_CPES)
+    if sc == "windows":
+        shared = [p for p in NVD_LINUX_CPES if p in NVD_WINDOWS_SHARED_KEYS]
+        return shared + list(NVD_WINDOWS_SPECIFIC_CPES)
+    return list(KNOWN_NVD_CPES)
+
 ALLOWED_CATALOG_HOST_SUFFIXES = (
     ".windowsupdate.com",
     ".microsoft.com",
@@ -808,15 +845,18 @@ def sync_osv(data_dir, ecosystems, lang="tr"):
     return {"ecosystems": synced_ecos, "vulns": total_vulns, "failed": failed_ecos}
 
 
-def sync_nvd(data_dir, nvd_api_key="", lang="tr"):
+def sync_nvd(data_dir, nvd_api_key="", lang="tr", nvd_scope="all"):
     nvd_dir = os.path.join(data_dir, "nvd")
     os.makedirs(nvd_dir, exist_ok=True)
     is_en = (lang == "en")
     delay = 0.8 if nvd_api_key else 6.2  # Respect NVD public API v2.0 rate limits (5 req / 30s without key)
+    cpes = get_nvd_cpes_for_scope(nvd_scope)
+    total_cpes = len(cpes)
+    scope_lbl = (nvd_scope or "all").strip().lower()
 
     print(
         f"  [*] {'Syncing 3rd-party service NVD API v2.0 CVE catalog' if is_en else '3. parti servisler için NVD API v2.0 CVE kataloğu indiriliyor'} "
-        f"({len(KNOWN_NVD_CPES)} {'products' if is_en else 'ürün'})...",
+        f"({total_cpes} {'products' if is_en else 'ürün'}, {'scope' if is_en else 'kapsam'}: {scope_lbl})...",
         flush=True,
     )
 
@@ -825,7 +865,7 @@ def sync_nvd(data_dir, nvd_api_key="", lang="tr"):
     failed = 0
     now = time.time()
 
-    for idx, (vendor, product) in enumerate(KNOWN_NVD_CPES, 1):
+    for idx, (vendor, product) in enumerate(cpes, 1):
         fname = f"cpe_{safe_filename(vendor)}_{safe_filename(product)}.json"
         dest = os.path.join(nvd_dir, fname)
 
@@ -847,8 +887,8 @@ def sync_nvd(data_dir, nvd_api_key="", lang="tr"):
             json.loads(body.decode("utf-8"))
             atomic_write_bytes(dest, body)
             downloaded += 1
-            if idx % 10 == 0 or idx == len(KNOWN_NVD_CPES):
-                print(f"      -> NVD {idx}/{len(KNOWN_NVD_CPES)} ({vendor}:{product}) OK", flush=True)
+            if idx % 5 == 0 or idx == total_cpes:
+                print(f"      -> NVD {idx}/{total_cpes} ({vendor}:{product}) OK", flush=True)
         except urllib.error.HTTPError as he:
             failed += 1
             if he.code in (403, 429):
@@ -856,7 +896,7 @@ def sync_nvd(data_dir, nvd_api_key="", lang="tr"):
         except Exception:
             failed += 1
 
-        if idx < len(KNOWN_NVD_CPES):
+        if idx < total_cpes:
             time.sleep(delay)
 
     total_files = len([f for f in os.listdir(nvd_dir) if f.endswith(".json")])
@@ -924,7 +964,12 @@ def run_sync(args):
         ecos = [e.strip() for e in (args.osv_ecosystems or "").split(",") if e.strip()] or list(DEFAULT_OSV_ECOSYSTEMS)
         summary["osv"] = sync_osv(args.data_dir, ecos, lang=args.lang)
     if not args.skip_nvd:
-        summary["nvd"] = sync_nvd(args.data_dir, nvd_api_key=args.nvd_api_key or "", lang=args.lang)
+        summary["nvd"] = sync_nvd(
+            args.data_dir,
+            nvd_api_key=args.nvd_api_key or "",
+            lang=args.lang,
+            nvd_scope=getattr(args, "nvd_scope", "all") or "all",
+        )
 
     stats = compute_catalog_stats(args.data_dir)
     summary["stats"] = stats
@@ -1986,6 +2031,7 @@ def main():
     p_sync.add_argument("--data-dir", required=True)
     p_sync.add_argument("--msrc-months", type=int, default=12)
     p_sync.add_argument("--osv-ecosystems", default=",".join(DEFAULT_OSV_ECOSYSTEMS))
+    p_sync.add_argument("--nvd-scope", choices=["all", "core", "windows", "linux"], default="all")
     p_sync.add_argument("--nvd-api-key", default="")
     p_sync.add_argument("--skip-msrc", action="store_true")
     p_sync.add_argument("--skip-osv", action="store_true")

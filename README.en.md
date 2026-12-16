@@ -86,6 +86,7 @@ For internal/intranet servers without direct Internet access, Sk Checker provide
   - **Auto-Detect Importer (`--import-cve` / `-ImportCve`)**: Automatically classifies and indexes `.json`, `.zip`, `.tar.gz`, `.msu`/`.cab` files, folders, or exported offline bundles into `dmz-data/`.
   - **Custom Single CVE Entry**: Interactive form to manually add custom/internal CVEs for Windows (MSRC+KB), Linux/Containers (OSV), or 3rd-party services (NVD).
   - **Portable Offline Bundle Export (`--export-cve-bundle` / `-ExportCveBundle`)**: Packs `dmz-data/` into a single `.tar.gz` or `.zip` file on an online machine for sneakernet/USB transfer to air-gapped hosts.
+  - **Fast / Selective Offline Download (DMZ Menu `[2]` & Manual CVE Menu `[6]`)**: Download only what you need instead of waiting for every database — choose **Windows Only (Fast 3m / Full 12m)**, **Linux/Containers Only (numbered distro picker)**, **Windows + Selected Linux**, **3rd-Party NVD Only (`core` / `windows` / `linux` / `all`)**, or **Custom Selection**, with an optional one-step bundle export right after download.
 - **Client Flow (One-Time Run & Scheduled Tasks)**:
   - Before scanning and during Scheduled Task setup, Sk Checker asks for the network/CVE source:
     - `[1] Yes — Direct Internet Access`
@@ -152,8 +153,10 @@ sudo ./start.cmd --schedule
 # Open DMZ Mirror Server management menu
 sudo ./start.cmd --dmz-server-menu
 
-# Headless DMZ CVE catalog sync (for cron / automation)
+# Headless DMZ CVE catalog sync (full or fast profile/filters)
 ./start.cmd --dmz-sync
+./start.cmd --dmz-sync --dmz-profile windows-fast
+./start.cmd --dmz-sync --skip-msrc --skip-nvd --osv-ecosystems "Ubuntu,Alpine"
 
 # Run intranet Linux client against a DMZ server
 sudo ./start.cmd -y --dmz-server 10.10.20.5:8787 --dmz-token "SecretToken"
@@ -202,8 +205,10 @@ sudo ./start.cmd -y --skip-menu --json
 # Open DMZ Mirror Server management menu
 .\start.cmd -DmzServerMenu
 
-# Headless DMZ CVE catalog sync
+# Headless DMZ CVE catalog sync (full or fast profile/filters)
 .\start.cmd -DmzSync
+.\start.cmd -DmzSync -DmzProfile WindowsFast
+.\start.cmd -DmzSync -SkipMsrc -SkipNvd -OsvEcosystems 'Ubuntu,Alpine'
 
 # Run intranet Windows client against a DMZ server
 .\start.cmd -Yes -DmzServer '10.10.20.5:8787' -DmzToken 'SecretToken'
