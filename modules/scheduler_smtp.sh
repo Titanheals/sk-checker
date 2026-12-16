@@ -480,7 +480,11 @@ PYEOF
                 printf 'Content-Type: text/plain; charset=UTF-8\n\n'
                 cat "$body_file"
                 if [[ -n "$attach_file" && -f "$attach_file" ]]; then
-                    printf '\n\n================ EKLİ LOG RAPORU (%s) ================\n' "$(basename "$attach_file")"
+                    if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                        printf '\n\n================ ATTACHED LOG REPORT (%s) ================\n' "$(basename "$attach_file")"
+                    else
+                        printf '\n\n================ EKLİ LOG RAPORU (%s) ================\n' "$(basename "$attach_file")"
+                    fi
                     cat "$attach_file"
                 fi
             } > "$eml_file"

@@ -745,7 +745,11 @@ run_service_cve_scan() {
 
                     if ! is_cache_fresh "$nvd_file"; then
                         if [[ "${SYS_HAS_HTTP:-0}" -eq 0 ]]; then
-                            printf '%s: curl/wget bulunamadı\n' "$p_label" >> "${SK_WORKDIR}/nvd_errors.txt"
+                            if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                                printf '%s: curl/wget not found\n' "$p_label" >> "${SK_WORKDIR}/nvd_errors.txt"
+                            else
+                                printf '%s: curl/wget bulunamadı\n' "$p_label" >> "${SK_WORKDIR}/nvd_errors.txt"
+                            fi
                             continue
                         fi
                         local api_url="" api_hdr=""
@@ -766,7 +770,11 @@ run_service_cve_scan() {
                             mv "$tmp_nvd" "$nvd_file"
                             live_calls=$(( live_calls + 1 ))
                         else
-                            printf '%s: NVD API sorgusu başarısız oldu\n' "$p_label" >> "${SK_WORKDIR}/nvd_errors.txt"
+                            if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                                printf '%s: NVD API query failed\n' "$p_label" >> "${SK_WORKDIR}/nvd_errors.txt"
+                            else
+                                printf '%s: NVD API sorgusu başarısız oldu\n' "$p_label" >> "${SK_WORKDIR}/nvd_errors.txt"
+                            fi
                             continue
                         fi
                     else

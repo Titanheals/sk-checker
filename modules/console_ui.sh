@@ -57,7 +57,7 @@ load_linux_lang_config() {
     cfg="$(lang_config_path)"
     if [[ -r "$cfg" ]]; then
         local val=""
-        val="$(head -n 1 "$cfg" 2>/dev/null | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]' || true)"
+        val="$(head -n 1 "$cfg" 2>/dev/null | sed '1s/^\xef\xbb\xbf//' | tr -d '[:space:]\r' | tr '[:upper:]' '[:lower:]' || true)"
         if [[ "$val" == "en" || "$val" == "tr" ]]; then
             SK_LANG="$val"
             return 0

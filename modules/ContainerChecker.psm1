@@ -317,7 +317,7 @@ function Invoke-TrivyImageScan {
         }
         $jsonText = $res.StdOut
         if ($cacheFile) {
-            try { [System.IO.File]::WriteAllText($cacheFile, $jsonText, [System.Text.Encoding]::UTF8) } catch { }
+            try { [System.IO.File]::WriteAllText($cacheFile, $jsonText, (New-Object System.Text.UTF8Encoding($false))) } catch { }
         }
     }
 
@@ -454,7 +454,7 @@ function Invoke-OsvContainerPackageScan {
                 }
                 $respJson = $resp.Content
                 if ($cacheFile -and $respJson) {
-                    try { [System.IO.File]::WriteAllText($cacheFile, $respJson, [System.Text.Encoding]::UTF8) } catch { }
+                    try { [System.IO.File]::WriteAllText($cacheFile, $respJson, (New-Object System.Text.UTF8Encoding($false))) } catch { }
                 }
             }
             catch {
@@ -1034,13 +1034,13 @@ function Test-ContainerRunningAfterUpdate {
 
                     if ($activeStatus) {
                         if ($activeStatus -match '(?i)unhealthy') {
-                            $lastState = 'SAĞLIKSIZ (Unhealthy)'
+                            $lastState = if ($env:SK_LANG -eq 'en') { 'UNHEALTHY' } else { 'SAĞLIKSIZ (Unhealthy)' }
                         }
                         elseif ($activeStatus -match '(?i)restarting') {
-                            $lastState = 'ÇALIŞMIYOR (Restarting)'
+                            $lastState = if ($env:SK_LANG -eq 'en') { 'NOT RUNNING (Restarting)' } else { 'ÇALIŞMIYOR (Restarting)' }
                         }
                         else {
-                            return [PSCustomObject]@{ Running = $true; Label = 'Çalışıyor (Doğrulandı)' }
+                            return [PSCustomObject]@{ Running = $true; Label = $(if ($env:SK_LANG -eq 'en') { 'Running (Verified)' } else { 'Çalışıyor (Doğrulandı)' }) }
                         }
                     }
                     else {
@@ -1078,9 +1078,9 @@ function Test-ContainerRunningAfterUpdate {
                     if ($kp.Count -ge 2 -and $kp[1].Trim() -match '^\d+$') { $desired = [int]$kp[1].Trim() }
 
                     if ($ready -gt 0 -and $ready -ge $desired) {
-                        return [PSCustomObject]@{ Running = $true; Label = ("Çalışıyor ({0}/{1} Pod Ready)" -f $ready, $desired) }
+                        return [PSCustomObject]@{ Running = $true; Label = $(if ($env:SK_LANG -eq 'en') { "Running ({0}/{1} Pod Ready)" -f $ready, $desired } else { "Çalışıyor ({0}/{1} Pod Ready)" -f $ready, $desired }) }
                     }
-                    $lastLabel = ("ÇALIŞMIYOR ({0}/{1} Pod Ready)" -f $ready, $desired)
+                    $lastLabel = if ($env:SK_LANG -eq 'en') { "NOT RUNNING ({0}/{1} Pod Ready)" -f $ready, $desired } else { "ÇALIŞMIYOR ({0}/{1} Pod Ready)" -f $ready, $desired }
                 }
                 else {
                     $lastLabel = 'ÇALIŞMIYOR (Pod durumu alınamadı)'
@@ -1094,10 +1094,10 @@ function Test-ContainerRunningAfterUpdate {
             $cli = if ($Method -like 'podman*') { 'podman' } else { 'docker' }
             $cid = if ($ContainerId) { $ContainerId } elseif ($Meta -and $Meta.ContainsKey('ContainerId')) { [string]$Meta.ContainerId } else { '' }
             if (-not $cid) {
-                return [PSCustomObject]@{ Running = $false; Label = 'Doğrulanamadı' }
+                return [PSCustomObject]@{ Running = $false; Label = $(if ($env:SK_LANG -eq 'en') { 'Unverified' } else { 'Doğrulanamadı' }) }
             }
 
-            $lastLabel = 'ÇALIŞMIYOR'
+            $lastLabel = if ($env:SK_LANG -eq 'en') { 'NOT RUNNING' } else { 'ÇALIŞMIYOR' }
             for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
                 if ($attempt -gt 1) { Start-Sleep -Seconds 1 }
                 $ir = Invoke-CtrProcessWithTimeout -FileName $cli -Arguments "inspect --format `"{{.State.Running}}|{{.State.Status}}`" $cid" -TimeoutSeconds 8
@@ -1106,9 +1106,9 @@ function Test-ContainerRunningAfterUpdate {
                     $isRun = ($ip.Count -ge 1 -and $ip[0].Trim().ToLowerInvariant() -eq 'true')
                     $stTxt = if ($ip.Count -ge 2) { $ip[1].Trim() } else { '' }
                     if ($isRun) {
-                        return [PSCustomObject]@{ Running = $true; Label = 'Çalışıyor (Doğrulandı)' }
+                        return [PSCustomObject]@{ Running = $true; Label = $(if ($env:SK_LANG -eq 'en') { 'Running (Verified)' } else { 'Çalışıyor (Doğrulandı)' }) }
                     }
-                    $lastLabel = if ($stTxt) { "ÇALIŞMIYOR ($stTxt)" } else { 'ÇALIŞMIYOR' }
+                    $lastLabel = if ($stTxt) { if ($env:SK_LANG -eq 'en') { "NOT RUNNING ($stTxt)" } else { "ÇALIŞMIYOR ($stTxt)" } } else { if ($env:SK_LANG -eq 'en') { 'NOT RUNNING' } else { 'ÇALIŞMIYOR' } }
                 }
                 else {
                     $lastLabel = 'ÇALIŞMIYOR'
@@ -1144,8 +1144,9 @@ function Invoke-ComposeServiceOsPatch {
         [Parameter(Mandatory = $true)][hashtable]$Meta
     )
 
+    $isEnPatch = ($env:SK_LANG -eq 'en')
     if (-not $Image -or ($Image -match '^[0-9a-f]{12,64}$') -or ($Image -like 'sha256:*')) {
-        return [PSCustomObject]@{ Success = $false; RolledBack = $false; PatchedTag = ''; Health = ''; Error = 'Etiketsiz ham imaj ID için yerinde OS yaması desteklenmiyor' }
+        return [PSCustomObject]@{ Success = $false; RolledBack = $false; PatchedTag = ''; Health = ''; Error = $(if ($isEnPatch) { 'In-place OS patching is not supported for untagged raw image IDs' } else { 'Etiketsiz ham imaj ID için yerinde OS yaması desteklenmiyor' }) }
     }
 
     $usrRes = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "inspect --format `"{{.Config.User}}`" $ContainerId" -TimeoutSeconds 8
@@ -1162,7 +1163,7 @@ function Invoke-ComposeServiceOsPatch {
     if (-not $tagRes.Success) {
         $tagRes = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "tag $Image $backupTag" -TimeoutSeconds 15
         if (-not $tagRes.Success) {
-            return [PSCustomObject]@{ Success = $false; RolledBack = $false; PatchedTag = ''; Health = ''; Error = "Orijinal imaj yedeklenemedi ($Image)" }
+            return [PSCustomObject]@{ Success = $false; RolledBack = $false; PatchedTag = ''; Health = ''; Error = $(if ($isEnPatch) { "Failed to back up original image ($Image)" } else { "Orijinal imaj yedeklenemedi ($Image)" }) }
         }
     }
 
@@ -1178,9 +1179,8 @@ function Invoke-ComposeServiceOsPatch {
             'RUN set -e; if command -v apt-get >/dev/null 2>&1; then export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get -y --no-install-recommends upgrade && rm -rf /var/lib/apt/lists/*; elif command -v apk >/dev/null 2>&1; then apk update && apk upgrade --no-cache; elif command -v dnf >/dev/null 2>&1; then dnf -y upgrade --refresh && dnf clean all; elif command -v microdnf >/dev/null 2>&1; then microdnf -y update && microdnf clean all; elif command -v yum >/dev/null 2>&1; then yum -y update && yum clean all; else echo "SK_NO_PKG_MGR" >&2; exit 42; fi'
         )
         if ($origUser) { $dfLines += "USER $origUser" }
-        [System.IO.File]::WriteAllText((Join-Path $patchDir 'Dockerfile'), ($dfLines -join "`n") + "`n", [System.Text.Encoding]::UTF8)
+        [System.IO.File]::WriteAllText((Join-Path $patchDir 'Dockerfile'), ($dfLines -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
 
-        $isEnPatch = ($env:SK_LANG -eq 'en')
         if ($isEnPatch) { Write-Host ("      [*] Pinned tag / no upstream patch; auto-patching base OS packages for {0} ({1})..." -f $Service, $Image) -ForegroundColor Cyan }
         else { Write-Host ("      [*] Sabit tag / upstream yama yok; {0} taban OS paketleri otomatik yamalanıyor ({1})..." -f $Service, $Image) -ForegroundColor Cyan }
         $bRes = Invoke-CtrProcessWithTimeout -FileName 'docker' -Arguments "build --no-cache -t $Image `"$patchDir`"" -TimeoutSeconds 300

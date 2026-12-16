@@ -424,13 +424,13 @@ function Install-CatalogKbUpdates {
             else { Write-Host ("      [TEST MODU] {0} Catalog'dan indirilecek ve /quiet /norestart ile kurulacak." -f $kb) -ForegroundColor DarkGray }
             $results.Add([PSCustomObject]@{
                 KB              = $kb
-                Title           = "Simülasyon Paketi ($kb)"
+                Title           = if ($isEn) { "Simulation Package ($kb)" } else { "Simülasyon Paketi ($kb)" }
                 Status          = 'Simüle Edildi'
                 ExitCode        = 3010
                 RestartRequired = $kbRequiresRestartMeta
                 RestartLabel    = $restartLabel
                 LocalFiles      = @()
-                Message         = 'Test modu (kurulum uygulanmadı)'
+                Message         = if ($isEn) { 'Simulation mode (not installed)' } else { 'Test modu (kurulum uygulanmadı)' }
             })
             if ($kbRequiresRestartMeta) {
                 $anyRebootRequired = $true
@@ -548,7 +548,7 @@ function Install-CatalogKbUpdates {
                     RestartRequired = $false
                     RestartLabel    = $restartLabel
                     LocalFiles      = @($localFiles)
-                    Message         = "Yalnızca indirildi (-DownloadOnly): $kbFolder"
+                    Message         = if ($isEn) { "Downloaded only (-DownloadOnly): $kbFolder" } else { "Yalnızca indirildi (-DownloadOnly): $kbFolder" }
                 })
                 continue
             }

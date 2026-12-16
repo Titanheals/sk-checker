@@ -459,9 +459,10 @@ function Test-NvdCpeVersionMatch {
         [string]$InstalledVersion
     )
 
+    $isEnCpe = ($env:SK_LANG -eq 'en')
     $configs = Get-SvcDictValue -InputObject $CveObject -Key 'configurations'
     if (-not $configs) {
-        return [PSCustomObject]@{ Matched = $false; FixedVersionHint = $null; Reason = 'Yapılandırma bilgisi yok' }
+        return [PSCustomObject]@{ Matched = $false; FixedVersionHint = $null; Reason = $(if ($isEnCpe) { 'No configuration data' } else { 'Yapılandırma bilgisi yok' }) }
     }
 
     foreach ($cfg in @($configs)) {
@@ -496,8 +497,8 @@ function Test-NvdCpeVersionMatch {
                     return [PSCustomObject]@{
                         Matched          = $true
                         VersionVerified  = $false
-                        FixedVersionHint = if ($hint) { ">= $hint" } else { 'Güncel sürüm' }
-                        Reason           = "Ürün eşleşti ($cpeVendor`:$cpeProduct), yerel sürüm doğrulanamadı"
+                        FixedVersionHint = if ($hint) { ">= $hint" } else { if ($isEnCpe) { 'Latest version' } else { 'Güncel sürüm' } }
+                        Reason           = if ($isEnCpe) { "Product matched ($cpeVendor`:$cpeProduct), local version not verified" } else { "Ürün eşleşti ($cpeVendor`:$cpeProduct), yerel sürüm doğrulanamadı" }
                     }
                 }
 
@@ -509,7 +510,7 @@ function Test-NvdCpeVersionMatch {
                             Matched          = $true
                             VersionVerified  = $true
                             FixedVersionHint = "> $cpeVersion"
-                            Reason           = "Kurulu sürüm ($InstalledVersion) savunmasız sürümle ($cpeVersion) birebir eşleşiyor"
+                            Reason           = if ($isEnCpe) { "Installed version ($InstalledVersion) matches vulnerable version ($cpeVersion)" } else { "Kurulu sürüm ($InstalledVersion) savunmasız sürümle ($cpeVersion) birebir eşleşiyor" }
                         }
                     }
                     continue
@@ -545,20 +546,20 @@ function Test-NvdCpeVersionMatch {
                 }
 
                 if ($inRange) {
-                    $fixHint = if ($vEndExc) { ">= $vEndExc" } elseif ($vEndInc) { "> $vEndInc" } else { 'Üretici güncellemesi' }
-                    $rangeDesc = if ($vEndExc) { "< $vEndExc" } elseif ($vEndInc) { "<= $vEndInc" } else { 'etkilenen aralıkta' }
+                    $fixHint = if ($vEndExc) { ">= $vEndExc" } elseif ($vEndInc) { "> $vEndInc" } else { if ($isEnCpe) { 'Vendor update' } else { 'Üretici güncellemesi' } }
+                    $rangeDesc = if ($vEndExc) { "< $vEndExc" } elseif ($vEndInc) { "<= $vEndInc" } else { if ($isEnCpe) { 'in affected range' } else { 'etkilenen aralıkta' } }
                     return [PSCustomObject]@{
                         Matched          = $true
                         VersionVerified  = $true
                         FixedVersionHint = $fixHint
-                        Reason           = "Kurulu sürüm ($InstalledVersion) savunmasız aralıkta ($rangeDesc)"
+                        Reason           = if ($isEnCpe) { "Installed version ($InstalledVersion) is within vulnerable range ($rangeDesc)" } else { "Kurulu sürüm ($InstalledVersion) savunmasız aralıkta ($rangeDesc)" }
                     }
                 }
             }
         }
     }
 
-    return [PSCustomObject]@{ Matched = $false; VersionVerified = $false; FixedVersionHint = $null; Reason = 'Sürüm aralık dışında (güvenli)' }
+    return [PSCustomObject]@{ Matched = $false; VersionVerified = $false; FixedVersionHint = $null; Reason = $(if ($isEnCpe) { 'Version outside vulnerable range (safe)' } else { 'Sürüm aralık dışında (güvenli)' }) }
 }
 
 function Invoke-NvdCveQuery {
@@ -654,7 +655,7 @@ function Invoke-NvdCveQuery {
 
     if ($cacheFile) {
         try {
-            [System.IO.File]::WriteAllText($cacheFile, $jsonContent, [System.Text.Encoding]::UTF8)
+            [System.IO.File]::WriteAllText($cacheFile, $jsonContent, (New-Object System.Text.UTF8Encoding($false)))
         }
         catch { }
     }
@@ -916,6 +917,7 @@ function Get-ServiceCveReport {
         $offlineDoc = $null
         if (-not [string]::IsNullOrWhiteSpace($OfflineNvdFile)) {
             if (-not (Test-Path -Path $OfflineNvdFile)) {
+                if ($env:SK_LANG -eq 'en') { throw "Offline NVD JSON file not found: $OfflineNvdFile" }
                 throw "Çevrimdışı NVD JSON dosyası bulunamadı: $OfflineNvdFile"
             }
             $rawNvd = [System.IO.File]::ReadAllText((Resolve-Path -Path $OfflineNvdFile), [System.Text.Encoding]::UTF8)
@@ -1145,9 +1147,16 @@ function Show-ServiceCveReport {
             foreach ($exp in $missingExp) {
                 $expColor = if ($exp.ExposureLevel -match '^Yüksek') { 'Red' } elseif ($exp.ExposureLevel -match '^Orta') { 'Yellow' } else { 'Green' }
                 if ($isEn) {
+                    $svcDisp = if ($exp.ServicesFound -eq 'Kurulu değil') { 'Not installed' } else { $exp.ServicesFound }
+                    $lvlDisp = switch ($exp.ExposureLevel) {
+                        'Yüksek (Servis Aktif)'        { 'High (Service Active)' }
+                        'Orta (Servis Kurulu / Pasif)' { 'Medium (Service Installed / Stopped)' }
+                        'Düşük (Servis Kurulu Değil)'  { 'Low (Service Not Installed)' }
+                        default                        { $exp.ExposureLevel }
+                    }
                     Write-Host ("  * {0,-16} | Component: {1}" -f $exp.CVE, $exp.Component) -ForegroundColor White
-                    Write-Host ("    Service Status  : {0} -> " -f $exp.ServicesFound) -NoNewline -ForegroundColor Gray
-                    Write-Host $exp.ExposureLevel -ForegroundColor $expColor
+                    Write-Host ("    Service Status  : {0} -> " -f $svcDisp) -NoNewline -ForegroundColor Gray
+                    Write-Host $lvlDisp -ForegroundColor $expColor
                     Write-Host ("    Related KB      : {0} (FixedBuild: {1})" -f $exp.KB, $exp.FixedBuild) -ForegroundColor Cyan
                 }
                 else {

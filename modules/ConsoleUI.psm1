@@ -38,7 +38,8 @@ function Save-SkLangConfig {
             [void](New-Item -Path $cfgDir -ItemType Directory -Force)
         }
         $cfgPath = Join-Path -Path $cfgDir -ChildPath 'lang.conf'
-        [System.IO.File]::WriteAllText($cfgPath, "$Language`n", [System.Text.Encoding]::UTF8)
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText($cfgPath, "$Language`n", $utf8NoBom)
     }
     catch { }
 }
@@ -931,11 +932,30 @@ function ConvertTo-SkDisplayStatus {
         'Hata (Geri Alındı)'        { return 'Error (Rolled Back)' }
         'Hata (Çalışmıyor)'         { return 'Error (Not Running)' }
         'Hata'                      { return 'Error' }
-        'Evet'                      { return 'Yes' }
-        'Hayır'                     { return 'No' }
-        'Muhtemel'                  { return 'Likely' }
-        'Bilinmiyor'                { return 'Unknown' }
-        default                     { return $Status }
+        'Evet'                          { return 'Yes' }
+        'Hayır'                         { return 'No' }
+        'Muhtemel'                      { return 'Likely' }
+        'Bilinmiyor'                    { return 'Unknown' }
+        'Eksik'                         { return 'Missing' }
+        'Yamalı'                        { return 'Patched' }
+        'Aktif'                         { return 'Active' }
+        'Pasif/Durdurulmuş'             { return 'Inactive/Stopped' }
+        'Auto (Durum Bilinmiyor)'       { return 'Auto (Unknown)' }
+        'Kurulu değil'                  { return 'Not installed' }
+        'Yüksek (Servis Aktif)'         { return 'High (Service Active)' }
+        'Orta (Servis Kurulu / Pasif)'  { return 'Medium (Service Installed / Stopped)' }
+        'Düşük (Servis Kurulu Değil)'   { return 'Low (Service Not Installed)' }
+        'Çalışıyor (Doğrulandı)'        { return 'Running (Verified)' }
+        'SAĞLIKSIZ (Unhealthy)'         { return 'UNHEALTHY' }
+        'ÇALIŞMIYOR (Restarting)'       { return 'NOT RUNNING (Restarting)' }
+        'ÇALIŞMIYOR (Pod durumu alınamadı)' { return 'NOT RUNNING (Pod status unavailable)' }
+        'ÇALIŞMIYOR'                    { return 'NOT RUNNING' }
+        'Doğrulanamadı'                 { return 'Unverified' }
+        default {
+            if ($Status.StartsWith('Çalışıyor (')) { return ('Running (' + $Status.Substring('Çalışıyor ('.Length)) }
+            if ($Status.StartsWith('ÇALIŞMIYOR (')) { return ('NOT RUNNING (' + $Status.Substring('ÇALIŞMIYOR ('.Length)) }
+            return $Status
+        }
     }
 }
 
@@ -1384,7 +1404,9 @@ function Write-SkCheckerLogReport {
                 [void]$sb.AppendLine('')
                 [void]$sb.AppendLine($(if ($isEn) { '[Windows Service Exposure Analysis]' } else { '[Windows Servis Maruziyet Analizi]' }))
                 foreach ($ex in @($ServiceReport.MissingOsCveExposure)) {
-                    [void]$sb.AppendLine(("* {0} ({1}) | {2} | {3}: {4} | {5}: {6}" -f $ex.CVE, $ex.Severity, $ex.Component, $(if ($isEn) { 'Services' } else { 'Servisler' }), $ex.ServicesFound, $(if ($isEn) { 'Exposure' } else { 'Maruziyet' }), $ex.ExposureLevel))
+                    $exSvcs = if ($isEn) { ConvertTo-SkDisplayStatus -Status $ex.ServicesFound -IsEn $true } else { $ex.ServicesFound }
+                    $exLvl = if ($isEn) { ConvertTo-SkDisplayStatus -Status $ex.ExposureLevel -IsEn $true } else { $ex.ExposureLevel }
+                    [void]$sb.AppendLine(("* {0} ({1}) | {2} | {3}: {4} | {5}: {6}" -f $ex.CVE, $ex.Severity, $ex.Component, $(if ($isEn) { 'Services' } else { 'Servisler' }), $exSvcs, $(if ($isEn) { 'Exposure' } else { 'Maruziyet' }), $exLvl))
                 }
             }
         }
@@ -1422,7 +1444,8 @@ function Write-SkCheckerLogReport {
                 foreach ($cur in $cuList) {
                     [void]$sb.AppendLine($(if ($isEn) { "Updated: {0} | Manual/Pinned Tag: {1} | Failed: {2}" -f $cur.UpdatedCount, $cur.ManualCount, $cur.FailedCount } else { "Güncellenen: {0} | Manuel/Sabit Tag: {1} | Hata: {2}" -f $cur.UpdatedCount, $cur.ManualCount, $cur.FailedCount }))
                     foreach ($ci in @($cur.Results)) {
-                        $hTxt = if ($ci.PSObject.Properties['Health'] -and $ci.Health) { [string]$ci.Health } else { '-' }
+                        $hTxtRaw = if ($ci.PSObject.Properties['Health'] -and $ci.Health) { [string]$ci.Health } else { '-' }
+                        $hTxt = if ($isEn -and $hTxtRaw -ne '-') { ConvertTo-SkDisplayStatus -Status $hTxtRaw -IsEn $true } else { $hTxtRaw }
                         $ciSt = ConvertTo-SkDisplayStatus -Status $ci.Status -IsEn $isEn
                         [void]$sb.AppendLine(("* [{0}] {1} | {2} | {3} | {4}: {5} ({6})" -f $ci.Runtime, $ci.Target, $ci.Method, $ciSt, $(if ($isEn) { 'Verify' } else { 'Doğrulama' }), $hTxt, $ci.Detail))
                     }
@@ -1495,4 +1518,4 @@ function Write-SkCheckerLogReport {
     }
 }
 
-Export-ModuleMember -Function Get-SkLangConfig, Save-SkLangConfig, Select-SkUpdaterLanguage, Show-SkUpdaterBanner, Show-StartPlatformMenu, Write-StartLauncherMessage, Write-PostUpdateRescanHeader, Confirm-SkUpdaterStart, Select-SkUpdaterExecutionType, Select-SkUpdaterMode, Show-SkUpdaterCompletionSummary, Write-SkUpdaterStep, Write-SkUpdaterMinBuildStatus, Write-SkUpdaterError, Confirm-SkUpdaterCatalogInstall, Show-CatalogInstallSummary, Confirm-SkUpdaterRestart, Show-SkUpdaterMenu, Write-SkCheckerLogReport
+Export-ModuleMember -Function Get-SkLangConfig, Save-SkLangConfig, Select-SkUpdaterLanguage, ConvertTo-SkDisplayStatus, Show-SkUpdaterBanner, Show-StartPlatformMenu, Write-StartLauncherMessage, Write-PostUpdateRescanHeader, Confirm-SkUpdaterStart, Select-SkUpdaterExecutionType, Select-SkUpdaterMode, Show-SkUpdaterCompletionSummary, Write-SkUpdaterStep, Write-SkUpdaterMinBuildStatus, Write-SkUpdaterError, Confirm-SkUpdaterCatalogInstall, Show-CatalogInstallSummary, Confirm-SkUpdaterRestart, Show-SkUpdaterMenu, Write-SkCheckerLogReport

@@ -548,7 +548,12 @@ if (-not $runRemoteMode) {
             ([PSCustomObject]@{ Status = 'Skipped'; Reason = 'AlreadyRunning' } | ConvertTo-Json -Compress)
         }
         elseif ($isInteractiveOutput) {
-            Write-Host '  [UYARI] Baska bir Sk-Checker (Windows) islemi halihazirda calisiyor. Cakismayi onlemek icin bu calistirma atlandi.' -ForegroundColor Yellow
+            if ($env:SK_LANG -eq 'en') {
+                Write-Host '  [WARN] Another Sk-Checker (Windows) instance is already running. Skipping this run to avoid overlap.' -ForegroundColor Yellow
+            }
+            else {
+                Write-Host '  [UYARI] Baska bir Sk-Checker (Windows) islemi halihazirda calisiyor. Cakismayi onlemek icin bu calistirma atlandi.' -ForegroundColor Yellow
+            }
             Write-Host ''
         }
         exit 0

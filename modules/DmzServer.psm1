@@ -357,7 +357,7 @@ function Test-DmzVersionMatchesAffected {
         if (-not ($rng -is [System.Collections.IDictionary])) { continue }
         $rtype = if ($rng.ContainsKey('type')) { ([string]$rng['type']).ToUpperInvariant() } else { '' }
         if ($rtype -notin @('ECOSYSTEM', 'SEMVER', '')) { continue }
-        $events = if ($rng.ContainsKey('events')) { @($rng['events']) } else { @() }
+        $events = @(if ($rng.ContainsKey('events')) { $rng['events'] })
         if ($events.Count -eq 0) { continue }
 
         $segments = New-Object 'System.Collections.Generic.List[object]'
@@ -967,7 +967,7 @@ function Update-DmzOsvZipIndex {
             $vid = if ($doc.ContainsKey('id')) { [string]$doc['id'] } else { '' }
             if ([string]::IsNullOrWhiteSpace($vid)) { continue }
 
-            $affected = if ($doc.ContainsKey('affected') -and $doc['affected']) { @($doc['affected']) } else { @() }
+            $affected = @(if ($doc.ContainsKey('affected') -and $doc['affected']) { $doc['affected'] })
             if ($affected.Count -eq 0) { continue }
 
             $summary = if ($doc.ContainsKey('summary') -and $doc['summary']) {
@@ -1131,9 +1131,16 @@ function Invoke-DmzOsvBatchQueryLocal {
         try {
             Enable-DmzTls12
             $body = ConvertTo-DmzJson -InputObject @{ queries = @($fallbackQueries) } -Compact
-            $resp = Invoke-WebRequest -Uri 'https://api.osv.dev/v1/querybatch' -Method Post -ContentType 'application/json' -Body $body -Headers @{ 'User-Agent' = $script:SkDmzUserAgent } -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+            $prevProgFb = $ProgressPreference
+            $ProgressPreference = 'SilentlyContinue'
+            try {
+                $resp = Invoke-WebRequest -Uri 'https://api.osv.dev/v1/querybatch' -Method Post -ContentType 'application/json' -Body $body -Headers @{ 'User-Agent' = $script:SkDmzUserAgent } -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+            }
+            finally {
+                $ProgressPreference = $prevProgFb
+            }
             $remoteDoc = ConvertFrom-DmzJson -JsonText $resp.Content
-            $remoteRes = if ($remoteDoc -is [System.Collections.IDictionary] -and $remoteDoc.ContainsKey('results')) { @($remoteDoc['results']) } else { @() }
+            $remoteRes = @(if ($remoteDoc -is [System.Collections.IDictionary] -and $remoteDoc.ContainsKey('results')) { $remoteDoc['results'] })
             for ($p = 0; $p -lt $fallbackIdx.Count; $p++) {
                 if ($p -lt $remoteRes.Count) {
                     $results[$fallbackIdx[$p]] = $remoteRes[$p]
@@ -1972,7 +1979,7 @@ function Start-SkDmzBackgroundServer {
             }
             return $true
         }
-        Write-Host $(if ($isEn) { '  [ERROR] DMZ HTTP Server exited immediately. Configure URLACL/Firewall (option [5]) or run as Administrator.' } else { '  [HATA] DMZ HTTP Sunucusu hemen kapandı. Önce [5] ile URLACL/Güvenlik Duvarı ayarlayın veya Yönetici olarak çalıştırın.' }) -ForegroundColor Red
+        Write-Host $(if ($isEn) { '  [ERROR] DMZ HTTP Server exited immediately. Configure Windows Firewall (option [5]) or run as Administrator.' } else { '  [HATA] DMZ HTTP Sunucusu hemen kapandı. Önce [5] ile Windows Güvenlik Duvarı kuralı ekleyin veya Yönetici olarak çalıştırın.' }) -ForegroundColor Red
         return $false
     }
     catch {
@@ -2051,10 +2058,22 @@ function Register-SkDmzSyncTask {
 
     if (-not (Test-DmzIsAdmin)) {
         Write-Host $(if ($isEn) { '  [*] Requesting Administrator (UAC) elevation to register SYSTEM sync task...' } else { '  [*] SYSTEM zamanlanmış indirme görevi için Yönetici (UAC) onayı isteniyor...' }) -ForegroundColor Yellow
-        $modPath = Join-Path -Path (Join-Path -Path $RootDir -ChildPath 'modules') -ChildPath 'DmzServer.psm1'
-        $cmd = "Import-Module '$($modPath.Replace("'","''"))' -Force; Register-SkDmzSyncTask -RootDir '$($RootDir.Replace("'","''"))' -Frequency '$Frequency'"
+        $modPathEsc = (Join-Path -Path (Join-Path -Path $RootDir -ChildPath 'modules') -ChildPath 'DmzServer.psm1').Replace("'", "''")
+        $rootEsc = $RootDir.Replace("'", "''")
+        $langEsc = $(if ($isEn) { 'en' } else { 'tr' })
+        $cmdTmpl = @'
+$ErrorActionPreference = 'Stop'
+$env:SK_LANG = '__LANG__'
+$raw = [System.IO.File]::ReadAllText('__MOD__', [System.Text.Encoding]::UTF8)
+$m = New-Module -Name 'DmzServer' -ScriptBlock ([scriptblock]::Create($raw))
+$null = Import-Module -ModuleInfo $m -Force -Global -Verbose:$false
+$ok = Register-SkDmzSyncTask -RootDir '__ROOT__' -Frequency '__FREQ__'
+if ($ok) { exit 0 } else { exit 1 }
+'@
+        $cmdBody = $cmdTmpl.Replace('__LANG__', $langEsc).Replace('__MOD__', $modPathEsc).Replace('__ROOT__', $rootEsc).Replace('__FREQ__', $Frequency)
+        $cmdEnc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($cmdBody))
         try {
-            $p = Start-Process -FilePath $psExe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command `"$cmd`"" -Verb RunAs -Wait -PassThru
+            $p = Start-Process -FilePath $psExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', $cmdEnc) -Verb RunAs -Wait -PassThru
             if ($p.ExitCode -eq 0) {
                 Write-Host $(if ($isEn) { "  [OK] DMZ auto-sync task registered: $taskName ($Frequency)" } else { "  [OK] DMZ otomatik CVE indirme görevi kuruldu: $taskName ($Frequency)" }) -ForegroundColor Green
                 return $true
@@ -2332,8 +2351,23 @@ function Start-SkLocalOfflineDmz {
     $modPath = Join-Path -Path (Join-Path -Path $RootDir -ChildPath 'modules') -ChildPath 'DmzServer.psm1'
     $psExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
-    $srvCmd = "Import-Module '$($modPath.Replace("'","''"))' -Force; Start-SkDmzHttpServer -RootDir '$($RootDir.Replace("'","''"))' -ListenHost '127.0.0.1' -Port 0 -ApiToken '$randTok' -Offline -PortFile '$($portFile.Replace("'","''"))' -StopFile '$($stopFile.Replace("'","''"))'"
-    $proc = Start-Process -FilePath $psExe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command `"$srvCmd`"" -WindowStyle Hidden -PassThru
+    $modPathEsc = $modPath.Replace("'", "''")
+    $rootEsc = $RootDir.Replace("'", "''")
+    $portEsc = $portFile.Replace("'", "''")
+    $stopEsc = $stopFile.Replace("'", "''")
+    $langEsc = $(if ($isEn) { 'en' } else { 'tr' })
+    $srvTmpl = @'
+$ErrorActionPreference = 'Stop'
+$env:SK_LANG = '__LANG__'
+$raw = [System.IO.File]::ReadAllText('__MOD__', [System.Text.Encoding]::UTF8)
+$m = New-Module -Name 'DmzServer' -ScriptBlock ([scriptblock]::Create($raw))
+$null = Import-Module -ModuleInfo $m -Force -Global -Verbose:$false
+$rc = Start-SkDmzHttpServer -RootDir '__ROOT__' -ListenHost '127.0.0.1' -Port 0 -ApiToken '__TOK__' -Offline -PortFile '__PORT__' -StopFile '__STOP__'
+exit $rc
+'@
+    $srvBody = $srvTmpl.Replace('__LANG__', $langEsc).Replace('__MOD__', $modPathEsc).Replace('__ROOT__', $rootEsc).Replace('__TOK__', $randTok).Replace('__PORT__', $portEsc).Replace('__STOP__', $stopEsc)
+    $srvEnc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($srvBody))
+    $proc = Start-Process -FilePath $psExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', $srvEnc) -WindowStyle Hidden -PassThru
 
     $script:SkLocalOfflineProc = $proc
     $script:SkLocalOfflineStopFile = $stopFile

@@ -17,7 +17,7 @@ case "$OS_NAME" in
         elif command -v pwsh >/dev/null 2>&1; then
             exec pwsh -NoProfile -File "${WIN_ROOT}/modules/sk-checker.ps1" "$@"
         else
-            printf '[HATA] Windows sürümü (modules/sk-checker.ps1) için PowerShell bulunamadı.\n' >&2
+            printf '[HATA / ERROR] Windows sürümü (modules/sk-checker.ps1) için PowerShell bulunamadı / PowerShell not found.\n' >&2
             exit 1
         fi
         ;;
@@ -25,7 +25,7 @@ case "$OS_NAME" in
         if command -v bash >/dev/null 2>&1; then
             exec bash "${ROOT_DIR}/modules/sk-checker.sh" "$@"
         else
-            printf '[HATA] modules/sk-checker.sh için Bash 4+ gereklidir.\n' >&2
+            printf '[HATA / ERROR] modules/sk-checker.sh için Bash 4+ gereklidir / Bash 4+ is required.\n' >&2
             exit 1
         fi
         ;;

@@ -245,7 +245,7 @@ function Get-MsrcCvrfDocument {
 
     if ($cacheFile) {
         try {
-            [System.IO.File]::WriteAllText($cacheFile, $jsonContent, [System.Text.Encoding]::UTF8)
+            [System.IO.File]::WriteAllText($cacheFile, $jsonContent, (New-Object System.Text.UTF8Encoding($false)))
         }
         catch {
             Write-Verbose "Önbellek dosyası yazılamadı: $($_.Exception.Message)"
@@ -517,6 +517,7 @@ function Get-WindowsCveReport {
 
     if (-not [string]::IsNullOrWhiteSpace($OfflineFile)) {
         if (-not (Test-Path -Path $OfflineFile)) {
+            if ($env:SK_LANG -eq 'en') { throw "Offline CVRF JSON file not found: $OfflineFile" }
             throw "Çevrimdışı CVRF JSON dosyası bulunamadı: $OfflineFile"
         }
         $rawJson = [System.IO.File]::ReadAllText((Resolve-Path -Path $OfflineFile), [System.Text.Encoding]::UTF8)
@@ -541,6 +542,7 @@ function Get-WindowsCveReport {
         else {
             $updates = @(Get-MsrcUpdatesList)
             if ($updates.Count -eq 0) {
+                if ($env:SK_LANG -eq 'en') { throw 'Failed to retrieve release list from MSRC API.' }
                 throw 'MSRC API üzerinden bülten listesi alınamadı.'
             }
             $targetReleases = @($updates | Select-Object -First $Months | ForEach-Object { $_.ID })

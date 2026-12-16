@@ -514,19 +514,6 @@ restart_single_service() {
     return "$rc"
 }
 
-# Yeniden başlatma sonrasında servisin gerçekten çalıştığını (aktif olduğunu) doğrular (en fazla 3 deneme)
-verify_service_running_after_restart() {
-    local svc="$1"
-    local attempt
-    for attempt in 1 2 3; do
-        sleep 1
-        if is_service_currently_active "$svc"; then
-            return 0
-        fi
-    done
-    return 1
-}
-
 # Güncellenen paketin dosya listesinden aktif servis birimlerini bulur
 collect_pkg_file_services() {
     local pkg="$1"

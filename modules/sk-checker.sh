@@ -89,6 +89,71 @@ SK_LANG="${SK_LANG:-tr}"
 OPT_LANG_SET=0
 
 show_usage() {
+    if [[ "${SK_LANG:-tr}" == "en" ]]; then
+        cat <<'EOF'
+Sk Checker (Linux) v3.0 - Distro Repo CVE/Update, Service & Container Audit Tool
+
+USAGE:
+  ./start.cmd [OPTIONS]
+  ./modules/sk-checker.sh [OPTIONS]
+
+OPTIONS:
+  -y, --yes                   Skip confirmation prompt at startup.
+  --refresh-repo              Refresh distro repo metadata before scanning (default: on).
+  --no-refresh-repo           Skip automatic repo metadata refresh (offline mode).
+  --security-only             Target only security/CVE-tagged distro packages.
+  --skip-cve                  Skip OS distro repo / CVE scan.
+  --skip-services             Skip service inventory and service CVE scan.
+  --skip-containers           Skip Docker/Podman/containerd/Kubernetes container scan.
+  --only-active-services      Inspect only active/running services.
+  --skip-nvd                  Skip NIST NVD API v2.0 queries for 3rd-party services.
+  --max-nvd-services <N>      Max 3rd-party products to query via NVD (default: 5).
+  --nvd-api-key <KEY>         Optional NIST NVD API key (higher rate limit).
+  --offline-nvd <FILE>        Offline service scan using a local NVD API v2.0 JSON file.
+  --cve <CVE-ID>              Filter by a specific CVE ID (e.g. CVE-2026-12345).
+  --severity <LIST>           Filter by severity (e.g. Critical,Important).
+  --only-missing              Show only confirmed missing CVE findings.
+  --no-cache                  Bypass the 24-hour local OSV/NVD cache.
+  --max-cve-rows <N>          Max CVE rows displayed in console table (0 = all).
+  --min-kernel <VERSION>      Optional minimum kernel version check (e.g. 6.8.0).
+  --skip-menu                 Exit without opening the interactive post-scan menu.
+  --skip-update-prompt        Skip automatic update prompt (scan-only).
+  --auto-install              Automatically install distro repo updates without prompting.
+  --auto-update-containers    Update vulnerable Docker Compose / K8s / Podman containers.
+  --download-only             Download updates without installing them.
+  --what-if                   Simulation/dry-run mode (no system changes).
+  --no-restart                Skip restarting affected services after installation.
+  --lang <tr|en>              Set UI/report language (tr: Turkish, en: English).
+  --schedule                  Open crontab scheduled task & SMTP/Graph setup wizard.
+  --send-mail                 Email the report if a verified SMTP/Graph config exists.
+  --dmz-server <IP[:PORT]>    Intranet / DMZ mode: fetch CVE data from this DMZ server.
+  --dmz-token <TOKEN>         Optional X-Sk-Token authentication key for DMZ server.
+  --direct-internet           Ignore saved DMZ config and use direct Internet access.
+  --dmz-server-menu           Open central DMZ CVE mirror server management menu.
+  --dmz-sync                  Download/sync CVE databases for DMZ/offline use.
+  --dmz-profile <PROFILE>     Fast sync profile: all|windows-fast|windows|linux-fast|linux|nvd-core.
+  --msrc-months <N>           Recent Windows MSRC months for --dmz-sync (e.g. 3).
+  --osv-ecosystems <LIST>     OSV distros for --dmz-sync (e.g. "Ubuntu,Alpine").
+  --nvd-scope <SCOPE>         NVD scope for --dmz-sync: all|core|windows|linux.
+  --skip-msrc / --skip-osv    Skip MSRC or OSV download during --dmz-sync.
+  --dmz-serve                 Run DMZ HTTP mirror server in the foreground.
+  --manual-cve                Open Manual CVE Import & Offline Download Guide menu.
+  --import-cve <PATH>         Import CVE file, folder, or archive into dmz-data/.
+  --export-cve-bundle <PATH>  Export dmz-data/ into a portable offline bundle (.tar.gz / .zip).
+  --local-cve-db              Scan offline using local dmz-data/ without a DMZ server.
+  --json                      Output structured JSON.
+  -v, --verbose               Show verbose diagnostic output.
+  -h, --help                  Show this help message.
+
+EXAMPLES:
+  ./start.cmd
+  sudo ./start.cmd --lang en --refresh-repo
+  sudo ./start.cmd -y --security-only --auto-install --no-restart
+  ./start.cmd --dmz-sync --dmz-profile windows-fast
+  ./start.cmd -y --skip-menu --json
+EOF
+        return 0
+    fi
     cat <<'EOF'
 Sk Checker (Linux) v3.0 - Distro Repo CVE/Güncelleme ve Servis Denetim Aracı
 
@@ -226,15 +291,24 @@ parse_args() {
             --json)                 OPT_JSON=1 ;;
             -v|--verbose)           OPT_VERBOSE=1 ;;
             -h|--help)
+                if [[ "$OPT_LANG_SET" -eq 0 && -r "${SK_ROOT_DIR}/config/lang.conf" ]]; then
+                    local _hl=""
+                    _hl="$(head -n 1 "${SK_ROOT_DIR}/config/lang.conf" 2>/dev/null | sed '1s/^\xef\xbb\xbf//' | tr -d '[:space:]\r' | tr '[:upper:]' '[:lower:]' || true)"
+                    [[ "$_hl" == "en" || "$_hl" == "tr" ]] && SK_LANG="$_hl"
+                fi
                 show_usage
                 exit 0
                 ;;
             *)
-                printf 'Bilinmeyen parametre: %s\nYardım için: %s --help\n' "$1" "$0" >&2
+                if [[ "${SK_LANG:-tr}" == "en" ]]; then
+                    printf 'Unknown parameter: %s\nFor help: %s --help\n' "$1" "$0" >&2
+                else
+                    printf 'Bilinmeyen parametre: %s\nYardım için: %s --help\n' "$1" "$0" >&2
+                fi
                 exit 1
                 ;;
         esac
-        shift
+        (( $# > 0 )) && shift
     done
 
     if [[ "$OPT_SCHEDULED_RUN" -eq 1 ]]; then

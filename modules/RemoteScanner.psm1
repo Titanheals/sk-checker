@@ -1404,7 +1404,7 @@ function Invoke-RemoteSkCheckerScan {
                 $invokeErrors[0].Exception.Message
             }
             else {
-                'Uzak bilgisayara WinRM bağlantısı kurulamadı.'
+                if ($isEn) { 'Failed to establish WinRM connection to the remote computer.' } else { 'Uzak bilgisayara WinRM bağlantısı kurulamadı.' }
             }
 
             $hostSw.Stop()
@@ -1471,7 +1471,7 @@ function Invoke-RemoteSkCheckerScan {
                 }
             }
             elseif (-not $cveError) {
-                $cveError = 'Uzak makineden Windows sürüm bilgisi alınamadı.'
+                $cveError = if ($isEn) { 'Failed to retrieve Windows version info from the remote host.' } else { 'Uzak makineden Windows sürüm bilgisi alınamadı.' }
             }
         }
 
@@ -1500,7 +1500,7 @@ function Invoke-RemoteSkCheckerScan {
                 }
             }
             elseif (-not $serviceError) {
-                $serviceError = 'Uzak makineden servis envanteri alınamadı.'
+                $serviceError = if ($isEn) { 'Failed to retrieve service inventory from the remote host.' } else { 'Uzak makineden servis envanteri alınamadı.' }
             }
         }
 

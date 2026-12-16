@@ -26,6 +26,7 @@ function Get-SkHostIpAddress {
         }
     }
     catch { }
+    if ($env:SK_LANG -eq 'en') { return 'Unknown' }
     return 'Bilinmiyor'
 }
 
@@ -289,7 +290,7 @@ function Save-SkSmtpConfig {
 
     $cfgPath = Get-SkSmtpConfigPath -RootDir $RootDir
     $json = $payload | ConvertTo-Json -Depth 4
-    [System.IO.File]::WriteAllText($cfgPath, $json, [System.Text.Encoding]::UTF8)
+    [System.IO.File]::WriteAllText($cfgPath, $json, (New-Object System.Text.UTF8Encoding($false)))
     Set-SkConfigFileAcl -Path $cfgPath
 }
 
@@ -1356,7 +1357,12 @@ function Register-SkScheduledTask {
 
     # NT AUTHORITY\SYSTEM görevi kaydı Yönetici yetkisi gerektirir; değilse RunAs (UAC) ile yükselt
     if (-not $isAdminNow -and -not $NoElevate) {
-        Write-Host '  [BİLGİ] Görevin NT AUTHORITY\SYSTEM (Yüksek Yetki) ile kaydedilmesi için Yönetici (UAC) onayı isteniyor...' -ForegroundColor Yellow
+        if ($env:SK_LANG -eq 'en') {
+            Write-Host '  [INFO] Requesting Administrator (UAC) elevation to register the task as NT AUTHORITY\SYSTEM...' -ForegroundColor Yellow
+        }
+        else {
+            Write-Host '  [BİLGİ] Görevin NT AUTHORITY\SYSTEM (Yüksek Yetki) ile kaydedilmesi için Yönetici (UAC) onayı isteniyor...' -ForegroundColor Yellow
+        }
         $guid = [Guid]::NewGuid().ToString('N')
         $helperPs1 = Join-Path -Path $env:TEMP -ChildPath "sk_reg_task_$guid.ps1"
         $resultJson = Join-Path -Path $env:TEMP -ChildPath "sk_reg_res_$guid.json"
@@ -1369,19 +1375,21 @@ function Register-SkScheduledTask {
         $localLit = if ($LocalCveDb) { ' -LocalCveDb' } else { '' }
         $withMailLit = if ($WithMail) { '$true' } else { '$false' }
 
+        $langLit = if ($env:SK_LANG -eq 'en') { 'en' } else { 'tr' }
         $helperCode = @"
 `$ErrorActionPreference = 'Stop'
+`$env:SK_LANG = '$langLit'
 try {
     `$raw = [System.IO.File]::ReadAllText('$modPathEsc', [System.Text.Encoding]::UTF8)
     `$mod = New-Module -Name 'SchedulerSmtp' -ScriptBlock ([scriptblock]::Create(`$raw))
     `$null = Import-Module -ModuleInfo `$mod -Force -Global -Verbose:`$false
     `$r = Register-SkScheduledTask -RootDir '$rootEsc' -Frequency '$Frequency' -Hour $Hour -Minute $Minute -DayOfWeek $DayOfWeek -DayOfMonth $DayOfMonth -WithMail $withMailLit -TaskMode '$TaskMode' -DmzServer '$dmzEsc'$directLit$localLit -TaskName '$taskEsc' -NoElevate
     `$json = `$r | ConvertTo-Json -Depth 4
-    [System.IO.File]::WriteAllText('$resEsc', `$json, [System.Text.Encoding]::UTF8)
+    [System.IO.File]::WriteAllText('$resEsc', `$json, (New-Object System.Text.UTF8Encoding(`$false)))
 }
 catch {
     `$errObj = [PSCustomObject]@{ Success = `$false; TaskName = '$taskEsc'; RunAs = 'NT AUTHORITY\SYSTEM'; Command = ''; Error = `$_.Exception.Message }
-    [System.IO.File]::WriteAllText('$resEsc', (`$errObj | ConvertTo-Json -Depth 4), [System.Text.Encoding]::UTF8)
+    [System.IO.File]::WriteAllText('$resEsc', (`$errObj | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding(`$false)))
 }
 "@
         try {
@@ -1403,7 +1411,7 @@ catch {
                 TaskName = $TaskName
                 RunAs    = 'NT AUTHORITY\SYSTEM'
                 Command  = "`"$psExe`" $psArgs"
-                Error    = ("Yönetici yardımcı işlemi sonuç döndürmedi (Çıkış kodu: {0})." -f $proc.ExitCode)
+                Error    = if ($env:SK_LANG -eq 'en') { "Elevated helper process returned no result (Exit code: {0})." -f $proc.ExitCode } else { "Yönetici yardımcı işlemi sonuç döndürmedi (Çıkış kodu: {0})." -f $proc.ExitCode }
             }
         }
         catch {
@@ -1412,7 +1420,7 @@ catch {
                 TaskName = $TaskName
                 RunAs    = 'NT AUTHORITY\SYSTEM'
                 Command  = "`"$psExe`" $psArgs"
-                Error    = ("Yönetici (UAC) yükseltmesi iptal edildi veya başarısız oldu: {0}" -f $_.Exception.Message)
+                Error    = if ($env:SK_LANG -eq 'en') { "Administrator (UAC) elevation was cancelled or failed: {0}" -f $_.Exception.Message } else { "Yönetici (UAC) yükseltmesi iptal edildi veya başarısız oldu: {0}" -f $_.Exception.Message }
             }
         }
         finally {
@@ -1427,7 +1435,7 @@ catch {
             TaskName = $TaskName
             RunAs    = 'NT AUTHORITY\SYSTEM'
             Command  = "`"$psExe`" $psArgs"
-            Error    = 'NT AUTHORITY\SYSTEM zamanlanmış görevi oluşturmak için Yönetici (Administrator) yetkisi gereklidir.'
+            Error    = if ($env:SK_LANG -eq 'en') { 'Administrator privileges are required to register an NT AUTHORITY\SYSTEM scheduled task.' } else { 'NT AUTHORITY\SYSTEM zamanlanmış görevi oluşturmak için Yönetici (Administrator) yetkisi gereklidir.' }
         }
     }
 
